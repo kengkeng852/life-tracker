@@ -8,4 +8,3 @@ module.exports = defineConfig([
     ignores: ['dist/**', 'docs/draft2/**', 'tools/**'],
   },
 ]);
-
