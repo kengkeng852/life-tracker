@@ -1,9 +1,16 @@
 import { StatusBar } from 'expo-status-bar';
-import { Platform, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
+import { useState } from 'react';
+import { Platform, Pressable, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
+import { type CheckIns, localDateKey, toggleCheckIn } from './src/features/habits/checkIns';
 import { palettes } from './src/features/habits/palette';
 
-const habits = ['Stretch', 'Meditate', 'Read', 'Code'];
+const habits = [
+  { id: 'stretch', label: 'Stretch' },
+  { id: 'meditate', label: 'Meditate' },
+  { id: 'read', label: 'Read' },
+  { id: 'code', label: 'Code' },
+];
 
 function shiftDay(date: Date, days: number) {
   const result = new Date(date);
@@ -12,15 +19,50 @@ function shiftDay(date: Date, days: number) {
 }
 
 export default function App() {
+  const [checkIns, setCheckIns] = useState<CheckIns>(() => new Map());
   const dark = useColorScheme() === 'dark';
   const colors = dark ? palettes.graphite : palettes.ink;
   const { width, fontScale } = useWindowDimensions();
   const showDayList = width < 350 * fontScale;
   const today = new Date();
+  const todayKey = localDateKey(today);
   const monday = shiftDay(today, -((today.getDay() + 6) % 7));
   const sunday = shiftDay(monday, 6);
   const weekDays = Array.from({ length: 7 }, (_, index) => shiftDay(monday, index));
   const shortDate = (date: Date) => date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+  function renderCheckIn(date: Date, habit: (typeof habits)[number]) {
+    const dateKey = localDateKey(date);
+    const checked = checkIns.get(dateKey)?.has(habit.id) ?? false;
+    const canCheckIn = dateKey === todayKey;
+    const label = showDayList ? habit.label : checked ? '✓' : canCheckIn ? '○' : '·';
+    const style = showDayList ? styles.habitItem : styles.checkMark;
+
+    if (!canCheckIn) {
+      return (
+        <Text key={habit.id} accessible={showDayList} importantForAccessibility={showDayList ? 'auto' : 'no'}
+          style={[style, !showDayList && styles.cell, { color: colors.muted }]}>{label}</Text>
+      );
+    }
+
+    return (
+      <Pressable key={habit.id} accessibilityRole="checkbox" accessibilityLabel={habit.label}
+        accessibilityState={{ checked }}
+        onPress={() => {
+          if (dateKey === localDateKey(new Date())) {
+            setCheckIns((previous) => toggleCheckIn(previous, dateKey, habit.id));
+          }
+        }}
+        style={({ pressed }) => [
+          showDayList ? styles.listCheckIn : styles.gridCheckIn,
+          pressed && { opacity: 0.65 },
+        ]}>
+        <Text style={[style, { color: colors.text }]}>
+          {showDayList ? (checked ? '✓  ' : '○  ') + label : label}
+        </Text>
+      </Pressable>
+    );
+  }
 
   return (
     <ScrollView
@@ -45,9 +87,7 @@ export default function App() {
               <Text accessibilityRole="header" style={[styles.dayHeading, { color: colors.text }]}>
                 {date.toLocaleDateString(undefined, { weekday: 'long' })}{isToday ? ' · Today' : ''}
               </Text>
-              {habits.map((habit) => (
-                <Text key={habit} style={[styles.habitItem, { color: colors.text }]}>{habit}</Text>
-              ))}
+              {habits.map((habit) => renderCheckIn(date, habit))}
             </View>
           );
         }) : (
@@ -55,7 +95,7 @@ export default function App() {
             <View style={styles.row}>
               <Text style={[styles.day, { color: colors.muted }]}>Day</Text>
               {habits.map((habit) => (
-                <Text key={habit} style={[styles.cell, { color: colors.text }]}>{habit}</Text>
+                <Text key={habit.id} style={[styles.cell, { color: colors.text }]}>{habit.label}</Text>
               ))}
             </View>
             {weekDays.map((date, index) => {
@@ -69,10 +109,7 @@ export default function App() {
                     style={[styles.day, { color: colors.text, fontWeight: isToday ? '700' : '400' }]}>
                     {date.toLocaleDateString(undefined, { weekday: 'short' })}
                   </Text>
-                  {habits.map((habit) => (
-                    <Text key={habit} accessible={false} importantForAccessibility="no"
-                      style={[styles.cell, { color: colors.muted }]}>·</Text>
-                  ))}
+                  {habits.map((habit) => renderCheckIn(date, habit))}
                 </View>
               );
             })}
@@ -102,5 +139,8 @@ const styles = StyleSheet.create({
   day: { flex: 1, fontSize: 13 },
   cell: { flex: 1, fontSize: 12, textAlign: 'center' },
   dayHeading: { fontSize: 16, fontWeight: '700', paddingHorizontal: 16, paddingTop: 14 },
+  gridCheckIn: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  listCheckIn: { minHeight: 44, justifyContent: 'center' },
+  checkMark: { fontSize: 16, textAlign: 'center' },
   habitItem: { fontSize: 16, paddingHorizontal: 16, paddingVertical: 14 },
 });
