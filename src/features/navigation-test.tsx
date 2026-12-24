@@ -27,6 +27,20 @@ jest.mock('../storage/local-appointments', () => {
   };
 });
 
+jest.mock('../storage/local-tasks', () => {
+  const rows = new Map();
+  let sequence = 0;
+  return {
+    localTasks: {
+      list: jest.fn(async (dateKey) => [...rows.values()].filter((row) => row.dateKey === dateKey)),
+      newId: jest.fn(async () => String(++sequence)),
+      save: jest.fn(async (id, values) => { rows.set(id, { id, ...values, completed: rows.get(id)?.completed ?? false }); }),
+      setCompleted: jest.fn(async (id, completed) => { rows.set(id, { ...rows.get(id), completed }); }),
+      remove: jest.fn(async (id) => { rows.delete(id); }),
+    },
+  };
+});
+
 test('launches Habits and keeps the selected week and review when returning from Planner', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   const now = new Date();
@@ -53,7 +67,7 @@ test('launches Habits and keeps the selected week and review when returning from
   await user.press(tab('Planner'));
   expect(screen).toHavePathname('/planner');
   expect(screen.getByRole('header', { name: 'Planner' })).toBeOnTheScreen();
-  expect(screen.getByText('No plans for today.')).toBeOnTheScreen();
+  expect(screen.getByText('No tasks scheduled')).toBeOnTheScreen();
   expect(screen.queryByRole('header', { name: 'Week review' })).toBeNull();
   expect(tab('Planner')).toBeSelected();
   expect(tab('Habits')).not.toBeSelected();
@@ -76,7 +90,7 @@ test('moves a Planner event off a day and restores it above a later event when m
     await user.type(screen.getByLabelText(label), value);
   };
 
-  expect(await screen.findByText('No plans for today.')).toBeOnTheScreen();
+  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
   await press('Add event');
   await press('Save');
   expect(screen.getByRole('alert')).toHaveTextContent('Enter an event title.');
@@ -88,7 +102,7 @@ test('moves a Planner event off a day and restores it above a later event when m
   await press('09:30 Checkup');
   await setField('Date (YYYY-MM-DD)', '2027-01-01');
   await press('Save');
-  expect(await screen.findByText('No plans for today.')).toBeOnTheScreen();
+  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
   expect(screen.queryByRole('header', { name: 'Schedule' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Add event' })).toBeOnTheScreen();
 
@@ -102,10 +116,71 @@ test('moves a Planner event off a day and restores it above a later event when m
   await press('09:30 Checkup');
   await setField('Date (YYYY-MM-DD)', '2026-12-31');
   await press('Save');
-  expect(await screen.findByText('No events on this day.')).toBeOnTheScreen();
+  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
   expect(screen.queryByRole('header', { name: 'Schedule' })).toBeNull();
   await press('Previous day');
   await screen.findByRole('button', { name: '09:30 Checkup' });
   const events = screen.getAllByRole('button', { name: /^\d{2}:\d{2} / });
   expect(events.map(({ props }) => props.accessibilityLabel)).toEqual(['09:30 Checkup', '19:00 Dinner']);
+});
+
+test('creates, moves, completes, restores, and confirms deletion of a task without changing the schedule', async () => {
+  jest.useFakeTimers({ now: new Date(2028, 0, 7, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const set = async (label: string, value: string) => {
+    await user.clear(screen.getByLabelText(label));
+    await user.type(screen.getByLabelText(label), value);
+  };
+
+  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
+  expect(screen.queryByRole('header', { name: 'Schedule' })).toBeNull();
+  await press('Add task');
+  await set('Task title', 'Buy beans');
+  await press('Save');
+  const active = await screen.findByRole('checkbox', { name: 'Complete Buy beans' });
+  expect(active).not.toBeChecked();
+
+  await press('Edit Buy beans');
+  await set('Task title', 'Buy coffee beans');
+  await set('Date (YYYY-MM-DD)', '2028-01-08');
+  await press('Save');
+  await screen.findByText('No tasks scheduled');
+  expect(screen.queryByRole('button', { name: 'Edit Buy coffee beans' })).toBeNull();
+
+  await press('Next day');
+  const movedTask = await screen.findByRole('checkbox', { name: 'Complete Buy coffee beans' });
+  await press('Add event');
+  await set('Event title', 'Dinner');
+  await set('Time (HH:MM)', '20:00');
+  await press('Save');
+  await screen.findByRole('button', { name: '20:00 Dinner' });
+
+  await user.press(movedTask);
+  await screen.findByText('All tasks complete');
+  expect(screen.queryByRole('checkbox', { name: 'Complete Buy coffee beans' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Edit Buy coffee beans' })).toBeNull();
+  await press('Completed · 1');
+  const completed = screen.getByRole('checkbox', { name: 'Restore Buy coffee beans' });
+  expect(completed).toBeChecked();
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+  expect(screen.queryByText('Stretch')).toBeNull();
+
+  await user.press(completed);
+  await screen.findByRole('checkbox', { name: 'Complete Buy coffee beans' });
+  expect(screen.queryByRole('button', { name: 'Completed · 1' })).toBeNull();
+
+  await press('Edit Buy coffee beans');
+  await press('Delete task');
+  expect(screen.getByRole('header', { name: 'Delete task?' })).toBeOnTheScreen();
+  await press('Cancel');
+  expect(screen.getByRole('header', { name: 'Edit task' })).toBeOnTheScreen();
+  await press('Delete task');
+  await press('Confirm delete');
+  await screen.findByText('No tasks scheduled');
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.getByRole('button', { name: '20:00 Dinner' })).toBeOnTheScreen();
+  const headings = screen.getAllByRole('header').map(({ props }) => props.children);
+  expect(headings).toEqual(['Planner', 'Schedule', 'To do']);
 });

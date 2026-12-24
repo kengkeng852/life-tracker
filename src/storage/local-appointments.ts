@@ -1,5 +1,4 @@
-import { openDatabaseAsync } from 'expo-sqlite';
-
 import { createAppointmentStorage } from './appointment-storage';
+import { openPlannerDatabase } from './local-planner-database';
 
-export const localAppointments = createAppointmentStorage(() => openDatabaseAsync('kengy-planner.db'));
+export const localAppointments = createAppointmentStorage(openPlannerDatabase);

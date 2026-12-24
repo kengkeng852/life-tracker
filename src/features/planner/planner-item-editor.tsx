@@ -2,24 +2,28 @@ import { useRef, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { localAppointments } from '../../storage/local-appointments';
+import { localTasks } from '../../storage/local-tasks';
 import type { palettes } from '../../theme/palette';
 import { type Appointment, type AppointmentDraft, appointmentTitleLimit, normalizeAppointment } from './appointment';
+import { type PlannerTask, normalizeTask, taskTitleLimit } from './task';
 
 type Props = {
-  appointment: Appointment | null;
+  selection: { kind: 'event'; item: Appointment | null } | { kind: 'task'; item: PlannerTask | null };
   dateKey: string;
   colors: typeof palettes.ink;
   onClose: () => void;
   onSaved: (dateKey: string) => void;
 };
 
-export function AppointmentEditor({ appointment, dateKey, colors, onClose, onSaved }: Props) {
-  const initial = appointment ?? { title: '', dateKey, time: '' };
+export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved }: Props) {
+  const { kind, item } = selection;
+  const initial = { title: item?.title ?? '', dateKey: item?.dateKey ?? dateKey, time: selection.kind === 'event' ? selection.item?.time ?? '' : '' };
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [values, setValues] = useState<AppointmentDraft>(initial);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const writeInProgress = useRef(false);
-  const id = useRef(appointment?.id);
+  const id = useRef(item?.id);
 
   function close() {
     if (writeInProgress.current) return;
@@ -27,7 +31,7 @@ export function AppointmentEditor({ appointment, dateKey, colors, onClose, onSav
       onClose();
       return;
     }
-    Alert.alert('Discard event changes?', '', [
+    Alert.alert('Discard ' + kind + ' changes?', '', [
       { text: 'Keep editing', style: 'cancel' },
       { text: 'Discard', style: 'destructive', onPress: onClose },
     ]);
@@ -35,7 +39,7 @@ export function AppointmentEditor({ appointment, dateKey, colors, onClose, onSav
 
   async function save() {
     if (writeInProgress.current) return;
-    const result = normalizeAppointment(values);
+    const result = kind === 'event' ? normalizeAppointment(values) : normalizeTask(values);
     if ('error' in result) {
       setError(result.error);
       return;
@@ -44,15 +48,43 @@ export function AppointmentEditor({ appointment, dateKey, colors, onClose, onSav
     setSaving(true);
     setError('');
     try {
-      id.current ??= await localAppointments.newId();
-      await localAppointments.save(id.current, result.appointment, appointment === null);
-      onSaved(result.appointment.dateKey);
+      if ('appointment' in result) {
+        id.current ??= await localAppointments.newId();
+        await localAppointments.save(id.current, result.appointment, item === null);
+        onSaved(result.appointment.dateKey);
+      } else {
+        id.current ??= await localTasks.newId();
+        await localTasks.save(id.current, result.task, item === null);
+        onSaved(result.task.dateKey);
+      }
     } catch {
-      setError('Couldn’t save the event. Try again.');
+      setError('Couldn’t save the ' + kind + '. Try again.');
     } finally {
       writeInProgress.current = false;
       setSaving(false);
     }
+  }
+
+  async function deleteTask() {
+    if (writeInProgress.current || kind !== 'task' || !item) return;
+    writeInProgress.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      await localTasks.remove(item.id);
+      onSaved(item.dateKey);
+    } catch {
+      setError('Couldn’t delete the task. Try again.');
+    } finally {
+      writeInProgress.current = false;
+      setSaving(false);
+    }
+  }
+
+  function cancelDelete() {
+    if (writeInProgress.current) return;
+    setConfirmDelete(false);
+    setError('');
   }
 
   function field(key: keyof AppointmentDraft, label: string, placeholder: string, maxLength: number) {
@@ -72,26 +104,41 @@ export function AppointmentEditor({ appointment, dateKey, colors, onClose, onSav
   }
 
   return (
-    <Modal presentationStyle="pageSheet" onRequestClose={close}>
+    <Modal presentationStyle="pageSheet" onRequestClose={confirmDelete ? cancelDelete : close}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={[styles.screen, { backgroundColor: colors.background }]}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-            {appointment ? 'Edit event' : 'New event'}
+            {confirmDelete ? 'Delete task?' : (item ? 'Edit ' : 'New ') + kind}
           </Text>
-          {field('title', 'Event title', 'Event title', appointmentTitleLimit)}
-          {field('dateKey', 'Date (YYYY-MM-DD)', 'YYYY-MM-DD', 10)}
-          {field('time', 'Time (HH:MM)', 'HH:MM', 5)}
+          {confirmDelete ? (
+            <Text style={{ color: colors.text }}>{item?.title}</Text>
+          ) : (
+            <>
+              {field('title', kind === 'event' ? 'Event title' : 'Task title',
+                kind === 'event' ? 'Event title' : 'Task title', kind === 'event' ? appointmentTitleLimit : taskTitleLimit)}
+              {field('dateKey', 'Date (YYYY-MM-DD)', 'YYYY-MM-DD', 10)}
+              {kind === 'event' && field('time', 'Time (HH:MM)', 'HH:MM', 5)}
+            </>
+          )}
           {error ? <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text> : null}
           <View style={styles.actions}>
-            <Pressable accessibilityRole="button" disabled={saving} onPress={close} style={styles.action}>
+            <Pressable accessibilityRole="button" disabled={saving} onPress={confirmDelete ? cancelDelete : close} style={styles.action}>
               <Text style={{ color: colors.text }}>Cancel</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" disabled={saving} onPress={() => void save()}
+            <Pressable accessibilityRole="button" disabled={saving} onPress={() => void (confirmDelete ? deleteTask() : save())}
               style={[styles.action, styles.save, { backgroundColor: saving ? colors.muted : colors.text }]}>
-              <Text style={{ color: colors.background, fontWeight: '700' }}>{saving ? 'Saving…' : 'Save'}</Text>
+              <Text style={{ color: colors.background, fontWeight: '700' }}>{confirmDelete ? (saving ? 'Deleting…' : 'Confirm delete') : (saving ? 'Saving…' : 'Save')}</Text>
             </Pressable>
           </View>
+          {kind === 'task' && item && !confirmDelete && (
+            <Pressable accessibilityRole="button" disabled={saving} onPress={() => {
+              setError('');
+              setConfirmDelete(true);
+            }} style={styles.action}>
+              <Text style={{ color: colors.text, textDecorationLine: 'underline' }}>Delete task</Text>
+            </Pressable>
+          )}
         </ScrollView>
       </KeyboardAvoidingView>
     </Modal>

@@ -1,32 +1,17 @@
 import { type Appointment, type AppointmentDraft, normalizeAppointment } from '../features/planner/appointment.ts';
+import { type PlannerDatabase, newPlannerId, preparePlannerTable } from './planner-database.ts';
 
-type AppointmentDatabase = {
-  execAsync: (sql: string) => Promise<void>;
-  getAllAsync: <Row>(sql: string, ...params: string[]) => Promise<Row[]>;
-  runAsync: (sql: string, ...params: string[]) => Promise<{ changes: number }>;
-};
-
-export function createAppointmentStorage(openDatabase: () => Promise<AppointmentDatabase>) {
-  let connection: Promise<AppointmentDatabase> | undefined;
-  function database() {
-    connection ??= openDatabase().then(async (db) => {
-      await db.execAsync(`
-        CREATE TABLE IF NOT EXISTS planner_appointments (
-          id TEXT PRIMARY KEY NOT NULL,
-          title TEXT NOT NULL,
-          date_key TEXT NOT NULL,
-          time TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS planner_appointments_by_day
-          ON planner_appointments (date_key, time, id);
-      `);
-      return db;
-    }).catch((error: unknown) => {
-      connection = undefined;
-      throw error;
-    });
-    return connection;
-  }
+export function createAppointmentStorage(openDatabase: () => Promise<PlannerDatabase>) {
+  const database = preparePlannerTable(openDatabase, `
+    CREATE TABLE IF NOT EXISTS planner_appointments (
+      id TEXT PRIMARY KEY NOT NULL,
+      title TEXT NOT NULL,
+      date_key TEXT NOT NULL,
+      time TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS planner_appointments_by_day
+      ON planner_appointments (date_key, time, id);
+  `);
 
   return {
     async list(dateKey: string) {
@@ -37,9 +22,7 @@ export function createAppointmentStorage(openDatabase: () => Promise<Appointment
       `, dateKey);
     },
     async newId() {
-      const db = await database();
-      const [row] = await db.getAllAsync<{ id: string }>('SELECT lower(hex(randomblob(16))) AS id');
-      return row.id;
+      return newPlannerId(await database());
     },
     async save(id: string, values: AppointmentDraft, isNew: boolean) {
       const result = normalizeAppointment(values);

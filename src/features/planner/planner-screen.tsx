@@ -6,7 +6,8 @@ import { useToday } from '../../dates/use-today';
 import { localAppointments } from '../../storage/local-appointments';
 import { palettes } from '../../theme/palette';
 import type { Appointment } from './appointment';
-import { AppointmentEditor } from './appointment-editor';
+import { PlannerItemEditor } from './planner-item-editor';
+import { PlannerTasks } from './planner-tasks';
 
 type Schedule = {
   dateKey: string;
@@ -37,6 +38,10 @@ export default function PlannerScreen() {
     return () => { current = false; };
   }, [dateKey, revision]);
 
+  function addEvent() {
+    setEditor({ dateKey, appointment: null });
+  }
+
   function refreshSchedule() {
     setRevision((value) => value + 1);
   }
@@ -64,12 +69,12 @@ export default function PlannerScreen() {
             {action('Next day', '›', () => setSelectedDate(shiftLocalDay(date, 1)))}
           </View>
         </View>
-        <View style={styles.bar}>
-          {appointments.length > 0 && (
+        {appointments.length > 0 && (
+          <View style={styles.bar}>
             <Text accessibilityRole="header" style={[styles.section, { color: colors.text }]}>Schedule</Text>
-          )}
-          {action('Add event', '+ Event', () => setEditor({ dateKey, appointment: null }))}
-        </View>
+            {action('Add event', '+ Event', addEvent)}
+          </View>
+        )}
         {appointments.map((appointment) => (
           <Pressable key={appointment.id} accessibilityRole="button"
             accessibilityLabel={appointment.time + ' ' + appointment.title}
@@ -87,12 +92,11 @@ export default function PlannerScreen() {
             {action('Retry loading events', 'Retry', refreshSchedule)}
           </>
         )}
-        {Array.isArray(result) && appointments.length === 0 && (
-          <Text style={{ color: colors.muted }}>{isToday ? 'No plans for today.' : 'No events on this day.'}</Text>
-        )}
+        <PlannerTasks dateKey={dateKey} colors={colors} onSelectDate={(key) => setSelectedDate(parseLocalDate(key))}
+          onAddEvent={appointments.length === 0 ? addEvent : undefined} />
       </ScrollView>
       {editor && (
-        <AppointmentEditor appointment={editor.appointment} dateKey={editor.dateKey} colors={colors}
+        <PlannerItemEditor selection={{ kind: 'event', item: editor.appointment }} dateKey={editor.dateKey} colors={colors}
           onClose={() => setEditor(null)}
           onSaved={(savedDate) => {
             if (!editor.appointment && savedDate !== editor.dateKey) setSelectedDate(parseLocalDate(savedDate));
