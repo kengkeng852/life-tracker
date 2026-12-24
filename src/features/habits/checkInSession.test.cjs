@@ -7,7 +7,7 @@ const { test } = require('node:test');
 
 const { createCheckInStorage } = require('../../storage/checkInStorage.ts');
 const { createCheckInSession } = require('./checkInSession.ts');
-const { checkInStatus, presetHabits: habits, summarizeHabitWeek, weekFor } = require('./checkIns.ts');
+const { activeHabitsForWeek, checkInStatus, countHabitCheckIns, presetHabits: habits, summarizeHabitWeek, weekFor } = require('./checkIns.ts');
 const { hasLifted, liftingWeek, weeklyLiftingGoal } = require('./lifting.ts');
 
 const [stretch, meditate] = habits;
@@ -455,7 +455,7 @@ test('retrying a habit creation after lost acknowledgement preserves its ID and 
   assert.deepEqual(changes, [changes[0], changes[0]]);
   const reopened = (await reopen(openDatabase)).getSnapshot();
   assert.deepEqual(reopened.habits.slice(4), [
-    { id: changes[0].id, label: 'Walk', schedule: [{ from: '2027-01-01', weekdayMask: 127 }] },
+    { id: changes[0].id, label: 'Walk', archived: false, schedule: [{ from: '2027-01-01', weekdayMask: 127 }] },
   ]);
 });
 
@@ -535,5 +535,196 @@ for (const committed of [false, true]) {
     assert.equal(saved.id, changes.at(-1).id);
     assert.equal(checkInStatus(reopened.checkIns, sunday, saved, monday), committed ? 'Missed' : 'Rest');
     assert.equal(checkInStatus(reopened.checkIns, monday, saved, monday), 'Open');
+  });
+}
+
+test('the H7 schema migrates, archives history read-only, and restores the same habit after reopening', async (t) => {
+  const openDatabase = databaseFixture(t);
+  await openDatabase().execAsync(`
+    CREATE TABLE habit_check_ins (
+      date_key TEXT NOT NULL, habit_id TEXT NOT NULL, PRIMARY KEY (date_key, habit_id)
+    );
+    CREATE TABLE habits (
+      id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE CHECK (name_key <> 'lifting')
+    );
+    CREATE TABLE habit_schedules (
+      habit_id TEXT NOT NULL REFERENCES habits(id), effective_from TEXT NOT NULL,
+      weekday_mask INTEGER NOT NULL CHECK (weekday_mask BETWEEN 1 AND 127),
+      PRIMARY KEY (habit_id, effective_from)
+    );
+    INSERT INTO habits VALUES ('walk', 'Walk', 'walk'), ('stretch', 'Stretch', 'stretch');
+    INSERT INTO habit_schedules VALUES ('walk', '2026-12-28', 16), ('walk', '2027-01-04', 2),
+      ('stretch', '0000-01-01', 127);
+    INSERT INTO habit_check_ins VALUES ('2026-12-31', 'walk'), ('2027-01-01', 'stretch'), ('2027-01-01', 'lifting');
+    PRAGMA user_version = 1;
+  `);
+  const session = await reopen(openDatabase);
+  const original = session.getSnapshot();
+  const walk = original.habits[0];
+  const week = weekFor(today, 0);
+  assert.deepEqual(walk, {
+    id: 'walk', label: 'Walk', archived: false,
+    schedule: [{ from: '2026-12-28', weekdayMask: 16 }, { from: '2027-01-04', weekdayMask: 2 }],
+  });
+  assert.deepEqual(await session.changeHabitLifecycle({ action: 'archive', id: walk.id }), { saved: true });
+
+  const reopened = await reopen(openDatabase);
+  const archived = reopened.getSnapshot();
+  assert.deepEqual(archived.habits[0], { ...walk, archived: true });
+  assert.deepEqual(activeHabitsForWeek(archived.habits, week).map(({ id }) => id), ['stretch']);
+  assert.deepEqual(activeHabitsForWeek(archived.habits, weekFor(today, 1)).map(({ id }) => id), ['stretch']);
+  assert.equal(checkInStatus(archived.checkIns, yesterday, archived.habits[0], today), 'Done');
+  await reopened.toggle(yesterday, walk, today);
+  assert.deepEqual(reopened.getSnapshot().checkIns, original.checkIns);
+  assert.equal((await reopened.saveHabit({ label: 'New Walk', weekdayMask: 127 }, walk.id, today)).saved, false);
+  assert.deepEqual(await reopened.changeHabitLifecycle({ action: 'restore', id: walk.id }), { saved: true });
+
+  const restored = (await reopen(openDatabase)).getSnapshot();
+  assert.deepEqual(restored, original);
+  assert.deepEqual(activeHabitsForWeek(restored.habits, week), original.habits);
+  assert.deepEqual(summarizeHabitWeek(restored.checkIns, week, walk, today), { completed: 1, due: 1 });
+  assert.equal(liftingWeek(restored.checkIns, week).completed, 1);
+  assert.deepEqual(await openDatabase().getAllAsync('PRAGMA user_version').then((rows) => rows[0].user_version), 2);
+});
+
+test('deletion requires an archived habit and the confirmed check-in count, and preserves lifting and other habits', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const storage = createCheckInStorage(async () => openDatabase());
+  const session = createCheckInSession(storage);
+  await session.load();
+  await session.toggle(yesterday, stretch, today);
+  await session.toggle(today, stretch, today);
+  await session.toggle(today, meditate, today);
+  await session.setLifting(today, true, today);
+  const week = weekFor(today, 0);
+  const before = session.getSnapshot();
+  const meditateProgress = summarizeHabitWeek(before.checkIns, week, meditate, today);
+  const liftingProgress = liftingWeek(before.checkIns, week);
+  const deleteStretch = { action: 'delete', id: stretch.id, confirmedCheckIns: 2 };
+  assert.match((await session.changeHabitLifecycle(deleteStretch)).error, /Archive this habit/);
+  assert.match((await storage.changeHabitLifecycle(deleteStretch)).error, /Archive this habit/);
+  for (const action of ['archive', 'restore', 'delete']) {
+    const change = { action, id: 'lifting', confirmedCheckIns: 1 };
+    assert.match((await session.changeHabitLifecycle(change)).error, /managed separately/);
+    assert.match((await storage.changeHabitLifecycle(change)).error, /managed separately/);
+  }
+  assert.deepEqual(session.getSnapshot(), before);
+
+  await session.changeHabitLifecycle({ action: 'archive', id: stretch.id });
+  const archived = session.getSnapshot();
+  assert.equal(countHabitCheckIns(archived.checkIns, stretch.id), 2);
+  // An unconfirmed delete intent cannot remove the habit or its marks.
+  assert.match((await session.changeHabitLifecycle({ action: 'delete', id: stretch.id })).error, /Review the new count/);
+  assert.deepEqual(await storage.load(), { checkIns: archived.checkIns, habits: archived.habits });
+
+  // Another session can restore, check in, and re-archive while the first session has an old count.
+  await storage.changeHabitLifecycle({ action: 'restore', id: stretch.id });
+  await storage.save({ habitId: stretch.id, dateKey: '2026-12-30', done: true });
+  await storage.changeHabitLifecycle({ action: 'archive', id: stretch.id });
+  assert.match((await session.changeHabitLifecycle(deleteStretch)).error, /Review the new count/);
+  assert.equal(session.getSnapshot().phase, 'ready');
+  assert.equal(countHabitCheckIns(session.getSnapshot().checkIns, stretch.id), 3);
+  assert.deepEqual(await session.changeHabitLifecycle({ ...deleteStretch, confirmedCheckIns: 3 }), { saved: true });
+
+  const after = (await reopen(openDatabase)).getSnapshot();
+  assert.equal(after.habits.some(({ id }) => id === stretch.id), false);
+  assert.equal(countHabitCheckIns(after.checkIns, stretch.id), 0);
+  assert.deepEqual(summarizeHabitWeek(after.checkIns, week, meditate, today), meditateProgress);
+  assert.deepEqual(liftingWeek(after.checkIns, week), liftingProgress);
+  const db = openDatabase();
+  assert.deepEqual(await db.getAllAsync('SELECT id FROM habits WHERE id = ?', stretch.id), []);
+  assert.deepEqual(await db.getAllAsync('SELECT * FROM habit_schedules WHERE habit_id = ?', stretch.id), []);
+  assert.deepEqual(await db.getAllAsync('SELECT * FROM habit_check_ins WHERE habit_id = ?', stretch.id), []);
+});
+
+test('stale sessions cannot edit archived marks or recreate check-ins for a deleted habit', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const storage = createCheckInStorage(async () => openDatabase());
+  const manager = createCheckInSession(storage);
+  await manager.load();
+  await manager.toggle(yesterday, stretch, today);
+  const staleAtArchive = createCheckInSession(storage);
+  const staleAtDelete = createCheckInSession(storage);
+  await Promise.all([staleAtArchive.load(), staleAtDelete.load()]);
+
+  assert.deepEqual(await manager.changeHabitLifecycle({ action: 'archive', id: stretch.id }), { saved: true });
+  await staleAtArchive.toggle(yesterday, stretch, today);
+  assert.deepEqual(staleAtArchive.getSnapshot(), manager.getSnapshot());
+  assert.equal(countHabitCheckIns((await storage.load()).checkIns, stretch.id), 1);
+  assert.equal(await staleAtArchive.retrySave(), false);
+
+  const deletion = { action: 'delete', id: stretch.id, confirmedCheckIns: 1 };
+  assert.deepEqual(await manager.changeHabitLifecycle(deletion), { saved: true });
+  await staleAtDelete.toggle(today, stretch, today);
+  assert.deepEqual(staleAtDelete.getSnapshot(), manager.getSnapshot());
+  assert.equal(await staleAtDelete.retrySave(), false);
+  await staleAtDelete.toggle(today, meditate, today);
+  await staleAtDelete.setLifting(today, true, today);
+
+  const reopened = (await reopen(openDatabase)).getSnapshot();
+  assert.deepEqual(reopened, staleAtDelete.getSnapshot());
+  assert.deepEqual(reopened.checkIns, new Map([['2027-01-01', new Set(['meditate', 'lifting'])]]));
+  assert.deepEqual(await openDatabase().getAllAsync('SELECT * FROM habit_check_ins WHERE habit_id = ?', stretch.id), []);
+});
+
+for (const action of ['archive', 'restore', 'delete']) {
+  test(`habit ${action} rolls back a partial failure and retries a lost acknowledgement idempotently`, async (t) => {
+    const openDatabase = databaseFixture(t);
+    let failWrite = false;
+    let loseAcknowledgement = false;
+    const storage = createCheckInStorage(async () => {
+      const db = openDatabase();
+      return {
+        ...db,
+        async runAsync(sql, ...params) {
+          const result = await db.runAsync(sql, ...params);
+          if (failWrite && /UPDATE habits SET archived|DELETE FROM habit_schedules/.test(sql)) {
+            throw new Error('Interrupted after a write');
+          }
+          return result;
+        },
+      };
+    });
+    const attempts = [];
+    const session = createCheckInSession({
+      ...storage,
+      async changeHabitLifecycle(change) {
+        attempts.push(change);
+        const result = await storage.changeHabitLifecycle(change);
+        if (loseAcknowledgement) throw new Error('Acknowledgement lost');
+        return result;
+      },
+    });
+    await session.load();
+    await session.toggle(today, stretch, today);
+    if (action !== 'archive') await session.changeHabitLifecycle({ action: 'archive', id: stretch.id });
+    attempts.length = 0;
+    const before = session.getSnapshot();
+    const expectedHabits = action === 'delete'
+      ? before.habits.slice(1)
+      : [{ ...before.habits[0], archived: action === 'archive' }, ...before.habits.slice(1)];
+    const expectedCheckIns = action === 'delete' ? new Map() : before.checkIns;
+    const change = { action, id: stretch.id, confirmedCheckIns: 1 };
+
+    failWrite = true;
+    assert.deepEqual(await session.changeHabitLifecycle(change), { saved: false });
+    assert.equal(session.getSnapshot().phase, 'saveError');
+    assert.deepEqual(await storage.load(), { habits: before.habits, checkIns: before.checkIns });
+
+    failWrite = false;
+    loseAcknowledgement = true;
+    assert.deepEqual(await session.retryHabitLifecycle(), { saved: false });
+    assert.equal(session.getSnapshot().phase, 'saveError');
+    assert.deepEqual(session.getSnapshot().habits, before.habits);
+    assert.deepEqual(session.getSnapshot().checkIns, before.checkIns);
+    assert.deepEqual(await storage.load(), { habits: expectedHabits, checkIns: expectedCheckIns });
+
+    loseAcknowledgement = false;
+    assert.deepEqual(await Promise.all([session.retryHabitLifecycle(), session.retryHabitLifecycle()]), [
+      { saved: true }, { saved: false },
+    ]);
+    assert.deepEqual(attempts, [change, change, change]);
+    assert.deepEqual(session.getSnapshot(), { phase: 'ready', habits: expectedHabits, checkIns: expectedCheckIns });
+    assert.deepEqual((await reopen(openDatabase)).getSnapshot(), session.getSnapshot());
   });
 }

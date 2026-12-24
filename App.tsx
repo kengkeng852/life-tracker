@@ -3,8 +3,10 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
 import { createCheckInSession } from './src/features/habits/checkInSession';
-import { type CheckIns, type Habit, checkInStatus, localDateKey, summarizeHabitWeek, untilMidnight, weekFor } from './src/features/habits/checkIns';
-import { type HabitDraft, habitScheduleStart } from './src/features/habits/habitChanges';
+import {
+  activeHabitsForWeek, type CheckIns, type Habit, checkInStatus, localDateKey, summarizeHabitWeek, untilMidnight, weekFor,
+} from './src/features/habits/checkIns';
+import { type HabitDraft, type HabitLifecycleChange, habitScheduleStart } from './src/features/habits/habitChanges';
 import { HabitManagement, type ManagementPanel } from './src/features/habits/HabitManagement';
 import { liftingWeek, weeklyLiftingGoal } from './src/features/habits/lifting';
 import { palettes } from './src/features/habits/palette';
@@ -53,7 +55,7 @@ export default function App() {
   const weekDays = weekFor(today, offset);
   const habits = storage.habits ?? [];
   const history = habits.find(({ id }) => id === historySelection?.id);
-  const weekHabits = habits.filter(({ schedule }) => schedule[0].from <= weekDays[6].key);
+  const weekHabits = activeHabitsForWeek(habits, weekDays);
   const gridWidth = Math.max(300, (150 + 50 * weekHabits.length) * fontScale);
   const showDayList = Boolean(history) || Math.min(width, 640) < gridWidth;
   const shortDate = (date: Date) => date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -70,7 +72,29 @@ export default function App() {
 
   function closeManagement() {
     if (session.getSnapshot().phase !== 'ready') return;
-    setManagement(management?.kind === 'editor' && !management.fromHistory ? { kind: 'list' } : null);
+    if (management?.kind === 'delete') {
+      setManagement({ ...management, kind: 'archived' });
+    } else {
+      setManagement(management?.kind !== 'list' && management?.fromHistory === false ? { kind: 'list' } : null);
+    }
+  }
+
+  function openHabitManagement(habitId: string | null, fromHistory: boolean) {
+    const habit = habits.find(({ id }) => id === habitId);
+    if (habit?.archived) setManagement({ kind: 'archived', habitId: habit.id, fromHistory });
+    else setManagement({ kind: 'editor', habitId, fromHistory });
+  }
+
+  async function changeHabitLifecycle(change: HabitLifecycleChange) {
+    const result = await session.changeHabitLifecycle(change);
+    if (result.saved) setManagement(null);
+    return result.error;
+  }
+
+  async function retryHabitLifecycle() {
+    const result = await session.retryHabitLifecycle();
+    if (result.saved) setManagement(null);
+    return result.error;
   }
 
   function finishHabitSave(creating: boolean) {
@@ -117,6 +141,12 @@ export default function App() {
     const mark = marks[status];
     const label = showDayList ? mark + '  ' + (history ? status : habit.label) : mark;
     const style = showDayList ? styles.habitItem : styles.checkMark;
+
+    if (habit.archived) {
+      return <Text key={habit.id} style={[style, { color: unavailable ? colors.muted : colors.text }]}>
+        {label}
+      </Text>;
+    }
 
     return (
       <Pressable key={habit.id} accessibilityRole="checkbox" disabled={disabled}
@@ -195,11 +225,14 @@ export default function App() {
             </Text>
           </Pressable>
           <Pressable accessibilityRole="button" style={styles.action} disabled={storage.phase !== 'ready'}
-            onPress={() => setManagement({ kind: 'editor', habitId: history.id, fromHistory: true })}>
-            <Text style={[styles.link, { color: storage.phase === 'ready' ? colors.text : colors.muted }]}>Edit habit</Text>
+            onPress={() => openHabitManagement(history.id, true)}>
+            <Text style={[styles.link, { color: storage.phase === 'ready' ? colors.text : colors.muted }]}>
+              {history.archived ? 'Restore or delete' : 'Edit habit'}
+            </Text>
           </Pressable>
         </View>
       )}
+      {history?.archived && <Text style={[styles.week, { color: colors.muted }]}>Archived · Read-only history</Text>}
       <Text style={[styles.week, { color: colors.muted }]}>{shortDate(weekDays[0].date)} – {shortDate(weekDays[6].date)}</Text>
       <View style={styles.controls}>
         <Pressable accessibilityRole="button" accessibilityLabel="Previous week" style={styles.action}
@@ -302,8 +335,8 @@ export default function App() {
     saveError: 'Couldn’t save the check-in change.',
   };
   const retry = storage.phase === 'loadError' ? session.load : session.retrySave;
-  const habitWrite = (storage.phase === 'saving' || storage.phase === 'saveError') && storage.pending.kind === 'habit';
-  const managementPhase = habitWrite ? storage.phase : 'ready';
+  const managementWrite = (storage.phase === 'saving' || storage.phase === 'saveError') && storage.pending.kind !== 'checkIn'
+    ? storage : null;
 
   return <>
     <ScrollView
@@ -334,12 +367,12 @@ export default function App() {
           </View>
         )}
       </View>
-      {!habitWrite && messages[storage.phase] && (
+      {!managementWrite && messages[storage.phase] && (
         <Text accessibilityLiveRegion="polite" style={[styles.week, { color: colors.text }]}>
           {messages[storage.phase]}
         </Text>
       )}
-      {!habitWrite && (storage.phase === 'loadError' || storage.phase === 'saveError') && (
+      {!managementWrite && (storage.phase === 'loadError' || storage.phase === 'saveError') && (
         <Pressable accessibilityRole="button" style={styles.action} onPress={() => void retry()}>
           <Text style={[styles.link, { color: colors.text }]}>
             {storage.phase === 'loadError' ? 'Retry loading' : 'Retry save'}
@@ -349,11 +382,16 @@ export default function App() {
       {storage.checkIns && renderWeek(storage.checkIns)}
       {!history && renderLifting()}
     </ScrollView>
-    {management && (
-      <HabitManagement colors={colors} habits={habits} panel={management} today={today} phase={managementPhase}
+    {management && storage.checkIns && (
+      <HabitManagement colors={colors} habits={habits} checkIns={storage.checkIns} panel={management} today={today}
+        phase={managementWrite?.phase ?? 'ready'} lifecyclePending={managementWrite?.pending.kind === 'lifecycle'}
         onBack={closeManagement} onHistory={(id) => openHistory(id, true)}
-        onEdit={(habitId) => setManagement({ kind: 'editor', habitId, fromHistory: false })}
-        onSave={saveHabit} onRetry={retryHabitSave} />
+        onEdit={(habitId) => openHabitManagement(habitId, false)}
+        onRequestDelete={() => {
+          if (management.kind === 'archived') setManagement({ ...management, kind: 'delete' });
+        }}
+        onSave={saveHabit} onRetry={retryHabitSave}
+        onLifecycleChange={changeHabitLifecycle} onRetryLifecycle={retryHabitLifecycle} />
     )}
   </>;
 }
