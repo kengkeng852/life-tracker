@@ -3,7 +3,7 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleShee
 
 import { allWeekdays, type CheckIns, countHabitCheckIns, type Habit, habitScheduleMask, localDateKey, weekFor } from './checkIns';
 import { type HabitDraft, type HabitLifecycleChange, habitNameLimit } from './habitChanges';
-import type { palettes } from './palette';
+import type { palettes } from '../../theme/palette';
 
 type Colors = typeof palettes.ink;
 export type ManagementPanel =

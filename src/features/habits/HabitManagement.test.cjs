@@ -3,7 +3,7 @@ const { test } = require('node:test');
 
 const { presetHabits } = require('./checkIns.ts');
 const { loadComponent, render } = require('./componentTestHarness.cjs');
-const { palettes } = require('./palette.ts');
+const { palettes } = require('../../theme/palette.ts');
 
 // Run the actual component with React elements and lightweight native view doubles.
 // Each render supplies a new panel, and the test follows the rendered press handlers.

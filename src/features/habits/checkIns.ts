@@ -1,3 +1,7 @@
+import { localDateKey } from '../../dates/local-date.ts';
+
+export { localDateKey };
+
 export type CheckIns = ReadonlyMap<string, ReadonlySet<string>>;
 
 export type Habit = {
@@ -19,12 +23,6 @@ export const presetHabits: readonly Habit[] = [
   { id: 'code', label: 'Code', archived: false, schedule: [{ from: legacyStart, weekdayMask: 0b0111110 }] },
 ];
 
-export function untilMidnight(now: Date) {
-  const midnight = new Date(now);
-  midnight.setHours(24, 0, 0, 0);
-  return midnight.getTime() - now.getTime();
-}
-
 export function weekFor(today: Date, offset: number) {
   const monday = today.getDate() - ((today.getDay() + 6) % 7) + offset * 7;
   const todayKey = localDateKey(today);
@@ -33,12 +31,6 @@ export function weekFor(today: Date, offset: number) {
     const key = localDateKey(date);
     return { date, key, isToday: key === todayKey, future: key > todayKey };
   });
-}
-
-export function localDateKey(date: Date) {
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${date.getFullYear()}-${month}-${day}`;
 }
 
 export function habitScheduleMask(habit: Habit, dateKey: string) {
