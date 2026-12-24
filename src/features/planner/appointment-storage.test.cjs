@@ -6,6 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
 const { createAppointmentStorage } = require('../../storage/appointment-storage.ts');
+const { createTaskStorage } = require('../../storage/task-storage.ts');
 const { normalizeAppointment } = require('./appointment.ts');
 
 test('validates local calendar dates, 24-hour times, and event titles', () => {
@@ -22,7 +23,7 @@ test('validates local calendar dates, 24-hour times, and event titles', () => {
   assert.equal(normalizeAppointment({ ...valid, title: 'a'.repeat(121) }).error, 'Keep the event title within 120 characters.');
 });
 
-test('moves an appointment across a year boundary, keeps its ID, and orders the day after reopening SQLite', async (t) => {
+function appointmentDatabase(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kengy-events-'));
   const path = join(directory, 'appointments.db');
   let db;
@@ -43,7 +44,11 @@ test('moves an appointment across a year boundary, keeps its ID, and orders the 
       runAsync: async (sql, ...args) => handle.prepare(sql).run(...args),
     };
   }
+  return open;
+}
 
+test('moves an appointment across a year boundary, keeps its ID, and orders the day after reopening SQLite', async (t) => {
+  const open = appointmentDatabase(t);
   const firstDay = '2026-12-31';
   const nextDay = '2027-01-01';
   const timeline = createAppointmentStorage(open);
@@ -68,4 +73,29 @@ test('moves an appointment across a year boundary, keeps its ID, and orders the 
   await reopened.save(movedId, moved, false);
   assert.deepEqual((await reopened.list(firstDay)).map((event) => event.id), [movedId]);
   assert.deepEqual((await reopened.list(nextDay)).map((event) => event.id), [laterId]);
+});
+
+test('deletes only the selected event and survives a retry and SQLite reopen', async (t) => {
+  const open = appointmentDatabase(t);
+  const originalDay = '2026-12-31';
+  const destination = '2027-01-01';
+  const appointments = createAppointmentStorage(open);
+  const target = { title: 'Checkup', dateKey: originalDay, time: '14:00' };
+  const companion = { title: 'Dinner', dateKey: destination, time: '19:00' };
+  const separateDay = { title: 'Breakfast', dateKey: '2027-01-02', time: '08:00' };
+  await appointments.save('target', target, true);
+  await appointments.save('same-day', companion, true);
+  await appointments.save('another-day', separateDay, true);
+  await appointments.save('target', { ...target, dateKey: destination }, false);
+  assert.deepEqual(await appointments.list(originalDay), []);
+
+  await createTaskStorage(open).save('target', { title: 'Pack insurance card', dateKey: destination }, true);
+  const removal = createAppointmentStorage(open);
+  await removal.remove('target');
+  await removal.remove('target');
+
+  const reopened = createAppointmentStorage(open);
+  assert.deepEqual((await reopened.list(destination)).map((row) => ({ ...row })), [{ id: 'same-day', ...companion }]);
+  assert.deepEqual((await reopened.list(separateDay.dateKey)).map((row) => ({ ...row })), [{ id: 'another-day', ...separateDay }]);
+  assert.equal((await createTaskStorage(open).list(destination))[0].title, 'Pack insurance card');
 });

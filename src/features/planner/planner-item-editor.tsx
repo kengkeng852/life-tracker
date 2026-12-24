@@ -83,16 +83,17 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
     }
   }
 
-  async function deleteTask() {
-    if (writeInProgress.current || kind !== 'task' || !item) return;
+  async function deleteItem() {
+    if (writeInProgress.current || !item) return;
     writeInProgress.current = true;
     setSaving(true);
     setError('');
     try {
-      await localTasks.remove(item.id);
+      const storage = kind === 'event' ? localAppointments : localTasks;
+      await storage.remove(item.id);
       onSaved(item.dateKey);
     } catch {
-      setError('Couldn’t delete the task. Try again.');
+      setError('Couldn’t delete the ' + itemName + '. Try again.');
     } finally {
       writeInProgress.current = false;
       setSaving(false);
@@ -132,7 +133,7 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
         style={[styles.screen, { backgroundColor: colors.background }]}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-            {confirmDelete ? 'Delete task?' : isChecklist && !template ? 'Checklist preset' : (item ? 'Edit ' : 'New ') + itemName}
+            {confirmDelete ? 'Delete ' + itemName + '?' : isChecklist && !template ? 'Checklist preset' : (item ? 'Edit ' : 'New ') + itemName}
           </Text>
           {isChecklist && !template ? (
             <>
@@ -197,7 +198,7 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
               <Text style={{ color: colors.text }}>Cancel</Text>
             </Pressable>
             {(!isChecklist || template) && (
-              <Pressable accessibilityRole="button" disabled={saving} onPress={() => void (confirmDelete ? deleteTask() : save())}
+              <Pressable accessibilityRole="button" disabled={saving} onPress={() => void (confirmDelete ? deleteItem() : save())}
                 style={[styles.action, styles.save, { backgroundColor: saving ? colors.muted : colors.text }]}>
                 <Text style={{ color: colors.background, fontWeight: '700' }}>
                   {saving ? (confirmDelete ? 'Deleting…' : 'Saving…') : submitLabel}
@@ -205,12 +206,12 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
               </Pressable>
             )}
           </View>
-          {kind === 'task' && item && !confirmDelete && (
+          {item && !confirmDelete && (
             <Pressable accessibilityRole="button" disabled={saving} onPress={() => {
               setError('');
               setConfirmDelete(true);
             }} style={styles.action}>
-              <Text style={{ color: colors.text, textDecorationLine: 'underline' }}>Delete task</Text>
+              <Text style={{ color: colors.text, textDecorationLine: 'underline' }}>Delete {itemName}</Text>
             </Pressable>
           )}
         </ScrollView>

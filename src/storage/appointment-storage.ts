@@ -41,5 +41,9 @@ export function createAppointmentStorage(openDatabase: () => Promise<PlannerData
         if (changes === 0) throw new Error('Appointment is unavailable.');
       }
     },
+    async remove(id: string) {
+      const db = await database();
+      await db.runAsync('DELETE FROM planner_appointments WHERE id = ?', id);
+    },
   };
 }

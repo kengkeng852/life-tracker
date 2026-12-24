@@ -1,8 +1,10 @@
 import { screen, userEvent } from '@testing-library/react-native';
 import { renderRouter, testRouter } from 'expo-router/testing-library';
+import * as ReactNative from 'react-native';
 
 import { weekFor } from '../features/habits/checkIns';
 import type { TaskDraft } from '../features/planner/task';
+import { localAppointments } from '../storage/local-appointments';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
 
@@ -25,6 +27,7 @@ jest.mock('../storage/local-appointments', () => {
         .sort((a, b) => a.time.localeCompare(b.time))),
       newId: jest.fn(async () => String(++sequence)),
       save: jest.fn(async (id, values) => { rows.set(id, { id, ...values }); }),
+      remove: jest.fn(async (id) => { rows.delete(id); }),
     },
   };
 });
@@ -75,6 +78,12 @@ jest.mock('../storage/local-tasks', () => {
   };
 });
 
+function plannerDateButton(key: string) {
+  const date = new Date(key + 'T12:00:00');
+  const dateLabel = date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  return screen.getByRole('button', { name: dateLabel });
+}
+
 test('launches Habits and keeps the selected week and review when returning from Planner', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   const now = new Date();
@@ -114,7 +123,7 @@ test('launches Habits and keeps the selected week and review when returning from
   expect(localCheckIns.load).toHaveBeenCalledTimes(1);
 });
 
-test('moves a Planner event off a day and restores it above a later event when moved back', async () => {
+test('moves a Planner event across New Year and deletes it only after confirmation', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
   await renderRouter('./src/app', { initialUrl: '/planner' });
   const user = userEvent.setup();
@@ -145,17 +154,83 @@ test('moves a Planner event off a day and restores it above a later event when m
   await setField('Time (HH:MM)', '19:00');
   await press('Save');
   await screen.findByRole('button', { name: '19:00 Dinner' });
-  await press('Next day');
+  await user.press(plannerDateButton('2027-01-01'));
+  expect(screen).toHavePathnameWithParams('/planner?date=2027-01-01');
   await screen.findByRole('button', { name: '09:30 Checkup' });
   await press('09:30 Checkup');
   await setField('Date (YYYY-MM-DD)', '2026-12-31');
   await press('Save');
   expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
   expect(screen.queryByRole('header', { name: 'Schedule' })).toBeNull();
-  await press('Previous day');
+  await user.press(plannerDateButton('2026-12-31'));
   await screen.findByRole('button', { name: '09:30 Checkup' });
   const events = screen.getAllByRole('button', { name: /^\d{2}:\d{2} / });
   expect(events.map(({ props }) => props.accessibilityLabel)).toEqual(['09:30 Checkup', '19:00 Dinner']);
+
+  await press('Add task');
+  await setField('Task title', 'Pack insurance card');
+  await user.press(screen.getByRole('radio', { name: 'End of start day' }));
+  await press('Save');
+  await screen.findByRole('checkbox', { name: 'Complete Pack insurance card' });
+
+  const removeEvent = jest.mocked(localAppointments.remove);
+  await press('09:30 Checkup');
+  await setField('Event title', 'Checkup draft');
+  await press('Delete event');
+  expect(screen.getByRole('header', { name: 'Delete event?' })).toBeOnTheScreen();
+  expect(screen.getAllByText('Checkup')).toHaveLength(2);
+  await press('Cancel');
+  expect(screen.getByRole('header', { name: 'Edit event' })).toBeOnTheScreen();
+  expect(screen.getByLabelText('Event title')).toHaveDisplayValue('Checkup draft');
+  expect(removeEvent).not.toHaveBeenCalled();
+
+  await press('Delete event');
+  await press('Confirm delete');
+  await screen.findByRole('button', { name: '19:00 Dinner' });
+  expect(screen.queryByRole('button', { name: '09:30 Checkup' })).toBeNull();
+  expect(removeEvent).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('checkbox', { name: 'Complete Pack insurance card' })).not.toBeChecked();
+
+  await press('19:00 Dinner');
+  await press('Delete event');
+  await press('Confirm delete');
+  expect(screen.queryByRole('header', { name: 'Schedule' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Add event' })).toBeOnTheScreen();
+  expect(screen.getByRole('checkbox', { name: 'Complete Pack insurance card' })).not.toBeChecked();
+});
+
+test('browses complete Monday to Sunday weeks and returns to Today with narrow large text', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  const windowDimensions = jest.spyOn(ReactNative, 'useWindowDimensions');
+  windowDimensions.mockReturnValue({ width: 320, height: 640, scale: 2, fontScale: 1.8 });
+  try {
+    await renderRouter('./src/app', { initialUrl: '/planner' });
+    const user = userEvent.setup();
+    const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+    const day = (key: string) => plannerDateButton(key);
+
+    const week = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'];
+    const dateButtons = screen.getAllByRole('button', { name: /^(?!Habits$|Planner$)/ })
+      .filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
+    expect(dateButtons).toEqual(week.map(day));
+    expect(day('2026-12-30')).toBeSelected();
+    expect(screen.getByText(day('2027-01-03').props.accessibilityLabel)).toBeOnTheScreen();
+    await user.press(day('2027-01-03'));
+    expect(screen).toHavePathnameWithParams('/planner?date=2027-01-03');
+    expect(day('2027-01-03')).toBeSelected();
+    const selectedDate = new Date(2027, 0, 3).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    expect(screen.getByText(selectedDate)).toBeOnTheScreen();
+    await press('Next week');
+    expect(screen).toHavePathnameWithParams('/planner?date=2027-01-10');
+    expect(day('2027-01-10')).toBeSelected();
+    await press('Previous week');
+    expect(day('2027-01-03')).toBeSelected();
+    await press('Go to today');
+    expect(screen).toHavePathnameWithParams('/planner');
+    expect(day('2026-12-30')).toBeSelected();
+  } finally {
+    windowDimensions.mockRestore();
+  }
 });
 
 test('creates, moves, completes, restores, and confirms deletion of a task without changing the schedule', async () => {
@@ -183,7 +258,7 @@ test('creates, moves, completes, restores, and confirms deletion of a task witho
   await screen.findByText('No tasks scheduled');
   expect(screen.queryByRole('button', { name: 'Edit Buy coffee beans' })).toBeNull();
 
-  await press('Next day');
+  await user.press(plannerDateButton('2028-01-08'));
   const movedTask = await screen.findByRole('checkbox', { name: 'Complete Buy coffee beans' });
   await press('Add event');
   await set('Event title', 'Dinner');
@@ -232,11 +307,11 @@ test('carries a single task across New Year and stops after its recorded complet
   await screen.findByRole('button', { name: 'Edit Return the library book' });
   expect(screen.queryByText('Yesterday')).toBeNull();
 
-  await press('Next day');
+  await user.press(plannerDateButton('2031-01-01'));
   expect(await screen.findByText('Yesterday')).toBeOnTheScreen();
   expect(screen.getAllByRole('checkbox', { name: 'Complete Return the library book' })).toHaveLength(1);
 
-  await press('Next day');
+  await user.press(plannerDateButton('2031-01-02'));
   expect(await screen.findByText(original)).toBeOnTheScreen();
   expect(screen.queryByText('Yesterday')).toBeNull();
   expect(screen.getAllByRole('checkbox', { name: 'Complete Return the library book' })).toHaveLength(1);
@@ -244,14 +319,14 @@ test('carries a single task across New Year and stops after its recorded complet
   await user.press(await screen.findByRole('button', { name: 'Completed · 1' }));
   expect(screen.getByRole('checkbox', { name: 'Restore Return the library book' })).toBeChecked();
 
-  await press('Next day');
+  await user.press(plannerDateButton('2031-01-03'));
   await screen.findByText('No tasks scheduled');
   expect(screen.queryByRole('button', { name: 'Edit Return the library book' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Completed · 1' })).toBeNull();
 
-  await press('Previous day');
+  await user.press(plannerDateButton('2031-01-02'));
   expect(await screen.findByRole('checkbox', { name: 'Restore Return the library book' })).toBeChecked();
-  await press('Previous day');
+  await user.press(plannerDateButton('2031-01-01'));
   expect(await screen.findByText('Yesterday')).toBeOnTheScreen();
   expect(screen.getByRole('checkbox', { name: 'Complete Return the library book' })).not.toBeChecked();
 });
@@ -268,7 +343,7 @@ test('edits an expired task from All tasks and makes it visible again without cr
   await user.press(screen.getByRole('radio', { name: 'End of start day' }));
   await press('Save');
   await screen.findByRole('button', { name: 'Edit Check the pantry' });
-  await press('Next day');
+  await user.press(plannerDateButton('2032-12-31'));
   await screen.findByText('No tasks scheduled');
   expect(screen.queryByRole('button', { name: 'Edit Check the pantry' })).toBeNull();
 
@@ -300,7 +375,7 @@ test('edits an expired task from All tasks and makes it visible again without cr
   const resumed = await screen.findByRole('checkbox', { name: 'Complete Check the kitchen cabinets' });
   expect(resumed).not.toBeChecked();
   expect(screen.getAllByRole('checkbox', { name: 'Complete Check the kitchen cabinets' })).toHaveLength(1);
-  await press('Next day');
+  await user.press(plannerDateButton('2033-01-01'));
   await screen.findByText('No tasks scheduled');
   expect(screen.queryByRole('button', { name: 'Edit Check the kitchen cabinets' })).toBeNull();
 
@@ -319,12 +394,13 @@ test('opens an All tasks deep link inside Planner and returns to Today', async (
   expect(screen.getByRole('button', { name: 'Planner' })).toBeSelected();
   await user.press(screen.getByRole('button', { name: 'Back to Planner' }));
   expect(screen).toHavePathnameWithParams('/planner');
-  expect(screen.getByText('Today')).toBeOnTheScreen();
-  await user.press(screen.getByRole('button', { name: 'Next day' }));
+  expect(plannerDateButton('2033-01-02')).toBeSelected();
+  await user.press(screen.getByRole('button', { name: 'Next week' }));
+  await user.press(plannerDateButton('2033-01-03'));
   expect(screen).toHavePathnameWithParams('/planner?date=2033-01-03');
   await user.press(screen.getByRole('button', { name: 'Go to today' }));
   expect(screen).toHavePathnameWithParams('/planner');
-  expect(screen.getByText('Today')).toBeOnTheScreen();
+  expect(plannerDateButton('2033-01-02')).toBeSelected();
 });
 
 test('skips Monday, completes only Tuesday, and restores the same recurring occurrence', async () => {
@@ -341,20 +417,20 @@ test('skips Monday, completes only Tuesday, and restores the same recurring occu
   await screen.findByRole('checkbox', { name: 'Complete Morning walk' });
   expect(screen.getByText('Mon · Tue')).toBeOnTheScreen();
 
-  await press('Next day');
+  await user.press(plannerDateButton('2034-01-03'));
   expect(screen.getAllByRole('checkbox', { name: 'Complete Morning walk' })).toHaveLength(1);
   expect(screen.queryByText('Yesterday')).toBeNull();
   await user.press(screen.getByRole('checkbox', { name: 'Complete Morning walk' }));
   await user.press(await screen.findByRole('button', { name: 'Completed · 1' }));
   expect(screen.getByRole('checkbox', { name: 'Restore Morning walk' })).toBeChecked();
 
-  await press('Next day');
+  await user.press(plannerDateButton('2034-01-04'));
   await screen.findByText('No tasks scheduled');
   expect(screen.queryByRole('button', { name: 'Edit Morning walk' })).toBeNull();
-  await press('Previous day');
+  await user.press(plannerDateButton('2034-01-03'));
   await user.press(await screen.findByRole('checkbox', { name: 'Restore Morning walk' }));
   expect(await screen.findByRole('checkbox', { name: 'Complete Morning walk' })).not.toBeChecked();
-  await press('Previous day');
+  await user.press(plannerDateButton('2034-01-02'));
   expect(await screen.findByRole('checkbox', { name: 'Complete Morning walk' })).not.toBeChecked();
 
   await press('All tasks');
@@ -399,7 +475,7 @@ test('adds Office morning and custom checklists, retrying the same payload after
   for (const title of ['Water the plants', 'Pack a snack']) {
     expect(await screen.findByRole('checkbox', { name: 'Complete ' + title })).not.toBeChecked();
   }
-  await press('Next day');
+  await user.press(plannerDateButton('2034-02-07'));
   expect(await screen.findByRole('checkbox', { name: 'Complete Water the plants' })).not.toBeChecked();
   expect(screen.getAllByRole('checkbox', { name: 'Complete Water the plants' })).toHaveLength(1);
 });
