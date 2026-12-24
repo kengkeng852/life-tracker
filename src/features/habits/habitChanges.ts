@@ -9,6 +9,14 @@ export type HabitChange = HabitDraft & {
   from: string;
 };
 
+export type HabitLifecycleChange =
+  | { action: 'archive' | 'restore'; id: string }
+  | { action: 'delete'; id: string; confirmedCheckIns: number };
+
+export const liftingManagementError = 'Lifting sessions are managed separately.';
+export const archiveBeforeDeleteError = 'Archive this habit before deleting it.';
+export const checkInsChangedError = 'The saved check-ins changed. Review the new count before deleting.';
+
 export const habitNameLimit = 36;
 
 export function habitNameKey(label: string) {

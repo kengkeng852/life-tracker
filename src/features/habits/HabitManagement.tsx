@@ -1,32 +1,62 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { allWeekdays, type Habit, habitScheduleMask, localDateKey, weekFor } from './checkIns';
-import { type HabitDraft, habitNameLimit } from './habitChanges';
+import { allWeekdays, type CheckIns, countHabitCheckIns, type Habit, habitScheduleMask, localDateKey, weekFor } from './checkIns';
+import { type HabitDraft, type HabitLifecycleChange, habitNameLimit } from './habitChanges';
 import type { palettes } from './palette';
 
 type Colors = typeof palettes.ink;
-export type ManagementPanel = { kind: 'list' } | { kind: 'editor'; habitId: string | null; fromHistory: boolean };
+export type ManagementPanel =
+  | { kind: 'list' }
+  | { kind: 'editor'; habitId: string | null; fromHistory: boolean }
+  | { kind: 'archived' | 'delete'; habitId: string; fromHistory: boolean };
 
 type Props = {
   colors: Colors;
   habits: readonly Habit[];
+  checkIns: CheckIns;
   panel: ManagementPanel;
   today: Date;
   phase: 'ready' | 'saving' | 'saveError';
+  lifecyclePending: boolean;
   onBack: () => void;
   onHistory: (id: string) => void;
   onEdit: (id: string | null) => void;
+  onRequestDelete: () => void;
+  onLifecycleChange: (change: HabitLifecycleChange) => Promise<string | undefined>;
+  onRetryLifecycle: () => Promise<string | undefined>;
   onSave: (draft: HabitDraft) => Promise<string | undefined>;
   onRetry: () => Promise<string | undefined>;
 };
 
-export function HabitManagement({ colors, habits, panel, today, phase, onBack, onHistory, onEdit, onSave, onRetry }: Props) {
-  const editing = panel.kind === 'editor';
-  const habit = editing ? habits.find(({ id }) => id === panel.habitId) : undefined;
-  const title = editing ? (habit ? 'Edit habit' : 'New habit') : 'Manage habits';
-  const backLabel = editing ? (panel.fromHistory ? 'Back to history' : 'Back to manage') : 'Done';
+export function HabitManagement({
+  colors, habits, checkIns, panel, today, phase, lifecyclePending, onBack, onHistory, onEdit,
+  onRequestDelete, onLifecycleChange, onRetryLifecycle, onSave, onRetry,
+}: Props) {
+  const habit = panel.kind === 'list' ? undefined : habits.find(({ id }) => id === panel.habitId);
+  const title = {
+    list: 'Manage habits',
+    editor: panel.kind === 'editor' && panel.habitId === null ? 'New habit' : 'Edit habit',
+    archived: 'Archived habit',
+    delete: 'Delete habit?',
+  }[panel.kind];
+  const backLabel = panel.kind === 'list' ? 'Done' : panel.fromHistory ? 'Back to history' : 'Back to manage';
   const locked = phase !== 'ready';
+  const active = habits.filter(({ archived }) => !archived);
+  const archived = habits.filter((item) => item.archived);
+
+  function habitRow({ id, label, archived }: Habit) {
+    const action = archived ? 'Restore or delete' : 'Edit';
+    return (
+      <View key={id} style={[styles.row, styles.divider, { borderColor: colors.border }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={label + ' history'}
+          style={[styles.target, styles.name]} onPress={() => onHistory(id)}>
+          <Text style={[styles.body, { color: colors.text }]}>{label}</Text>
+        </Pressable>
+        <Action label={action} accessibilityLabel={`${action} ${label}`} colors={colors} onPress={() => onEdit(id)} />
+      </View>
+    );
+  }
 
   return (
     <Modal presentationStyle="pageSheet" onRequestClose={() => { if (!locked) onBack(); }}>
@@ -36,23 +66,27 @@ export function HabitManagement({ colors, habits, panel, today, phase, onBack, o
           contentContainerStyle={styles.content}>
           <View style={styles.row}>
             <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{title}</Text>
-            <Action label={backLabel} colors={colors} disabled={locked} onPress={onBack} />
+            {panel.kind !== 'delete' && <Action label={backLabel} colors={colors} disabled={locked} onPress={onBack} />}
           </View>
-          {editing ? (
-            <HabitEditor key={habit?.id ?? 'new'} {...{ habit, today, colors, phase, onSave, onRetry }} />
-          ) : (
+          {panel.kind === 'list' && (
             <>
-              <Action label="Add habit" colors={colors} onPress={() => onEdit(null)} />
-              {habits.map(({ id, label }) => (
-                <View key={id} style={[styles.row, styles.divider, { borderColor: colors.border }]}>
-                  <Pressable accessibilityRole="button" accessibilityLabel={label + ' history'}
-                    style={[styles.target, styles.name]} onPress={() => onHistory(id)}>
-                    <Text style={[styles.body, { color: colors.text }]}>{label}</Text>
-                  </Pressable>
-                  <Action label="Edit" accessibilityLabel={`Edit ${label}`} colors={colors} onPress={() => onEdit(id)} />
-                </View>
-              ))}
+              <Action primary label="Add habit" colors={colors} onPress={() => onEdit(null)} />
+              {active.map(habitRow)}
+              {archived.length > 0 && (
+                <>
+                  <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Archived</Text>
+                  {archived.map(habitRow)}
+                </>
+              )}
             </>
+          )}
+          {panel.kind === 'editor' && (habit || panel.habitId === null) && (
+            <HabitEditor key={habit?.id ?? 'new'} {...{ habit, today, colors, phase, onSave, onRetry }}
+              lifecyclePending={lifecyclePending} />
+          )}
+          {habit && panel.kind !== 'list' && (
+            <HabitLifecycleActions key={`${panel.kind}-${habit.id}`} kind={panel.kind}
+              {...{ habit, checkIns, colors, phase, lifecyclePending, onBack, onRequestDelete, onLifecycleChange, onRetryLifecycle }} />
           )}
         </ScrollView>
       </KeyboardAvoidingView>
@@ -60,14 +94,16 @@ export function HabitManagement({ colors, habits, panel, today, phase, onBack, o
   );
 }
 
-function HabitEditor({ habit, today, colors, phase, onSave, onRetry }: Pick<Props, 'today' | 'colors' | 'phase' | 'onSave' | 'onRetry'> & { habit?: Habit }) {
+function HabitEditor({ habit, today, colors, phase, lifecyclePending, onSave, onRetry }:
+  Pick<Props, 'today' | 'colors' | 'phase' | 'lifecyclePending' | 'onSave' | 'onRetry'> & { habit?: Habit }) {
   const nextMonday = weekFor(today, 1)[0].date;
   const [label, setLabel] = useState(habit?.label ?? '');
   const [weekdayMask, setWeekdayMask] = useState(habit ? habitScheduleMask(habit, localDateKey(nextMonday)) : allWeekdays);
   const [error, setError] = useState<string>();
   const disabled = phase !== 'ready';
   const effective = (habit ? nextMonday : today).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
-  const message = phase === 'saving' ? 'Saving habit…' : phase === 'saveError' ? 'Couldn’t save the habit.' : error;
+  const message = lifecyclePending ? undefined :
+    phase === 'saving' ? 'Saving habit…' : phase === 'saveError' ? 'Couldn’t save the habit.' : error;
 
   return (
     <>
@@ -96,22 +132,75 @@ function HabitEditor({ habit, today, colors, phase, onSave, onRetry }: Pick<Prop
         })}
       </View>
       {message && <Text accessibilityLiveRegion="polite" style={[styles.body, { color: colors.text }]}>{message}</Text>}
-      <Action label={phase === 'saveError' ? 'Retry save' : 'Save habit'} colors={colors} disabled={phase === 'saving'}
-        onPress={() => {
-          if (phase === 'saveError') void onRetry().then(setError);
-          else void onSave({ label, weekdayMask }).then(setError);
-        }} />
+      {!lifecyclePending && (
+        <Action primary label={phase === 'saveError' ? 'Retry save' : 'Save habit'} colors={colors} disabled={phase === 'saving'}
+          onPress={() => {
+            if (phase === 'saveError') void onRetry().then(setError);
+            else void onSave({ label, weekdayMask }).then(setError);
+          }} />
+      )}
     </>
   );
 }
 
-function Action({ label, accessibilityLabel, colors, disabled = false, onPress }: {
-  label: string; accessibilityLabel?: string; colors: Colors; disabled?: boolean; onPress: () => void;
+function HabitLifecycleActions({
+  kind, habit, checkIns, colors, phase, lifecyclePending, onBack, onRequestDelete, onLifecycleChange, onRetryLifecycle,
+}: Pick<Props, 'checkIns' | 'colors' | 'phase' | 'lifecyclePending' | 'onBack' | 'onRequestDelete' | 'onLifecycleChange' | 'onRetryLifecycle'> & {
+  kind: 'editor' | 'archived' | 'delete'; habit: Habit;
+}) {
+  const [error, setError] = useState<string>();
+  const disabled = phase !== 'ready';
+  const checkInCount = kind === 'delete' ? countHabitCheckIns(checkIns, habit.id) : 0;
+  const message = lifecyclePending
+    ? phase === 'saving' ? 'Saving habit…' : 'Couldn’t save the habit change.'
+    : error;
+  return (
+    <>
+      {kind === 'archived' && <Text style={[styles.heading, { color: colors.text }]}>{habit.label}</Text>}
+      {kind === 'delete' && (
+        <Text style={[styles.body, { color: colors.text }]}>
+          Delete {habit.label} and {checkInCount} saved {checkInCount === 1 ? 'check-in' : 'check-ins'}? This cannot be undone.
+        </Text>
+      )}
+      {message && <Text accessibilityLiveRegion="polite" style={[styles.body, { color: colors.text }]}>{message}</Text>}
+      {lifecyclePending && phase === 'saveError' && (
+        <Action label="Retry save" colors={colors} onPress={() => void onRetryLifecycle().then(setError)} />
+      )}
+      {!lifecyclePending && kind === 'editor' && (
+        <Action label="Archive habit" colors={colors} disabled={disabled}
+          onPress={() => void onLifecycleChange({ action: 'archive', id: habit.id }).then(setError)} />
+      )}
+      {!lifecyclePending && kind === 'archived' && (
+        <>
+          <Action primary label="Restore" colors={colors} disabled={disabled}
+            onPress={() => void onLifecycleChange({ action: 'restore', id: habit.id }).then(setError)} />
+          <Action label="Delete permanently…" colors={colors} disabled={disabled} onPress={onRequestDelete} />
+        </>
+      )}
+      {!lifecyclePending && kind === 'delete' && (
+        <>
+          <Action primary label="Cancel" colors={colors} disabled={disabled} onPress={onBack} />
+          <Action label="Delete permanently" colors={colors} disabled={disabled || !habit.archived}
+            onPress={() => void onLifecycleChange({ action: 'delete', id: habit.id, confirmedCheckIns: checkInCount }).then(setError)} />
+        </>
+      )}
+    </>
+  );
+}
+
+function Action({ label, accessibilityLabel, colors, primary = false, disabled = false, onPress }: {
+  label: string; accessibilityLabel?: string; colors: Colors; primary?: boolean; disabled?: boolean; onPress: () => void;
 }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled }}
-      disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.target, pressed && styles.pressed]}>
-      <Text style={[styles.body, styles.link, { color: disabled ? colors.muted : colors.text }]}>{label}</Text>
+      disabled={disabled} onPress={onPress} style={({ pressed }) => [
+        styles.target, primary && styles.primary, primary && { backgroundColor: disabled ? colors.border : colors.text },
+        pressed && styles.pressed,
+      ]}>
+      <Text style={[
+        styles.body, primary ? styles.primaryLabel : styles.link,
+        { color: disabled ? colors.muted : primary ? colors.background : colors.text },
+      ]}>{label}</Text>
     </Pressable>
   );
 }
@@ -121,10 +210,13 @@ const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: 20, gap: 8 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 14 },
   title: { fontSize: 26, fontWeight: '700', flexShrink: 1 },
+  heading: { fontSize: 18, fontWeight: '700', marginTop: 8 },
   body: { fontSize: 16 },
   name: { flexGrow: 1, flexShrink: 1, flexBasis: '65%' },
   target: { minHeight: 44, minWidth: 44, maxWidth: '100%', justifyContent: 'center' },
   link: { textDecorationLine: 'underline' },
+  primary: { alignSelf: 'flex-start', borderRadius: 24, paddingHorizontal: 18, paddingVertical: 7 },
+  primaryLabel: { fontWeight: '700' },
   pressed: { opacity: 0.65 },
   divider: { borderTopWidth: StyleSheet.hairlineWidth },
   input: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, fontSize: 16, borderWidth: 1, borderRadius: 8 },

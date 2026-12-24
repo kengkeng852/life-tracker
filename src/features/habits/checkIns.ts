@@ -3,6 +3,7 @@ export type CheckIns = ReadonlyMap<string, ReadonlySet<string>>;
 export type Habit = {
   id: string;
   label: string;
+  archived: boolean;
   schedule: readonly HabitSchedule[];
 };
 
@@ -12,10 +13,10 @@ export type HabitSchedule = { from: string; weekdayMask: number };
 export const allWeekdays = 0b1111111;
 const legacyStart = '0000-01-01';
 export const presetHabits: readonly Habit[] = [
-  { id: 'stretch', label: 'Stretch', schedule: [{ from: legacyStart, weekdayMask: allWeekdays }] },
-  { id: 'meditate', label: 'Meditate', schedule: [{ from: legacyStart, weekdayMask: allWeekdays }] },
-  { id: 'read', label: 'Read', schedule: [{ from: legacyStart, weekdayMask: allWeekdays }] },
-  { id: 'code', label: 'Code', schedule: [{ from: legacyStart, weekdayMask: 0b0111110 }] },
+  { id: 'stretch', label: 'Stretch', archived: false, schedule: [{ from: legacyStart, weekdayMask: allWeekdays }] },
+  { id: 'meditate', label: 'Meditate', archived: false, schedule: [{ from: legacyStart, weekdayMask: allWeekdays }] },
+  { id: 'read', label: 'Read', archived: false, schedule: [{ from: legacyStart, weekdayMask: allWeekdays }] },
+  { id: 'code', label: 'Code', archived: false, schedule: [{ from: legacyStart, weekdayMask: 0b0111110 }] },
 ];
 
 export function untilMidnight(now: Date) {
@@ -44,6 +45,18 @@ export function habitScheduleMask(habit: Habit, dateKey: string) {
   return habit.schedule.findLast(({ from }) => from <= dateKey)?.weekdayMask ?? 0;
 }
 
+export function activeHabitsForWeek(habits: readonly Habit[], days: ReturnType<typeof weekFor>) {
+  return habits.filter(({ archived, schedule }) => !archived && schedule[0].from <= days[6].key);
+}
+
+export function countHabitCheckIns(checkIns: CheckIns, id: string) {
+  let count = 0;
+  for (const habits of checkIns.values()) {
+    if (habits.has(id)) count += 1;
+  }
+  return count;
+}
+
 export function checkInStatus(checkIns: CheckIns, date: Date, habit: Habit, today: Date) {
   const key = localDateKey(date);
   if (!(habitScheduleMask(habit, key) & (1 << date.getDay()))) return 'Rest';
@@ -68,6 +81,7 @@ export function summarizeHabitWeek(checkIns: CheckIns, days: ReturnType<typeof w
 }
 
 export function toggleCheckIn(checkIns: CheckIns, date: Date, habit: Habit, today: Date): CheckIns {
+  if (habit.archived) return checkIns;
   const status = checkInStatus(checkIns, date, habit, today);
   if (status === 'Rest' || status === 'Later') return checkIns;
   return setCheckIn(checkIns, localDateKey(date), habit.id, status !== 'Done');
