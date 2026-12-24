@@ -7,7 +7,7 @@ const { test } = require('node:test');
 
 const { createCheckInStorage } = require('../../storage/checkInStorage.ts');
 const { createCheckInSession } = require('./checkInSession.ts');
-const { checkInStatus, habits, weekFor } = require('./checkIns.ts');
+const { checkInStatus, habits, summarizeHabitWeek, weekFor } = require('./checkIns.ts');
 const { hasLifted, liftingWeek, weeklyLiftingGoal } = require('./lifting.ts');
 
 const [stretch, meditate] = habits;
@@ -64,6 +64,30 @@ test('yesterday and today survive reopening SQLite, and undo removes only one re
     ['2026-12-31', new Set(['meditate'])],
     ['2027-01-01', new Set(['stretch'])],
   ]));
+});
+
+test('weekly review recalculates after a saved past correction without changing other totals', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const session = await reopen(openDatabase);
+  const wednesday = new Date(2027, 0, 6);
+  const currentWeek = weekFor(wednesday, 0);
+  const previousWeek = weekFor(wednesday, -1);
+  const previousMonday = previousWeek[0].date;
+  const previousTuesday = previousWeek[1].date;
+  await session.toggle(previousMonday, stretch, wednesday);
+  await session.toggle(previousTuesday, meditate, wednesday);
+  await session.toggle(wednesday, stretch, wednesday);
+  await session.setLifting(previousTuesday, true, wednesday);
+
+  const before = session.getSnapshot().checkIns;
+  assert.deepEqual(summarizeHabitWeek(before, previousWeek, stretch, wednesday), { completed: 1, due: 7 });
+
+  await session.toggle(previousTuesday, stretch, wednesday);
+  const reopened = (await reopen(openDatabase)).getSnapshot().checkIns;
+  assert.deepEqual(summarizeHabitWeek(reopened, previousWeek, stretch, wednesday), { completed: 2, due: 7 });
+  assert.deepEqual(summarizeHabitWeek(reopened, previousWeek, meditate, wednesday), { completed: 1, due: 7 });
+  assert.deepEqual(summarizeHabitWeek(reopened, currentWeek, stretch, wednesday), { completed: 1, due: 3 });
+  assert.deepEqual(liftingWeek(reopened, previousWeek), liftingWeek(before, previousWeek));
 });
 
 test('a failed save preserves the last committed marks and Retry saves the same change', async (t) => {

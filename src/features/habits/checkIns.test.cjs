@@ -1,7 +1,7 @@
 const { strict: assert } = require('node:assert');
 const { test } = require('node:test');
 
-const { checkInStatus, habits, localDateKey, toggleCheckIn, untilMidnight, weekFor } = require('./checkIns.ts');
+const { checkInStatus, habits, localDateKey, summarizeHabitWeek, toggleCheckIn, untilMidnight, weekFor } = require('./checkIns.ts');
 const [stretch, meditate, read, code] = habits;
 
 test('preset habits follow their schedules from Monday through Sunday', () => {
@@ -103,4 +103,29 @@ test('checking and undoing one habit preserves other habits and dates', () => {
   assert.deepEqual([...undone.get(tomorrow)], ['stretch']);
   assert.deepEqual([...withTomorrow.get(today)], ['stretch', 'read']);
   assert.equal(empty.size, 0);
+});
+
+test('weekly review counts only done, missed and open days in the selected week', () => {
+  const friday = new Date(2027, 0, 1);
+  const week = weekFor(friday, 0);
+  const checkIns = new Map([
+    ['2026-12-27', new Set(['code', 'stretch'])],
+    ['2026-12-28', new Set(['code', 'stretch', 'lifting'])],
+    ['2026-12-31', new Set(['code'])],
+    ['2027-01-02', new Set(['code', 'stretch'])],
+  ]);
+
+  // Monday through Friday are due. The adjacent week and the stored weekend marks do not count.
+  assert.deepEqual(summarizeHabitWeek(checkIns, week, code, friday), { completed: 2, due: 5 });
+  assert.deepEqual(summarizeHabitWeek(checkIns, week, stretch, friday), { completed: 1, due: 5 });
+  assert.deepEqual(summarizeHabitWeek(checkIns, weekFor(friday, -1), stretch, friday), { completed: 1, due: 7 });
+});
+
+test('weekly review has no days due in a future week or before the first scheduled day', () => {
+  const monday = new Date(2027, 0, 4);
+  const checkIns = new Map();
+  const weekends = { id: 'walk', label: 'Walk', days: [0, 6] };
+
+  assert.deepEqual(summarizeHabitWeek(checkIns, weekFor(monday, 1), code, monday), { completed: 0, due: 0 });
+  assert.deepEqual(summarizeHabitWeek(checkIns, weekFor(monday, 0), weekends, monday), { completed: 0, due: 0 });
 });

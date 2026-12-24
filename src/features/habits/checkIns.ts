@@ -46,6 +46,20 @@ export function checkInStatus(checkIns: CheckIns, date: Date, habit: Habit, toda
   return key === todayKey ? 'Open' : 'Missed';
 }
 
+export function summarizeHabitWeek(checkIns: CheckIns, days: ReturnType<typeof weekFor>, habit: Habit, today: Date) {
+  let completed = 0;
+  let due = 0;
+
+  for (const { date } of days) {
+    const status = checkInStatus(checkIns, date, habit, today);
+    if (status === 'Rest' || status === 'Later') continue;
+    due += 1;
+    if (status === 'Done') completed += 1;
+  }
+
+  return { completed, due };
+}
+
 export function toggleCheckIn(checkIns: CheckIns, date: Date, habit: Habit, today: Date): CheckIns {
   const status = checkInStatus(checkIns, date, habit, today);
   if (status === 'Rest' || status === 'Later') return checkIns;

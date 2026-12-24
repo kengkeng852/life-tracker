@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
 import { createCheckInSession } from './src/features/habits/checkInSession';
-import { type CheckIns, type Habit, checkInStatus, habits, localDateKey, untilMidnight, weekFor } from './src/features/habits/checkIns';
+import { type CheckIns, type Habit, checkInStatus, habits, localDateKey, summarizeHabitWeek, untilMidnight, weekFor } from './src/features/habits/checkIns';
 import { liftingWeek, weeklyLiftingGoal } from './src/features/habits/lifting';
 import { palettes } from './src/features/habits/palette';
 import { localCheckIns } from './src/storage/localCheckIns';
@@ -41,6 +41,7 @@ export default function App() {
   }, [session]);
   const [offset, setOffset] = useState(0);
   const [history, setHistory] = useState<Habit | null>(null);
+  const [showReview, setShowReview] = useState(false);
   const [showLifting, setShowLifting] = useState(false);
   const dark = useColorScheme() === 'dark';
   const colors = dark ? palettes.graphite : palettes.ink;
@@ -139,7 +140,7 @@ export default function App() {
     return <>
       {history && (
         <Pressable accessibilityRole="button" style={styles.action} onPress={() => setHistory(null)}>
-          <Text style={[styles.link, { color: colors.text }]}>All habits</Text>
+          <Text style={[styles.link, { color: colors.text }]}>{showReview ? 'Back to week review' : 'All habits'}</Text>
         </Pressable>
       )}
       <Text style={[styles.week, { color: colors.muted }]}>{shortDate(weekDays[0].date)} – {shortDate(weekDays[6].date)}</Text>
@@ -156,6 +157,36 @@ export default function App() {
           <Text style={[styles.link, { color: colors.text }]}>Next ›</Text>
         </Pressable>
       </View>
+      {showReview && !history ? renderReview(checkIns) : renderHabitChecks(checkIns)}
+    </>;
+  }
+
+  function renderReview(checkIns: CheckIns) {
+    return <>
+      <Text accessibilityRole="header" style={[styles.reviewHeading, { color: colors.text }]}>Week review</Text>
+      <View style={[styles.grid, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        {habits.map((habit, index) => {
+          const { completed, due } = summarizeHabitWeek(checkIns, weekDays, habit, today);
+          const progress = due ? `${completed} / ${due}` : 'No days due';
+          const spokenProgress = due ? `${completed} of ${due} due days completed` : progress;
+
+          return (
+            <Pressable key={habit.id} accessibilityRole="button"
+              accessibilityLabel={`${habit.label} history, ${spokenProgress}`}
+              onPress={() => setHistory(habit)}
+              style={({ pressed }) => [styles.row, styles.reviewRow,
+                index > 0 && styles.divider, { borderColor: colors.border }, pressed && styles.pressed]}>
+              <Text style={{ color: colors.text }}>{habit.label}</Text>
+              <Text style={[styles.reviewProgress, { color: colors.text }]}>{progress} ›</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </>;
+  }
+
+  function renderHabitChecks(checkIns: CheckIns) {
+    return <>
       {showDayList && !history && (
         <>
           <Text accessibilityRole="header" style={{ color: colors.muted }}>Habit history</Text>
@@ -224,9 +255,18 @@ export default function App() {
       <Text style={[styles.date, { color: colors.muted }]}>
         {today.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
       </Text>
-      <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-        {history ? history.label + ' history' : 'Habits'}
-      </Text>
+      <View style={styles.titleRow}>
+        <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
+          {history ? history.label + ' history' : 'Habits'}
+        </Text>
+        {!history && storage.checkIns && (
+          <Pressable accessibilityRole="button" accessibilityLabel={showReview ? 'Back to habits' : 'Review week'}
+            onPress={() => setShowReview((visible) => !visible)}
+            style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+            <Text style={[styles.link, { color: colors.text }]}>{showReview ? 'Back' : 'Review'}</Text>
+          </Pressable>
+        )}
+      </View>
       {messages[storage.phase] && (
         <Text accessibilityLiveRegion="polite" style={[styles.week, { color: colors.text }]}>
           {messages[storage.phase]}
@@ -256,7 +296,8 @@ const styles = StyleSheet.create({
     paddingTop: Platform.OS === 'android' ? (NativeStatusBar.currentHeight ?? 0) + 16 : 16,
   },
   date: { fontSize: 14 },
-  title: { fontSize: 34, fontWeight: '700', marginTop: 8 },
+  titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 12, marginTop: 8 },
+  title: { fontSize: 34, fontWeight: '700' },
   week: { fontSize: 16, marginTop: 8 },
   controls: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 8, marginBottom: 8 },
   action: { minHeight: 44, minWidth: 44, maxWidth: '100%', justifyContent: 'center' },
@@ -264,6 +305,9 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.65 },
   grid: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, overflow: 'hidden' },
   row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 8 },
+  reviewHeading: { fontSize: 18, fontWeight: '700', marginBottom: 8 },
+  reviewRow: { flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 12, paddingHorizontal: 16 },
+  reviewProgress: { fontWeight: '700' },
   divider: { borderTopWidth: StyleSheet.hairlineWidth },
   day: { flex: 1, fontSize: 13 },
   column: { fontSize: 12, textAlign: 'center', textDecorationLine: 'underline' },
