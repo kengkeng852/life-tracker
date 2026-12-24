@@ -70,7 +70,7 @@ export function HabitManagement({
           </View>
           {panel.kind === 'list' && (
             <>
-              <Action label="Add habit" colors={colors} onPress={() => onEdit(null)} />
+              <Action primary label="Add habit" colors={colors} onPress={() => onEdit(null)} />
               {active.map(habitRow)}
               {archived.length > 0 && (
                 <>
@@ -133,7 +133,7 @@ function HabitEditor({ habit, today, colors, phase, lifecyclePending, onSave, on
       </View>
       {message && <Text accessibilityLiveRegion="polite" style={[styles.body, { color: colors.text }]}>{message}</Text>}
       {!lifecyclePending && (
-        <Action label={phase === 'saveError' ? 'Retry save' : 'Save habit'} colors={colors} disabled={phase === 'saving'}
+        <Action primary label={phase === 'saveError' ? 'Retry save' : 'Save habit'} colors={colors} disabled={phase === 'saving'}
           onPress={() => {
             if (phase === 'saveError') void onRetry().then(setError);
             else void onSave({ label, weekdayMask }).then(setError);
@@ -172,14 +172,14 @@ function HabitLifecycleActions({
       )}
       {!lifecyclePending && kind === 'archived' && (
         <>
-          <Action label="Restore" colors={colors} disabled={disabled}
+          <Action primary label="Restore" colors={colors} disabled={disabled}
             onPress={() => void onLifecycleChange({ action: 'restore', id: habit.id }).then(setError)} />
           <Action label="Delete permanently…" colors={colors} disabled={disabled} onPress={onRequestDelete} />
         </>
       )}
       {!lifecyclePending && kind === 'delete' && (
         <>
-          <Action label="Cancel" colors={colors} disabled={disabled} onPress={onBack} />
+          <Action primary label="Cancel" colors={colors} disabled={disabled} onPress={onBack} />
           <Action label="Delete permanently" colors={colors} disabled={disabled || !habit.archived}
             onPress={() => void onLifecycleChange({ action: 'delete', id: habit.id, confirmedCheckIns: checkInCount }).then(setError)} />
         </>
@@ -188,13 +188,19 @@ function HabitLifecycleActions({
   );
 }
 
-function Action({ label, accessibilityLabel, colors, disabled = false, onPress }: {
-  label: string; accessibilityLabel?: string; colors: Colors; disabled?: boolean; onPress: () => void;
+function Action({ label, accessibilityLabel, colors, primary = false, disabled = false, onPress }: {
+  label: string; accessibilityLabel?: string; colors: Colors; primary?: boolean; disabled?: boolean; onPress: () => void;
 }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled }}
-      disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.target, pressed && styles.pressed]}>
-      <Text style={[styles.body, styles.link, { color: disabled ? colors.muted : colors.text }]}>{label}</Text>
+      disabled={disabled} onPress={onPress} style={({ pressed }) => [
+        styles.target, primary && styles.primary, primary && { backgroundColor: disabled ? colors.border : colors.text },
+        pressed && styles.pressed,
+      ]}>
+      <Text style={[
+        styles.body, primary ? styles.primaryLabel : styles.link,
+        { color: disabled ? colors.muted : primary ? colors.background : colors.text },
+      ]}>{label}</Text>
     </Pressable>
   );
 }
@@ -209,6 +215,8 @@ const styles = StyleSheet.create({
   name: { flexGrow: 1, flexShrink: 1, flexBasis: '65%' },
   target: { minHeight: 44, minWidth: 44, maxWidth: '100%', justifyContent: 'center' },
   link: { textDecorationLine: 'underline' },
+  primary: { alignSelf: 'flex-start', borderRadius: 24, paddingHorizontal: 18, paddingVertical: 7 },
+  primaryLabel: { fontWeight: '700' },
   pressed: { opacity: 0.65 },
   divider: { borderTopWidth: StyleSheet.hairlineWidth },
   input: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, fontSize: 16, borderWidth: 1, borderRadius: 8 },

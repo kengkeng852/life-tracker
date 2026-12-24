@@ -1,9 +1,8 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
-const ts = require('typescript');
 
 const { presetHabits } = require('./checkIns.ts');
+const { loadComponent, render } = require('./componentTestHarness.cjs');
 const { palettes } = require('./palette.ts');
 
 // Run the actual component with React elements and lightweight native view doubles.
@@ -19,26 +18,10 @@ const native = {
   TextInput: 'TextInput',
   View: 'View',
 };
-const fileName = require.resolve('./HabitManagement.tsx');
-const { outputText } = ts.transpileModule(readFileSync(fileName, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-  fileName,
+const { HabitManagement } = loadComponent(require.resolve('./HabitManagement.tsx'), {
+  'react-native': native,
+  react: { useState: (initial) => [initial, () => {}] },
 });
-const component = {};
-new Function('require', 'exports', outputText)((id) => {
-  if (id === 'react-native') return native;
-  if (id === 'react') return { useState: (initial) => [initial, () => {}] };
-  if (id === './checkIns' || id === './habitChanges') return require(id + '.ts');
-  return require(id);
-}, component);
-
-function render(node) {
-  if (Array.isArray(node)) return node.flatMap(render);
-  if (node == null || typeof node === 'boolean') return [];
-  if (typeof node !== 'object') return [node];
-  if (typeof node.type === 'function') return render(node.type(node.props));
-  return [node, ...render(node.props.children)];
-}
 
 function managementFixture(checkIns) {
   const habit = { ...presetHabits[0], archived: true };
@@ -47,7 +30,7 @@ function managementFixture(checkIns) {
   const changes = [];
 
   function screen() {
-    return render(component.HabitManagement({
+    return render(HabitManagement({
       colors: palettes.ink,
       habits: [habit],
       checkIns,
