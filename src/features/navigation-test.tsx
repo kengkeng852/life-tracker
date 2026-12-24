@@ -3,6 +3,7 @@ import { renderRouter, testRouter } from 'expo-router/testing-library';
 
 import { weekFor } from '../features/habits/checkIns';
 import type { TaskDraft } from '../features/planner/task';
+import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
 
 jest.mock('../storage/localCheckIns', () => ({
@@ -29,29 +30,45 @@ jest.mock('../storage/local-appointments', () => {
 });
 
 jest.mock('../storage/local-tasks', () => {
-  const rows = new Map<string, TaskDraft & { id: string; completedOn?: string | null }>();
+  const rows = new Map<string, TaskDraft & { id: string; completedOn?: string | null; marks?: Set<string> }>();
   let sequence = 0;
   return {
     localTasks: {
       list: jest.fn(async (dateKey) => [...rows.values()]
         .filter((row) => {
+          if (row.marks?.has(dateKey)) return true;
           if (row.dateKey > dateKey || (row.completedOn && row.completedOn < dateKey)) return false;
           if (row.completedOn === dateKey) return true;
+          const mask = row.weekdayMask ?? 0;
+          const weekday = new Date(dateKey + 'T12:00:00').getDay();
+          if (mask && !(mask & (1 << weekday))) return false;
           const prefix = { always: 0, day: 10, month: 7, year: 4 };
           const length = prefix[row.visibility ?? 'always'];
           return row.dateKey.slice(0, length) === dateKey.slice(0, length);
         })
-        .map((row) => ({ ...row, completed: row.completedOn === dateKey }))),
+        .map((row) => ({ ...row, completed: row.completedOn === dateKey || Boolean(row.marks?.has(dateKey)) }))),
       listAll: jest.fn(async () => [...rows.values()].map((row) => ({ ...row, completed: Boolean(row.completedOn) }))),
       newId: jest.fn(async () => String(++sequence)),
       save: jest.fn(async (id, values) => {
-        const previous = rows.get(id)?.completedOn;
+        const current = rows.get(id);
+        const previous = current?.completedOn;
         const completedOn = previous && (previous < values.dateKey ? values.dateKey : previous);
-        rows.set(id, { id, ...values, completedOn });
+        rows.set(id, { ...current, id, ...values, completedOn });
       }),
-      setCompleted: jest.fn(async (id, dateKey, completed) => {
+      saveChecklist: jest.fn(async (id, values: TaskDraft) => {
+        values.title.split('\n').filter(Boolean).forEach((title, index) => {
+          const key = id + ':' + index;
+          if (!rows.has(key)) rows.set(key, { ...values, id: key, title });
+        });
+      }),
+      setCompleted: jest.fn(async (id, dateKey, completed, recurring) => {
         const task = rows.get(id);
-        if (task) task.completedOn = completed ? dateKey : null;
+        if (!task) return;
+        if (recurring) {
+          task.marks ??= new Set();
+          if (completed) task.marks.add(dateKey);
+          else task.marks.delete(dateKey);
+        } else task.completedOn = completed ? dateKey : null;
       }),
       remove: jest.fn(async (id) => { rows.delete(id); }),
     },
@@ -308,4 +325,81 @@ test('opens an All tasks deep link inside Planner and returns to Today', async (
   await user.press(screen.getByRole('button', { name: 'Go to today' }));
   expect(screen).toHavePathnameWithParams('/planner');
   expect(screen.getByText('Today')).toBeOnTheScreen();
+});
+
+test('skips Monday, completes only Tuesday, and restores the same recurring occurrence', async () => {
+  jest.useFakeTimers({ now: new Date(2034, 0, 2, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+
+  await press('Add task');
+  await user.type(screen.getByLabelText('Task title'), 'Morning walk');
+  await user.press(screen.getByRole('checkbox', { name: 'Monday' }));
+  await user.press(screen.getByRole('checkbox', { name: 'Tuesday' }));
+  await press('Save');
+  await screen.findByRole('checkbox', { name: 'Complete Morning walk' });
+  expect(screen.getByText('Mon · Tue')).toBeOnTheScreen();
+
+  await press('Next day');
+  expect(screen.getAllByRole('checkbox', { name: 'Complete Morning walk' })).toHaveLength(1);
+  expect(screen.queryByText('Yesterday')).toBeNull();
+  await user.press(screen.getByRole('checkbox', { name: 'Complete Morning walk' }));
+  await user.press(await screen.findByRole('button', { name: 'Completed · 1' }));
+  expect(screen.getByRole('checkbox', { name: 'Restore Morning walk' })).toBeChecked();
+
+  await press('Next day');
+  await screen.findByText('No tasks scheduled');
+  expect(screen.queryByRole('button', { name: 'Edit Morning walk' })).toBeNull();
+  await press('Previous day');
+  await user.press(await screen.findByRole('checkbox', { name: 'Restore Morning walk' }));
+  expect(await screen.findByRole('checkbox', { name: 'Complete Morning walk' })).not.toBeChecked();
+  await press('Previous day');
+  expect(await screen.findByRole('checkbox', { name: 'Complete Morning walk' })).not.toBeChecked();
+
+  await press('All tasks');
+  expect(await screen.findByRole('button', { name: 'Edit Morning walk' })).toBeOnTheScreen();
+  expect(screen.getByText(/Mon · Tue/)).toBeOnTheScreen();
+});
+
+test('adds Office morning and custom checklists, retrying the same payload after a lost acknowledgement', async () => {
+  jest.useFakeTimers({ now: new Date(2034, 1, 6, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+
+  const persistChecklist = jest.mocked(localTasks.saveChecklist);
+  const save = persistChecklist.getMockImplementation()!;
+  persistChecklist.mockImplementationOnce(async (id, values) => {
+    await save(id, values);
+    throw new Error('Lost acknowledgement after commit');
+  });
+
+  await press('Checklist preset');
+  await press('Office morning');
+  expect(screen.getByLabelText('One task per line')).toHaveDisplayValue('Pack laptop\nFill water bottle\nCheck train times');
+  expect(screen.getByRole('checkbox', { name: 'Monday' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Sunday' })).not.toBeChecked();
+  await press('Save');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t save the checklist. Try again.');
+  expect(screen.getByLabelText('One task per line').props.editable).toBe(false);
+  expect(screen.getByLabelText('Date (YYYY-MM-DD)').props.editable).toBe(false);
+  expect(screen.getByRole('checkbox', { name: 'Monday' })).toBeDisabled();
+  expect(screen.getByRole('radio', { name: 'No end date' })).toBeDisabled();
+  await press('Retry save');
+  expect(persistChecklist.mock.calls.at(-1)).toEqual(persistChecklist.mock.calls.at(-2));
+  for (const title of ['Pack laptop', 'Fill water bottle', 'Check train times']) {
+    expect(await screen.findByRole('checkbox', { name: 'Complete ' + title })).not.toBeChecked();
+  }
+
+  await press('Checklist preset');
+  await press('Custom checklist');
+  await user.type(screen.getByLabelText('One task per line'), 'Water the plants\nPack a snack');
+  await press('Save');
+  for (const title of ['Water the plants', 'Pack a snack']) {
+    expect(await screen.findByRole('checkbox', { name: 'Complete ' + title })).not.toBeChecked();
+  }
+  await press('Next day');
+  expect(await screen.findByRole('checkbox', { name: 'Complete Water the plants' })).not.toBeChecked();
+  expect(screen.getAllByRole('checkbox', { name: 'Complete Water the plants' })).toHaveLength(1);
 });

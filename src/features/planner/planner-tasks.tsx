@@ -6,7 +6,7 @@ import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-d
 import { localTasks } from '../../storage/local-tasks';
 import type { palettes } from '../../theme/palette';
 import { PlannerItemEditor } from './planner-item-editor';
-import type { PlannerTask } from './task';
+import { type PlannerTask, repeatCaption } from './task';
 
 type Props = {
   date: Date;
@@ -27,7 +27,7 @@ export function PlannerTasks({ date, colors, onSelectDate, onAddEvent }: Props) 
   const [day, setDay] = useState<DayTasks | null>(null);
   const [revision, setRevision] = useState(0);
   const [expandedDay, setExpandedDay] = useState<string | null>(null);
-  const [editor, setEditor] = useState<{ dateKey: string; task: PlannerTask | null } | null>(null);
+  const [editor, setEditor] = useState<{ dateKey: string; task: PlannerTask | null; checklist?: boolean } | null>(null);
   const [updating, setUpdating] = useState(false);
   const [failedDay, setFailedDay] = useState<string | null>(null);
   const writeInProgress = useRef(false);
@@ -61,7 +61,7 @@ export function PlannerTasks({ date, colors, onSelectDate, onAddEvent }: Props) 
     setUpdating(true);
     setFailedDay(null);
     try {
-      await localTasks.setCompleted(task.id, dateKey, !task.completed);
+      await localTasks.setCompleted(task.id, dateKey, !task.completed, task.weekdayMask !== 0);
     } catch {
       setFailedDay(dateKey);
     } finally {
@@ -73,7 +73,7 @@ export function PlannerTasks({ date, colors, onSelectDate, onAddEvent }: Props) 
 
   function taskRow(task: PlannerTask) {
     const originalDate = task.dateKey < dateKey ? parseLocalDate(task.dateKey) : null;
-    const caption = task.dateKey === yesterday ? 'Yesterday' : originalDate?.toLocaleDateString(undefined, {
+    const caption = task.weekdayMask ? repeatCaption(task.weekdayMask) : task.dateKey === yesterday ? 'Yesterday' : originalDate?.toLocaleDateString(undefined, {
       month: 'short', day: 'numeric', year: 'numeric',
     });
     return (
@@ -138,9 +138,16 @@ export function PlannerTasks({ date, colors, onSelectDate, onAddEvent }: Props) 
           {expanded && completed.map(taskRow)}
         </>
       )}
+      <Pressable accessibilityRole="button" accessibilityLabel="Checklist preset" disabled={updating}
+        onPress={() => setEditor({ dateKey, task: null, checklist: true })} style={styles.action}>
+        <Text style={[styles.actionLabel, { color: colors.text }]}>+ Checklist preset</Text>
+      </Pressable>
       {editor && (
-        <PlannerItemEditor selection={{ kind: 'task', item: editor.task }} dateKey={editor.dateKey} colors={colors}
-          onClose={() => setEditor(null)}
+        <PlannerItemEditor selection={editor.checklist ? { kind: 'preset', item: null } : { kind: 'task', item: editor.task }} dateKey={editor.dateKey} colors={colors}
+          onClose={() => {
+            setEditor(null);
+            if (editor.checklist) refresh();
+          }}
           onSaved={(savedDate) => {
             if (!editor.task && savedDate !== editor.dateKey) onSelectDate(savedDate);
             setEditor(null);

@@ -6,7 +6,7 @@ import { parseLocalDate } from '../../dates/local-date';
 import { localTasks } from '../../storage/local-tasks';
 import { palettes } from '../../theme/palette';
 import { PlannerItemEditor } from './planner-item-editor';
-import { type PlannerTask, taskVisibilityLabels } from './task';
+import { type PlannerTask, repeatCaption, taskVisibilityLabels } from './task';
 
 export function AllTasksScreen() {
   const colors = useColorScheme() === 'dark' ? palettes.graphite : palettes.ink;
@@ -57,7 +57,7 @@ export function AllTasksScreen() {
           ListEmptyComponent={<Text style={{ color: colors.muted }}>No tasks yet</Text>}
           renderItem={({ item }) => {
             const date = parseLocalDate(item.dateKey)?.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-            const status = [date, taskVisibilityLabels[item.visibility], item.completed ? 'Completed' : 'Open'].join(' · ');
+            const status = [date, taskVisibilityLabels[item.visibility], item.weekdayMask ? repeatCaption(item.weekdayMask) : item.completed ? 'Completed' : 'Open'].join(' · ');
             return (
               <View style={[styles.row, { borderColor: colors.border }]}>
                 <Pressable accessibilityRole="button" accessibilityLabel={'Edit ' + item.title} accessibilityHint={status}
