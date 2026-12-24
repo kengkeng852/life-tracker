@@ -92,7 +92,7 @@ export default function PlannerScreen() {
             {action('Retry loading events', 'Retry', refreshSchedule)}
           </>
         )}
-        <PlannerTasks dateKey={dateKey} colors={colors} onSelectDate={(key) => setSelectedDate(parseLocalDate(key))}
+        <PlannerTasks date={date} colors={colors} onSelectDate={(key) => setSelectedDate(parseLocalDate(key))}
           onAddEvent={appointments.length === 0 ? addEvent : undefined} />
       </ScrollView>
       {editor && (

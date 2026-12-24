@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { localTasks } from '../../storage/local-tasks';
 import type { palettes } from '../../theme/palette';
 import { PlannerItemEditor } from './planner-item-editor';
 import type { PlannerTask } from './task';
 
 type Props = {
-  dateKey: string;
+  date: Date;
   colors: typeof palettes.ink;
   onAddEvent?: () => void;
   onSelectDate: (dateKey: string) => void;
@@ -19,7 +20,9 @@ type DayTasks = {
   result: PlannerTask[] | 'error';
 };
 
-export function PlannerTasks({ dateKey, colors, onSelectDate, onAddEvent }: Props) {
+export function PlannerTasks({ date, colors, onSelectDate, onAddEvent }: Props) {
+  const dateKey = localDateKey(date);
+  const yesterday = localDateKey(shiftLocalDay(date, -1));
   const [day, setDay] = useState<DayTasks | null>(null);
   const [revision, setRevision] = useState(0);
   const [expandedDay, setExpandedDay] = useState<string | null>(null);
@@ -56,7 +59,7 @@ export function PlannerTasks({ dateKey, colors, onSelectDate, onAddEvent }: Prop
     setUpdating(true);
     setFailedDay(null);
     try {
-      await localTasks.setCompleted(task.id, !task.completed);
+      await localTasks.setCompleted(task.id, dateKey, !task.completed);
     } catch {
       setFailedDay(dateKey);
     } finally {
@@ -67,6 +70,10 @@ export function PlannerTasks({ dateKey, colors, onSelectDate, onAddEvent }: Prop
   }
 
   function taskRow(task: PlannerTask) {
+    const originalDate = task.dateKey < dateKey ? parseLocalDate(task.dateKey) : null;
+    const caption = task.dateKey === yesterday ? 'Yesterday' : originalDate?.toLocaleDateString(undefined, {
+      month: 'short', day: 'numeric', year: 'numeric',
+    });
     return (
       <View key={task.id} style={[styles.row, { borderColor: colors.border }]}>
         <Pressable accessibilityRole="checkbox"
@@ -75,10 +82,11 @@ export function PlannerTasks({ dateKey, colors, onSelectDate, onAddEvent }: Prop
           disabled={updating} onPress={() => void changeCompletion(task)} style={[styles.action, styles.mark]}>
           <Text style={[styles.markLabel, { color: colors.text }]}>{task.completed ? '✓' : '○'}</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={'Edit ' + task.title}
+        <Pressable accessibilityRole="button" accessibilityLabel={'Edit ' + task.title} accessibilityHint={caption}
           disabled={updating} onPress={() => openEditor(task)} style={[styles.action, styles.task]}>
           <Text style={[styles.label, { color: task.completed ? colors.muted : colors.text },
             task.completed && styles.completed]}>{task.title}</Text>
+          {caption && <Text style={{ color: colors.muted }}>{caption}</Text>}
         </Pressable>
       </View>
     );

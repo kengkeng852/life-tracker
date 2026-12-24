@@ -32,10 +32,19 @@ jest.mock('../storage/local-tasks', () => {
   let sequence = 0;
   return {
     localTasks: {
-      list: jest.fn(async (dateKey) => [...rows.values()].filter((row) => row.dateKey === dateKey)),
+      list: jest.fn(async (dateKey) => [...rows.values()]
+        .filter((row) => row.dateKey <= dateKey && (!row.completedOn || row.completedOn >= dateKey))
+        .map((row) => ({ ...row, completed: row.completedOn === dateKey }))),
       newId: jest.fn(async () => String(++sequence)),
-      save: jest.fn(async (id, values) => { rows.set(id, { id, ...values, completed: rows.get(id)?.completed ?? false }); }),
-      setCompleted: jest.fn(async (id, completed) => { rows.set(id, { ...rows.get(id), completed }); }),
+      save: jest.fn(async (id, values) => {
+        const previous = rows.get(id)?.completedOn;
+        const completedOn = previous && (previous < values.dateKey ? values.dateKey : previous);
+        rows.set(id, { id, ...values, completedOn });
+      }),
+      setCompleted: jest.fn(async (id, dateKey, completed) => {
+        const task = rows.get(id);
+        task.completedOn = completed ? dateKey : null;
+      }),
       remove: jest.fn(async (id) => { rows.delete(id); }),
     },
   };
@@ -183,4 +192,41 @@ test('creates, moves, completes, restores, and confirms deletion of a task witho
   expect(screen.getByRole('button', { name: '20:00 Dinner' })).toBeOnTheScreen();
   const headings = screen.getAllByRole('header').map(({ props }) => props.children);
   expect(headings).toEqual(['Planner', 'Schedule', 'To do']);
+});
+
+test('carries a single task across New Year and stops after its recorded completion day', async () => {
+  jest.useFakeTimers({ now: new Date(2030, 11, 31, 12) });
+  const original = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  await renderRouter('./src/app', { initialUrl: '/planner' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+
+  await press('Add task');
+  await user.type(screen.getByLabelText('Task title'), 'Return the library book');
+  await press('Save');
+  await screen.findByRole('button', { name: 'Edit Return the library book' });
+  expect(screen.queryByText('Yesterday')).toBeNull();
+
+  await press('Next day');
+  expect(await screen.findByText('Yesterday')).toBeOnTheScreen();
+  expect(screen.getAllByRole('checkbox', { name: 'Complete Return the library book' })).toHaveLength(1);
+
+  await press('Next day');
+  expect(await screen.findByText(original)).toBeOnTheScreen();
+  expect(screen.queryByText('Yesterday')).toBeNull();
+  expect(screen.getAllByRole('checkbox', { name: 'Complete Return the library book' })).toHaveLength(1);
+  await user.press(screen.getByRole('checkbox', { name: 'Complete Return the library book' }));
+  await user.press(await screen.findByRole('button', { name: 'Completed · 1' }));
+  expect(screen.getByRole('checkbox', { name: 'Restore Return the library book' })).toBeChecked();
+
+  await press('Next day');
+  await screen.findByText('No tasks scheduled');
+  expect(screen.queryByRole('button', { name: 'Edit Return the library book' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Completed · 1' })).toBeNull();
+
+  await press('Previous day');
+  expect(await screen.findByRole('checkbox', { name: 'Restore Return the library book' })).toBeChecked();
+  await press('Previous day');
+  expect(await screen.findByText('Yesterday')).toBeOnTheScreen();
+  expect(screen.getByRole('checkbox', { name: 'Complete Return the library book' })).not.toBeChecked();
 });
