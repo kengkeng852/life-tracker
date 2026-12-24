@@ -1,19 +1,34 @@
 import { StatusBar } from 'expo-status-bar';
-import { useState } from 'react';
-import { Platform, Pressable, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { AppState, Platform, Pressable, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
-import { type CheckIns, localDateKey, toggleCheckIn, weekFor } from './src/features/habits/checkIns';
+import { type CheckIns, type Habit, checkInStatus, habits, toggleCheckIn, untilMidnight, weekFor } from './src/features/habits/checkIns';
 import { palettes } from './src/features/habits/palette';
 
-const habits = [
-  { id: 'stretch', label: 'Stretch' },
-  { id: 'meditate', label: 'Meditate' },
-  { id: 'read', label: 'Read' },
-  { id: 'code', label: 'Code' },
-];
-
-type Habit = (typeof habits)[number];
+const marks = { Rest: '—', Later: '·', Done: '✓', Open: '○', Missed: '×' };
 type Day = ReturnType<typeof weekFor>[number];
+
+function useToday() {
+  const [today, setToday] = useState(() => new Date());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function refresh() {
+      clearTimeout(timer);
+      const now = new Date();
+      setToday(now);
+      timer = setTimeout(refresh, untilMidnight(now));
+    }
+    refresh();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refresh();
+    });
+    return () => {
+      clearTimeout(timer);
+      subscription.remove();
+    };
+  }, []);
+  return today;
+}
 
 export default function App() {
   const [checkIns, setCheckIns] = useState<CheckIns>(() => new Map());
@@ -23,7 +38,7 @@ export default function App() {
   const colors = dark ? palettes.graphite : palettes.ink;
   const { width, fontScale } = useWindowDimensions();
   const showDayList = history !== null || width < Math.max(300, 350 * fontScale);
-  const today = new Date();
+  const today = useToday();
   const weekDays = weekFor(today, offset);
   const shortDate = (date: Date) => date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
@@ -37,27 +52,26 @@ export default function App() {
     );
   }
 
-  function renderCheckIn({ date, key: dateKey, future, isToday }: Day, habit: Habit) {
-    const checked = checkIns.get(dateKey)?.has(habit.id) ?? false;
-    const status = future ? 'Later' : checked ? 'Done' : isToday ? 'Open' : 'Missed';
-    const mark = future ? '·' : checked ? '✓' : isToday ? '○' : '×';
+  function renderCheckIn({ date }: Day, habit: Habit) {
+    const status = checkInStatus(checkIns, date, habit, today);
+    const disabled = status === 'Later' || status === 'Rest';
+    const mark = marks[status];
     const label = showDayList ? mark + '  ' + (history ? status : habit.label) : mark;
     const style = showDayList ? styles.habitItem : styles.checkMark;
 
     return (
-      <Pressable key={habit.id} accessibilityRole="checkbox" disabled={future}
+      <Pressable key={habit.id} accessibilityRole="checkbox" disabled={disabled}
         accessibilityLabel={[habit.label, shortDate(date), status].join(', ')}
-        accessibilityState={{ checked, disabled: future }}
+        accessibilityState={{ checked: status === 'Done', disabled }}
         onPress={() => {
-          if (dateKey <= localDateKey(new Date())) {
-            setCheckIns((previous) => toggleCheckIn(previous, dateKey, habit.id));
-          }
+          const now = new Date();
+          setCheckIns((previous) => toggleCheckIn(previous, date, habit, now));
         }}
         style={({ pressed }) => [
           showDayList ? styles.listCheckIn : styles.gridCheckIn,
           pressed && styles.pressed,
         ]}>
-        <Text style={[style, { color: future ? colors.muted : colors.text }]}>{label}</Text>
+        <Text style={[style, { color: disabled ? colors.muted : colors.text }]}>{label}</Text>
       </Pressable>
     );
   }
@@ -138,7 +152,7 @@ export default function App() {
           </>
         )}
       </View>
-      {!history && <Text style={[styles.week, { color: colors.muted }]}>✓ Done   ○ Open   × Missed   · Later</Text>}
+      {!history && <Text style={[styles.week, { color: colors.muted }]}>✓ Done   ○ Open   × Missed   — Rest   · Later</Text>}
     </ScrollView>
   );
 }

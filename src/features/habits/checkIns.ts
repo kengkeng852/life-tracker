@@ -1,5 +1,26 @@
 export type CheckIns = ReadonlyMap<string, ReadonlySet<string>>;
 
+export type Habit = {
+  id: string;
+  label: string;
+  days: readonly number[];
+};
+
+// Local Date.getDay() numbers, Sunday through Saturday.
+const daily = [0, 1, 2, 3, 4, 5, 6];
+export const habits: readonly Habit[] = [
+  { id: 'stretch', label: 'Stretch', days: daily },
+  { id: 'meditate', label: 'Meditate', days: daily },
+  { id: 'read', label: 'Read', days: daily },
+  { id: 'code', label: 'Code', days: [1, 2, 3, 4, 5] },
+];
+
+export function untilMidnight(now: Date) {
+  const midnight = new Date(now);
+  midnight.setHours(24, 0, 0, 0);
+  return midnight.getTime() - now.getTime();
+}
+
 export function weekFor(today: Date, offset: number) {
   const monday = today.getDate() - ((today.getDay() + 6) % 7) + offset * 7;
   const todayKey = localDateKey(today);
@@ -16,7 +37,20 @@ export function localDateKey(date: Date) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-export function toggleCheckIn(checkIns: CheckIns, dateKey: string, habitId: string): CheckIns {
+export function checkInStatus(checkIns: CheckIns, date: Date, habit: Habit, today: Date) {
+  if (!habit.days.includes(date.getDay())) return 'Rest';
+  const key = localDateKey(date);
+  const todayKey = localDateKey(today);
+  if (key > todayKey) return 'Later';
+  if (checkIns.get(key)?.has(habit.id)) return 'Done';
+  return key === todayKey ? 'Open' : 'Missed';
+}
+
+export function toggleCheckIn(checkIns: CheckIns, date: Date, habit: Habit, today: Date): CheckIns {
+  const status = checkInStatus(checkIns, date, habit, today);
+  if (status === 'Rest' || status === 'Later') return checkIns;
+  const dateKey = localDateKey(date);
+  const habitId = habit.id;
   const next = new Map(checkIns);
   const habits = new Set(next.get(dateKey));
 
