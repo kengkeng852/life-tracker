@@ -1,5 +1,6 @@
 import type { CheckInChange, CheckInStorage } from '../../storage/checkInStorage';
-import { type CheckIns, type Habit, localDateKey, toggleCheckIn } from './checkIns.ts';
+import { type CheckIns, type Habit, localDateKey, setCheckIn, toggleCheckIn } from './checkIns.ts';
+import { liftingId } from './lifting.ts';
 
 type PendingSave = { change: CheckInChange; next: CheckIns };
 type Snapshot =
@@ -59,6 +60,17 @@ export function createCheckInSession(storage: CheckInStorage) {
       const dateKey = localDateKey(date);
       const change = { dateKey, habitId: habit.id, done: next.get(dateKey)?.has(habit.id) ?? false };
       await save(checkIns, { change, next });
+    },
+    async setLifting(date: Date, done: boolean, today: Date) {
+      if (snapshot.phase !== 'ready') return;
+      const dateKey = localDateKey(date);
+      if (dateKey > localDateKey(today)) return;
+
+      const { checkIns } = snapshot;
+      const next = setCheckIn(checkIns, dateKey, liftingId, done);
+      if (next === checkIns) return;
+
+      await save(checkIns, { change: { dateKey, habitId: liftingId, done }, next });
     },
     async retrySave() {
       if (snapshot.phase !== 'saveError') return;

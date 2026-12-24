@@ -49,15 +49,18 @@ export function checkInStatus(checkIns: CheckIns, date: Date, habit: Habit, toda
 export function toggleCheckIn(checkIns: CheckIns, date: Date, habit: Habit, today: Date): CheckIns {
   const status = checkInStatus(checkIns, date, habit, today);
   if (status === 'Rest' || status === 'Later') return checkIns;
-  const dateKey = localDateKey(date);
-  const habitId = habit.id;
+  return setCheckIn(checkIns, localDateKey(date), habit.id, status !== 'Done');
+}
+
+export function setCheckIn(checkIns: CheckIns, dateKey: string, habitId: string, done: boolean): CheckIns {
+  if ((checkIns.get(dateKey)?.has(habitId) ?? false) === done) return checkIns;
   const next = new Map(checkIns);
   const habits = new Set(next.get(dateKey));
 
-  if (habits.has(habitId)) {
-    habits.delete(habitId);
-  } else {
+  if (done) {
     habits.add(habitId);
+  } else {
+    habits.delete(habitId);
   }
 
   if (habits.size === 0) {
