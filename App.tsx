@@ -3,7 +3,8 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
 import { createCheckInSession } from './src/features/habits/checkInSession';
-import { type CheckIns, type Habit, checkInStatus, habits, untilMidnight, weekFor } from './src/features/habits/checkIns';
+import { type CheckIns, type Habit, checkInStatus, habits, localDateKey, untilMidnight, weekFor } from './src/features/habits/checkIns';
+import { liftingWeek, weeklyLiftingGoal } from './src/features/habits/lifting';
 import { palettes } from './src/features/habits/palette';
 import { localCheckIns } from './src/storage/localCheckIns';
 
@@ -40,6 +41,7 @@ export default function App() {
   }, [session]);
   const [offset, setOffset] = useState(0);
   const [history, setHistory] = useState<Habit | null>(null);
+  const [showLifting, setShowLifting] = useState(false);
   const dark = useColorScheme() === 'dark';
   const colors = dark ? palettes.graphite : palettes.ink;
   const { width, fontScale } = useWindowDimensions();
@@ -77,6 +79,59 @@ export default function App() {
         ]}>
         <Text style={[style, { color: unavailable ? colors.muted : colors.text }]}>{label}</Text>
       </Pressable>
+    );
+  }
+
+  function renderLifting() {
+    if (!storage.checkIns) return null;
+    const { sessions, completed } = liftingWeek(storage.checkIns, weekDays);
+    const currentSession = sessions.find(({ isToday }) => isToday);
+    const progress = `${completed} of ${weeklyLiftingGoal} sessions`;
+    const disabled = storage.phase !== 'ready';
+
+    function action(day: (typeof sessions)[number], todayOnly = false) {
+      const done = day.status === 'Completed';
+      const label = done ? 'Undo' : 'Mark done';
+      return (
+        <Pressable accessibilityRole="button"
+          accessibilityLabel={`${label}, lifting, ${todayOnly ? 'today' : shortDate(day.date)}`}
+          accessibilityState={{ disabled }} disabled={disabled}
+          onPress={() => {
+            const now = new Date();
+            // An outdated Today button must not edit yesterday as the screen rolls over.
+            if (todayOnly && day.key !== localDateKey(now)) return;
+            void session.setLifting(day.date, !done, now);
+          }}
+          style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+          <Text style={[styles.link, { color: disabled ? colors.muted : colors.text }]}>{label}</Text>
+        </Pressable>
+      );
+    }
+
+    return (
+      <View style={[styles.lifting, { borderColor: colors.border }]}>
+        <View style={styles.liftingRow}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Lifting, ${progress}`}
+            accessibilityState={{ expanded: showLifting }}
+            onPress={() => setShowLifting((open) => !open)}
+            style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+            <Text style={[styles.liftingTitle, { color: colors.text }]}>{showLifting ? 'Lifting ⌄' : 'Lifting ›'}</Text>
+            <Text style={{ color: colors.muted }}>{progress}</Text>
+          </Pressable>
+          {currentSession && action(currentSession, true)}
+        </View>
+        {showLifting && sessions.map((day) => (
+          <View key={day.key} style={[styles.liftingRow, styles.divider, { borderColor: colors.border }]}>
+            <View>
+              <Text style={{ color: colors.text }}>
+                {day.date.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}
+              </Text>
+              <Text style={{ color: colors.muted }}>{day.status}</Text>
+            </View>
+            {!day.future && action(day)}
+          </View>
+        ))}
+      </View>
     );
   }
 
@@ -185,6 +240,7 @@ export default function App() {
         </Pressable>
       )}
       {storage.checkIns && renderWeek(storage.checkIns)}
+      {!history && renderLifting()}
     </ScrollView>
   );
 }
@@ -216,4 +272,7 @@ const styles = StyleSheet.create({
   listCheckIn: { minHeight: 44, justifyContent: 'center' },
   checkMark: { fontSize: 16, textAlign: 'center' },
   habitItem: { fontSize: 16, paddingHorizontal: 16, paddingVertical: 14 },
+  lifting: { borderTopWidth: StyleSheet.hairlineWidth, marginTop: 16 },
+  liftingRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 12, paddingVertical: 8 },
+  liftingTitle: { fontSize: 16, fontWeight: '700' },
 });

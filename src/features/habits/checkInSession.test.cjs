@@ -7,7 +7,8 @@ const { test } = require('node:test');
 
 const { createCheckInStorage } = require('../../storage/checkInStorage.ts');
 const { createCheckInSession } = require('./checkInSession.ts');
-const { checkInStatus, habits } = require('./checkIns.ts');
+const { checkInStatus, habits, weekFor } = require('./checkIns.ts');
+const { hasLifted, liftingWeek, weeklyLiftingGoal } = require('./lifting.ts');
 
 const [stretch, meditate] = habits;
 const yesterday = new Date(2026, 11, 31, 23, 45);
@@ -190,4 +191,72 @@ test('only one write can run at a time and visible marks change after commit', a
   await session.toggle(today, stretch, today);
   assert.equal(writes, 2);
   assert.deepEqual((await reopen(openDatabase)).getSnapshot().checkIns, session.getSnapshot().checkIns);
+});
+
+test('manual lifting counts each local date once and undo preserves other dates and habits', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const wednesday = new Date(2027, 0, 6, 18);
+  const monday = new Date(2027, 0, 4, 23, 55);
+  const tuesday = new Date(2027, 0, 5, 6);
+  const thursday = new Date(2027, 0, 7, 9);
+  const session = await reopen(openDatabase);
+
+  await session.toggle(monday, stretch, wednesday);
+  await session.setLifting(monday, true, wednesday);
+  await session.setLifting(new Date(2027, 0, 4, 0, 5), true, wednesday);
+  await session.setLifting(tuesday, true, wednesday);
+  await session.setLifting(wednesday, true, wednesday);
+  await session.setLifting(thursday, true, wednesday);
+
+  const reopened = await reopen(openDatabase);
+  const week = weekFor(wednesday, 0);
+  const progress = liftingWeek(reopened.getSnapshot().checkIns, week);
+  assert.equal(weeklyLiftingGoal, 3);
+  assert.equal(progress.completed, 3);
+  assert.deepEqual(progress.sessions.map(({ status }) => status), [
+    'Completed', 'Completed', 'Completed', 'Rest', 'Rest', 'Rest', 'Rest',
+  ]);
+
+  await reopened.setLifting(monday, false, wednesday);
+  const afterUndo = (await reopen(openDatabase)).getSnapshot().checkIns;
+  assert.equal(hasLifted(afterUndo, monday), false);
+  assert.equal(hasLifted(afterUndo, tuesday), true);
+  assert.equal(hasLifted(afterUndo, wednesday), true);
+  assert.equal(hasLifted(afterUndo, thursday), false);
+  assert.equal(checkInStatus(afterUndo, monday, stretch, wednesday), 'Done');
+  assert.equal(liftingWeek(afterUndo, week).completed, 2);
+});
+
+test('retry after local Sunday midnight saves once in the original week and leaves the new week at zero', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const storage = createCheckInStorage(async () => openDatabase());
+  const sunday = new Date(2027, 0, 10, 23, 59, 59);
+  const monday = new Date(2027, 0, 11, 0, 0, 1);
+  const changes = [];
+  const session = createCheckInSession({
+    ...storage,
+    async save(change) {
+      changes.push(change);
+      await storage.save(change);
+      if (changes.length === 1) throw new Error('Write acknowledgement lost');
+    },
+  });
+  await session.load();
+  await session.setLifting(sunday, true, sunday);
+  assert.equal(session.getSnapshot().phase, 'saveError');
+  assert.equal(liftingWeek(session.getSnapshot().checkIns, weekFor(sunday, 0)).completed, 0);
+
+  await session.retrySave();
+  assert.equal(session.getSnapshot().phase, 'ready');
+  assert.deepEqual(changes, [
+    { dateKey: '2027-01-10', habitId: 'lifting', done: true },
+    { dateKey: '2027-01-10', habitId: 'lifting', done: true },
+  ]);
+  const reopened = (await reopen(openDatabase)).getSnapshot().checkIns;
+  assert.deepEqual(reopened, new Map([['2027-01-10', new Set(['lifting'])]]));
+  const priorWeek = liftingWeek(reopened, weekFor(monday, -1));
+  assert.equal(priorWeek.completed, 1);
+  assert.equal(priorWeek.sessions[0].status, 'Rest');
+  assert.equal(priorWeek.sessions[6].status, 'Completed');
+  assert.equal(liftingWeek(reopened, weekFor(monday, 0)).completed, 0);
 });
