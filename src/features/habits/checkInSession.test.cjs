@@ -7,7 +7,7 @@ const { test } = require('node:test');
 
 const { createCheckInStorage } = require('../../storage/checkInStorage.ts');
 const { createCheckInSession } = require('./checkInSession.ts');
-const { checkInStatus, habits, summarizeHabitWeek, weekFor } = require('./checkIns.ts');
+const { checkInStatus, presetHabits: habits, summarizeHabitWeek, weekFor } = require('./checkIns.ts');
 const { hasLifted, liftingWeek, weeklyLiftingGoal } = require('./lifting.ts');
 
 const [stretch, meditate] = habits;
@@ -29,8 +29,18 @@ function databaseFixture(t) {
     database = connection;
     return {
       execAsync: async (sql) => connection.exec(sql),
-      getAllAsync: async (sql) => connection.prepare(sql).all(),
+      getAllAsync: async (sql, ...params) => connection.prepare(sql).all(...params),
       runAsync: async (sql, ...params) => connection.prepare(sql).run(...params),
+      async withTransactionAsync(work) {
+        connection.exec('BEGIN');
+        try {
+          await work();
+          connection.exec('COMMIT');
+        } catch (error) {
+          connection.exec('ROLLBACK');
+          throw error;
+        }
+      },
     };
   };
 }
@@ -109,7 +119,7 @@ test('a failed save preserves the last committed marks and Retry saves the same 
   await session.toggle(today, stretch, today);
   assert.equal(session.getSnapshot().phase, 'saveError');
   assert.equal(session.getSnapshot().checkIns, previous);
-  assert.deepEqual(await storage.load(), previous);
+  assert.deepEqual((await storage.load()).checkIns, previous);
   await session.toggle(today, meditate, today);
   assert.equal(writes.length, 2);
 
@@ -139,7 +149,7 @@ test('retry remains idempotent when SQLite committed but the write was reported 
   failAcknowledgement = false;
   await session.retrySave();
   assert.equal(session.getSnapshot().phase, 'ready');
-  assert.deepEqual(await storage.load(), new Map([['2027-01-01', new Set(['stretch'])]]));
+  assert.deepEqual((await storage.load()).checkIns, new Map([['2027-01-01', new Set(['stretch'])]]));
 
   failAcknowledgement = true;
   await session.toggle(today, stretch, today);
@@ -149,7 +159,7 @@ test('retry remains idempotent when SQLite committed but the write was reported 
   await session.retrySave();
   assert.equal(session.getSnapshot().phase, 'ready');
   assert.equal(session.getSnapshot().checkIns.size, 0);
-  assert.equal((await storage.load()).size, 0);
+  assert.equal((await storage.load()).checkIns.size, 0);
 });
 
 test('initial read failure blocks edits and retry loads existing check-ins', async (t) => {
@@ -284,3 +294,246 @@ test('retry after local Sunday midnight saves once in the original week and leav
   assert.equal(priorWeek.sessions[6].status, 'Completed');
   assert.equal(liftingWeek(reopened, weekFor(monday, 0)).completed, 0);
 });
+
+test('migration preserves old records, preset identities and dated due decisions through later edits', async (t) => {
+  const openDatabase = databaseFixture(t);
+  await openDatabase().execAsync(`
+    CREATE TABLE habit_check_ins (
+      date_key TEXT NOT NULL,
+      habit_id TEXT NOT NULL,
+      PRIMARY KEY (date_key, habit_id)
+    );
+    INSERT INTO habit_check_ins VALUES ('2026-12-31', 'code'), ('2027-01-01', 'lifting');
+  `);
+
+  const session = await reopen(openDatabase);
+  const code = session.getSnapshot().habits.find(({ id }) => id === 'code');
+  const monday = new Date(2027, 0, 4);
+  const wednesday = new Date(2027, 0, 6);
+  const sunday = new Date(2027, 0, 10);
+  const secondMonday = new Date(2027, 0, 11);
+  const mondayOnly = 1 << 1;
+  const tuesdayOnly = 1 << 2;
+  const wednesdayOnly = 1 << 3;
+
+  assert.equal(code.label, 'Code');
+  assert.equal(checkInStatus(session.getSnapshot().checkIns, yesterday, code, today), 'Done');
+  assert.deepEqual(await session.saveHabit({ label: '  Build  ', weekdayMask: tuesdayOnly }, code.id, today), { saved: true });
+  await session.saveHabit({ label: 'Build', weekdayMask: mondayOnly }, code.id, today);
+  await session.toggle(monday, code, monday);
+  await session.saveHabit({ label: 'Build projects', weekdayMask: mondayOnly }, code.id, wednesday);
+  assert.equal(session.getSnapshot().habits.find(({ id }) => id === code.id).schedule.length, 2);
+  await session.saveHabit({ label: 'Build projects', weekdayMask: wednesdayOnly }, code.id, sunday);
+
+  const { habits: savedHabits, checkIns } = (await reopen(openDatabase)).getSnapshot();
+  const saved = savedHabits.find(({ id }) => id === code.id);
+  assert.deepEqual(savedHabits.map(({ id }) => id), ['stretch', 'meditate', 'read', 'code']);
+  assert.equal(saved.label, 'Build projects');
+  assert.deepEqual(saved.schedule, [
+    ...code.schedule,
+    { from: '2027-01-04', weekdayMask: mondayOnly },
+    { from: '2027-01-11', weekdayMask: wednesdayOnly },
+  ]);
+  assert.deepEqual(summarizeHabitWeek(checkIns, weekFor(today, 0), saved, secondMonday), { completed: 1, due: 5 });
+  assert.deepEqual(summarizeHabitWeek(checkIns, weekFor(monday, 0), saved, secondMonday), { completed: 1, due: 1 });
+  assert.equal(checkInStatus(checkIns, yesterday, saved, secondMonday), 'Done');
+  assert.equal(checkInStatus(checkIns, today, saved, secondMonday), 'Missed');
+  assert.equal(checkInStatus(checkIns, wednesday, saved, secondMonday), 'Rest');
+  assert.equal(checkInStatus(checkIns, secondMonday, saved, secondMonday), 'Rest');
+  assert.equal(checkInStatus(checkIns, weekFor(secondMonday, 0)[2].date, saved, secondMonday), 'Later');
+  assert.equal(hasLifted(checkIns, today), true);
+});
+
+test('a custom habit has no due days before creation and keeps its ID and first check-in after a rename', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const session = await reopen(openDatabase);
+  const wednesday = new Date(2027, 0, 6);
+  const thursday = new Date(2027, 0, 7);
+  const friday = new Date(2027, 0, 8);
+  const monday = new Date(2027, 0, 11);
+  const weekdayMask = (1 << 1) | (1 << 3) | (1 << 5);
+
+  assert.deepEqual(await session.saveHabit({ label: 'Walk', weekdayMask }, null, wednesday), { saved: true });
+  const habit = session.getSnapshot().habits.find(({ label }) => label === 'Walk');
+  await session.toggle(weekFor(wednesday, 0)[0].date, habit, friday);
+  await session.toggle(wednesday, habit, friday);
+  await session.saveHabit({ label: 'Walk outside', weekdayMask: 1 << 1 }, habit.id, thursday);
+
+  const reopened = (await reopen(openDatabase)).getSnapshot();
+  const saved = reopened.habits.find(({ label }) => label === 'Walk outside');
+  assert.equal(saved.id, habit.id);
+  assert.deepEqual(saved.schedule, [
+    { from: '2027-01-06', weekdayMask },
+    { from: '2027-01-11', weekdayMask: 1 << 1 },
+  ]);
+  assert.deepEqual(summarizeHabitWeek(reopened.checkIns, weekFor(wednesday, -1), saved, friday), { completed: 0, due: 0 });
+  assert.deepEqual(summarizeHabitWeek(reopened.checkIns, weekFor(wednesday, 0), saved, friday), { completed: 1, due: 2 });
+  assert.equal(checkInStatus(reopened.checkIns, wednesday, saved, monday), 'Done');
+  assert.equal(checkInStatus(reopened.checkIns, friday, saved, monday), 'Missed');
+  assert.equal(checkInStatus(reopened.checkIns, monday, saved, monday), 'Open');
+});
+
+test('habit validation rejects blank, duplicate and reserved names and an empty schedule', async (t) => {
+  const session = await reopen(databaseFixture(t));
+  const code = session.getSnapshot().habits.find(({ id }) => id === 'code');
+  const cases = [
+    ['  ', 127, null, 'Enter a habit name.'],
+    ['  sTrEtCh ', 127, null, 'A habit already uses this name.'],
+    ['  sTrEtCh ', 127, code.id, 'A habit already uses this name.'],
+    [' LIFTING ', 127, null, 'Lifting is reserved.'],
+    ['Walk', 0, null, 'Choose at least one weekday.'],
+  ];
+  for (const [label, weekdayMask, id, error] of cases) {
+    assert.deepEqual(await session.saveHabit({ label, weekdayMask }, id, today), { saved: false, error });
+  }
+  assert.deepEqual(session.getSnapshot().habits, habits);
+  assert.deepEqual(await session.saveHabit({ label: 'CODE', weekdayMask: 62 }, code.id, today), { saved: true });
+  const renamed = session.getSnapshot().habits.find(({ id }) => id === code.id);
+  assert.equal(renamed.label, 'CODE');
+  assert.deepEqual(renamed.schedule, code.schedule);
+});
+
+test('a partially failed habit write rolls back and retry serializes subsequent writes', async (t) => {
+  const openDatabase = databaseFixture(t);
+  let failSchedule = false;
+  let scheduleWrites = 0;
+  const storage = createCheckInStorage(async () => {
+    const db = openDatabase();
+    return {
+      ...db,
+      async runAsync(sql, ...params) {
+        if (sql.includes('INSERT INTO habit_schedules')) {
+          scheduleWrites += 1;
+          if (failSchedule) throw new Error('Schedule write rejected');
+        }
+        return db.runAsync(sql, ...params);
+      },
+    };
+  });
+  const session = createCheckInSession(storage);
+  await session.load();
+  failSchedule = true;
+  const saving = session.saveHabit({ label: 'Mobility', weekdayMask: 1 << 1 }, stretch.id, today);
+  assert.equal(session.getSnapshot().phase, 'saving');
+  assert.deepEqual(await session.saveHabit({ label: 'Walk', weekdayMask: 127 }, null, today), { saved: false });
+  await session.toggle(today, stretch, today);
+  const readingDuringSave = storage.load();
+  assert.deepEqual(await saving, { saved: false });
+  assert.equal(session.getSnapshot().phase, 'saveError');
+  assert.deepEqual(await readingDuringSave, { habits, checkIns: new Map() });
+  assert.equal(scheduleWrites, 5);
+
+  failSchedule = false;
+  assert.deepEqual(await Promise.all([session.retryHabitSave(today), session.retryHabitSave(today)]), [
+    { saved: true }, { saved: false },
+  ]);
+  assert.equal(scheduleWrites, 6);
+  const reopened = (await reopen(openDatabase)).getSnapshot();
+  assert.equal(reopened.habits[0].label, 'Mobility');
+  assert.equal(reopened.habits[0].schedule.length, 2);
+  assert.equal(reopened.checkIns.size, 0);
+});
+
+test('retrying a habit creation after lost acknowledgement preserves its ID and effective date', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const storage = createCheckInStorage(async () => openDatabase());
+  const changes = [];
+  const session = createCheckInSession({
+    ...storage,
+    async saveHabit(change) {
+      changes.push(change);
+      const saved = await storage.saveHabit(change);
+      if (changes.length === 1) throw new Error('Acknowledgement lost');
+      return saved;
+    },
+  });
+  await session.load();
+  await session.saveHabit({ label: 'Walk', weekdayMask: 127 }, null, today);
+  assert.equal(session.getSnapshot().phase, 'saveError');
+  assert.equal(session.getSnapshot().habits.length, 4);
+  assert.deepEqual(await session.retryHabitSave(today), { saved: true });
+  assert.deepEqual(changes, [changes[0], changes[0]]);
+  const reopened = (await reopen(openDatabase)).getSnapshot();
+  assert.deepEqual(reopened.habits.slice(4), [
+    { id: changes[0].id, label: 'Walk', schedule: [{ from: '2027-01-01', weekdayMask: 127 }] },
+  ]);
+});
+
+test('retry after the effective Monday reconciles a rolled-back edit and leaves the prior week intact', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const sunday = new Date(2027, 0, 3);
+  const monday = new Date(2027, 0, 4);
+  const tuesday = new Date(2027, 0, 5);
+  let scheduleAttempts = 0;
+  let rejectSchedule = false;
+  const storage = createCheckInStorage(async () => {
+    const db = openDatabase();
+    return {
+      ...db,
+      async runAsync(sql, ...params) {
+        if (sql.includes('INSERT INTO habit_schedules') && sql.includes('ON CONFLICT')) {
+          scheduleAttempts += 1;
+          if (rejectSchedule) throw new Error('Schedule write rejected before commit');
+        }
+        return db.runAsync(sql, ...params);
+      },
+    };
+  });
+  const session = createCheckInSession(storage);
+  await session.load();
+  const draft = { label: 'Mobility', weekdayMask: 1 << 2 };
+  rejectSchedule = true;
+  await session.saveHabit(draft, stretch.id, sunday);
+  assert.equal(session.getSnapshot().phase, 'saveError');
+  rejectSchedule = false;
+  assert.deepEqual(await session.retryHabitSave(tuesday), {
+    saved: false, error: 'The start date changed. Check the date and save again.',
+  });
+  assert.equal(scheduleAttempts, 1);
+  assert.equal(session.getSnapshot().phase, 'ready');
+  assert.deepEqual(session.getSnapshot().habits[0], stretch);
+  await session.toggle(monday, stretch, tuesday);
+  await session.saveHabit(draft, stretch.id, tuesday);
+  const reopened = (await reopen(openDatabase)).getSnapshot();
+  const saved = reopened.habits[0];
+  assert.equal(saved.label, 'Mobility');
+  assert.deepEqual(saved.schedule, [...stretch.schedule, { from: '2027-01-11', weekdayMask: 1 << 2 }]);
+  assert.equal(checkInStatus(reopened.checkIns, monday, saved, tuesday), 'Done');
+  assert.equal(scheduleAttempts, 2);
+});
+
+for (const committed of [false, true]) {
+  test(`retry after midnight reconciles a ${committed ? 'committed' : 'rolled-back'} habit creation`, async (t) => {
+    const openDatabase = databaseFixture(t);
+    const storage = createCheckInStorage(async () => openDatabase());
+    const changes = [];
+    const session = createCheckInSession({
+      ...storage,
+      async saveHabit(change) {
+        changes.push(change);
+        if (changes.length === 1) {
+          if (committed) await storage.saveHabit(change);
+          throw new Error('Creation failed');
+        }
+        return storage.saveHabit(change);
+      },
+    });
+    const sunday = new Date(2027, 0, 3, 23, 59);
+    const monday = new Date(2027, 0, 4, 0, 1);
+    const draft = { label: 'Walk', weekdayMask: 127 };
+    await session.load();
+    await session.saveHabit(draft, null, sunday);
+    assert.equal(session.getSnapshot().phase, 'saveError');
+    assert.equal((await session.retryHabitSave(monday)).saved, committed);
+    assert.equal(changes.length, 1);
+    assert.equal(session.getSnapshot().phase, 'ready');
+    assert.equal(session.getSnapshot().habits.length, committed ? 5 : 4);
+    if (!committed) await session.saveHabit(draft, null, monday);
+    const reopened = (await reopen(openDatabase)).getSnapshot();
+    const saved = reopened.habits[4];
+    assert.equal(reopened.habits.length, 5);
+    assert.equal(saved.id, changes.at(-1).id);
+    assert.equal(checkInStatus(reopened.checkIns, sunday, saved, monday), committed ? 'Missed' : 'Rest');
+    assert.equal(checkInStatus(reopened.checkIns, monday, saved, monday), 'Open');
+  });
+}

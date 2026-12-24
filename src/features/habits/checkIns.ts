@@ -3,16 +3,19 @@ export type CheckIns = ReadonlyMap<string, ReadonlySet<string>>;
 export type Habit = {
   id: string;
   label: string;
-  days: readonly number[];
+  schedule: readonly HabitSchedule[];
 };
 
-// Local Date.getDay() numbers, Sunday through Saturday.
-const daily = [0, 1, 2, 3, 4, 5, 6];
-export const habits: readonly Habit[] = [
-  { id: 'stretch', label: 'Stretch', days: daily },
-  { id: 'meditate', label: 'Meditate', days: daily },
-  { id: 'read', label: 'Read', days: daily },
-  { id: 'code', label: 'Code', days: [1, 2, 3, 4, 5] },
+export type HabitSchedule = { from: string; weekdayMask: number };
+
+// Bits match local Date.getDay(), from Sunday (bit 0) to Saturday (bit 6).
+export const allWeekdays = 0b1111111;
+const legacyStart = '0000-01-01';
+export const presetHabits: readonly Habit[] = [
+  { id: 'stretch', label: 'Stretch', schedule: [{ from: legacyStart, weekdayMask: allWeekdays }] },
+  { id: 'meditate', label: 'Meditate', schedule: [{ from: legacyStart, weekdayMask: allWeekdays }] },
+  { id: 'read', label: 'Read', schedule: [{ from: legacyStart, weekdayMask: allWeekdays }] },
+  { id: 'code', label: 'Code', schedule: [{ from: legacyStart, weekdayMask: 0b0111110 }] },
 ];
 
 export function untilMidnight(now: Date) {
@@ -37,9 +40,13 @@ export function localDateKey(date: Date) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
+export function habitScheduleMask(habit: Habit, dateKey: string) {
+  return habit.schedule.findLast(({ from }) => from <= dateKey)?.weekdayMask ?? 0;
+}
+
 export function checkInStatus(checkIns: CheckIns, date: Date, habit: Habit, today: Date) {
-  if (!habit.days.includes(date.getDay())) return 'Rest';
   const key = localDateKey(date);
+  if (!(habitScheduleMask(habit, key) & (1 << date.getDay()))) return 'Rest';
   const todayKey = localDateKey(today);
   if (key > todayKey) return 'Later';
   if (checkIns.get(key)?.has(habit.id)) return 'Done';

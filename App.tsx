@@ -3,7 +3,9 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
 import { createCheckInSession } from './src/features/habits/checkInSession';
-import { type CheckIns, type Habit, checkInStatus, habits, localDateKey, summarizeHabitWeek, untilMidnight, weekFor } from './src/features/habits/checkIns';
+import { type CheckIns, type Habit, checkInStatus, localDateKey, summarizeHabitWeek, untilMidnight, weekFor } from './src/features/habits/checkIns';
+import { type HabitDraft, habitScheduleStart } from './src/features/habits/habitChanges';
+import { HabitManagement, type ManagementPanel } from './src/features/habits/HabitManagement';
 import { liftingWeek, weeklyLiftingGoal } from './src/features/habits/lifting';
 import { palettes } from './src/features/habits/palette';
 import { localCheckIns } from './src/storage/localCheckIns';
@@ -40,21 +42,68 @@ export default function App() {
     void session.load();
   }, [session]);
   const [offset, setOffset] = useState(0);
-  const [history, setHistory] = useState<Habit | null>(null);
+  const [historySelection, setHistorySelection] = useState<{ id: string; fromManage: boolean } | null>(null);
+  const [management, setManagement] = useState<ManagementPanel | null>(null);
   const [showReview, setShowReview] = useState(false);
   const [showLifting, setShowLifting] = useState(false);
   const dark = useColorScheme() === 'dark';
   const colors = dark ? palettes.graphite : palettes.ink;
   const { width, fontScale } = useWindowDimensions();
-  const showDayList = history !== null || width < Math.max(300, 350 * fontScale);
   const today = useToday();
   const weekDays = weekFor(today, offset);
+  const habits = storage.habits ?? [];
+  const history = habits.find(({ id }) => id === historySelection?.id);
+  const weekHabits = habits.filter(({ schedule }) => schedule[0].from <= weekDays[6].key);
+  const gridWidth = Math.max(300, (150 + 50 * weekHabits.length) * fontScale);
+  const showDayList = Boolean(history) || Math.min(width, 640) < gridWidth;
   const shortDate = (date: Date) => date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+  function openHistory(id: string, fromManage = false) {
+    setManagement(null);
+    setHistorySelection({ id, fromManage });
+  }
+
+  function closeHistory() {
+    if (historySelection?.fromManage) setManagement({ kind: 'list' });
+    setHistorySelection(null);
+  }
+
+  function closeManagement() {
+    if (session.getSnapshot().phase !== 'ready') return;
+    setManagement(management?.kind === 'editor' && !management.fromHistory ? { kind: 'list' } : null);
+  }
+
+  function finishHabitSave(creating: boolean) {
+    setManagement(null);
+    if (creating) {
+      setOffset(0);
+      setShowReview(false);
+    }
+  }
+
+  async function saveHabit(draft: HabitDraft) {
+    if (management?.kind !== 'editor') return;
+    const now = new Date();
+    const creating = management.habitId === null;
+    if (habitScheduleStart(now, creating) !== habitScheduleStart(today, creating)) {
+      return 'The start date changed. Check the date and save again.';
+    }
+    const result = await session.saveHabit(draft, management.habitId, now);
+    if (result.saved) finishHabitSave(creating);
+    return result.error;
+  }
+
+  async function retryHabitSave() {
+    if (management?.kind !== 'editor') return;
+    const result = await session.retryHabitSave(new Date());
+    if (result.saved) finishHabitSave(management.habitId === null);
+    return result.error;
+  }
 
   function historyButton(habit: Habit) {
     return (
       <Pressable key={habit.id} accessibilityRole="button" accessibilityLabel={habit.label + ' history'}
-        onPress={() => setHistory(habit)}
+        onPress={() => openHistory(habit.id)}
         style={({ pressed }) => [showDayList ? styles.action : styles.gridCheckIn, pressed && styles.pressed]}>
         <Text style={[showDayList ? styles.link : styles.column, { color: colors.text }]}>{habit.label}</Text>
       </Pressable>
@@ -139,9 +188,17 @@ export default function App() {
   function renderWeek(checkIns: CheckIns) {
     return <>
       {history && (
-        <Pressable accessibilityRole="button" style={styles.action} onPress={() => setHistory(null)}>
-          <Text style={[styles.link, { color: colors.text }]}>{showReview ? 'Back to week review' : 'All habits'}</Text>
-        </Pressable>
+        <View style={styles.controls}>
+          <Pressable accessibilityRole="button" style={styles.action} onPress={closeHistory}>
+            <Text style={[styles.link, { color: colors.text }]}>
+              {historySelection?.fromManage ? 'Back to manage' : showReview ? 'Back to week review' : 'All habits'}
+            </Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" style={styles.action} disabled={storage.phase !== 'ready'}
+            onPress={() => setManagement({ kind: 'editor', habitId: history.id, fromHistory: true })}>
+            <Text style={[styles.link, { color: storage.phase === 'ready' ? colors.text : colors.muted }]}>Edit habit</Text>
+          </Pressable>
+        </View>
       )}
       <Text style={[styles.week, { color: colors.muted }]}>{shortDate(weekDays[0].date)} – {shortDate(weekDays[6].date)}</Text>
       <View style={styles.controls}>
@@ -165,7 +222,7 @@ export default function App() {
     return <>
       <Text accessibilityRole="header" style={[styles.reviewHeading, { color: colors.text }]}>Week review</Text>
       <View style={[styles.grid, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-        {habits.map((habit, index) => {
+        {weekHabits.map((habit, index) => {
           const { completed, due } = summarizeHabitWeek(checkIns, weekDays, habit, today);
           const progress = due ? `${completed} / ${due}` : 'No days due';
           const spokenProgress = due ? `${completed} of ${due} due days completed` : progress;
@@ -173,7 +230,7 @@ export default function App() {
           return (
             <Pressable key={habit.id} accessibilityRole="button"
               accessibilityLabel={`${habit.label} history, ${spokenProgress}`}
-              onPress={() => setHistory(habit)}
+              onPress={() => openHistory(habit.id)}
               style={({ pressed }) => [styles.row, styles.reviewRow,
                 index > 0 && styles.divider, { borderColor: colors.border }, pressed && styles.pressed]}>
               <Text style={{ color: colors.text }}>{habit.label}</Text>
@@ -190,7 +247,7 @@ export default function App() {
       {showDayList && !history && (
         <>
           <Text accessibilityRole="header" style={{ color: colors.muted }}>Habit history</Text>
-          <View style={styles.controls}>{habits.map(historyButton)}</View>
+          <View style={styles.controls}>{weekHabits.map(historyButton)}</View>
         </>
       )}
       <View style={[styles.grid, { borderColor: colors.border, backgroundColor: colors.surface }]}>
@@ -205,14 +262,14 @@ export default function App() {
               <Text accessibilityRole="header" style={[styles.dayHeading, { color: colors.text }]}>
                 {date.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}{isToday ? ' · Today' : ''}
               </Text>
-              {(history ? [history] : habits).map((habit) => renderCheckIn(day, habit, checkIns))}
+              {(history ? [history] : weekHabits).map((habit) => renderCheckIn(day, habit, checkIns))}
             </View>
           );
         }) : (
           <>
             <View style={styles.row}>
               <Text style={[styles.day, { color: colors.muted }]}>Day</Text>
-              {habits.map(historyButton)}
+              {weekHabits.map(historyButton)}
             </View>
             {weekDays.map((day) => {
               const { date, isToday } = day;
@@ -225,7 +282,7 @@ export default function App() {
                     style={[styles.day, { color: colors.text, fontWeight: isToday ? '700' : '400' }]}>
                     {date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })}
                   </Text>
-                  {habits.map((habit) => renderCheckIn(day, habit, checkIns))}
+                  {weekHabits.map((habit) => renderCheckIn(day, habit, checkIns))}
                 </View>
               );
             })}
@@ -245,9 +302,12 @@ export default function App() {
     saveError: 'Couldn’t save the check-in change.',
   };
   const retry = storage.phase === 'loadError' ? session.load : session.retrySave;
+  const habitWrite = (storage.phase === 'saving' || storage.phase === 'saveError') && storage.pending.kind === 'habit';
+  const managementPhase = habitWrite ? storage.phase : 'ready';
 
-  return (
+  return <>
     <ScrollView
+      key={history?.id ?? 'habits'}
       contentInsetAdjustmentBehavior="automatic"
       style={[styles.screen, { backgroundColor: colors.background }]}
       contentContainerStyle={styles.content}>
@@ -260,19 +320,26 @@ export default function App() {
           {history ? history.label + ' history' : 'Habits'}
         </Text>
         {!history && storage.checkIns && (
-          <Pressable accessibilityRole="button" accessibilityLabel={showReview ? 'Back to habits' : 'Review week'}
-            onPress={() => setShowReview((visible) => !visible)}
-            style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
-            <Text style={[styles.link, { color: colors.text }]}>{showReview ? 'Back' : 'Review'}</Text>
-          </Pressable>
+          <View style={styles.titleActions}>
+            <Pressable accessibilityRole="button" accessibilityLabel={showReview ? 'Back to habits' : 'Review week'}
+              onPress={() => setShowReview((visible) => !visible)}
+              style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+              <Text style={[styles.link, { color: colors.text }]}>{showReview ? 'Back' : 'Review'}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Manage habits" disabled={storage.phase !== 'ready'}
+              onPress={() => setManagement({ kind: 'list' })}
+              style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+              <Text style={[styles.link, { color: storage.phase === 'ready' ? colors.text : colors.muted }]}>Manage</Text>
+            </Pressable>
+          </View>
         )}
       </View>
-      {messages[storage.phase] && (
+      {!habitWrite && messages[storage.phase] && (
         <Text accessibilityLiveRegion="polite" style={[styles.week, { color: colors.text }]}>
           {messages[storage.phase]}
         </Text>
       )}
-      {(storage.phase === 'loadError' || storage.phase === 'saveError') && (
+      {!habitWrite && (storage.phase === 'loadError' || storage.phase === 'saveError') && (
         <Pressable accessibilityRole="button" style={styles.action} onPress={() => void retry()}>
           <Text style={[styles.link, { color: colors.text }]}>
             {storage.phase === 'loadError' ? 'Retry loading' : 'Retry save'}
@@ -282,7 +349,13 @@ export default function App() {
       {storage.checkIns && renderWeek(storage.checkIns)}
       {!history && renderLifting()}
     </ScrollView>
-  );
+    {management && (
+      <HabitManagement colors={colors} habits={habits} panel={management} today={today} phase={managementPhase}
+        onBack={closeManagement} onHistory={(id) => openHistory(id, true)}
+        onEdit={(habitId) => setManagement({ kind: 'editor', habitId, fromHistory: false })}
+        onSave={saveHabit} onRetry={retryHabitSave} />
+    )}
+  </>;
 }
 
 const styles = StyleSheet.create({
@@ -297,7 +370,8 @@ const styles = StyleSheet.create({
   },
   date: { fontSize: 14 },
   titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 12, marginTop: 8 },
-  title: { fontSize: 34, fontWeight: '700' },
+  titleActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 },
+  title: { fontSize: 34, fontWeight: '700', flexShrink: 1 },
   week: { fontSize: 16, marginTop: 8 },
   controls: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 8, marginBottom: 8 },
   action: { minHeight: 44, minWidth: 44, maxWidth: '100%', justifyContent: 'center' },

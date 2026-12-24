@@ -1,7 +1,7 @@
 const { strict: assert } = require('node:assert');
 const { test } = require('node:test');
 
-const { checkInStatus, habits, localDateKey, summarizeHabitWeek, toggleCheckIn, untilMidnight, weekFor } = require('./checkIns.ts');
+const { checkInStatus, presetHabits: habits, localDateKey, summarizeHabitWeek, toggleCheckIn, untilMidnight, weekFor } = require('./checkIns.ts');
 const [stretch, meditate, read, code] = habits;
 
 test('preset habits follow their schedules from Monday through Sunday', () => {
@@ -124,7 +124,7 @@ test('weekly review counts only done, missed and open days in the selected week'
 test('weekly review has no days due in a future week or before the first scheduled day', () => {
   const monday = new Date(2027, 0, 4);
   const checkIns = new Map();
-  const weekends = { id: 'walk', label: 'Walk', days: [0, 6] };
+  const weekends = { id: 'walk', label: 'Walk', schedule: [{ from: '2027-01-04', weekdayMask: 0b1000001 }] };
 
   assert.deepEqual(summarizeHabitWeek(checkIns, weekFor(monday, 1), code, monday), { completed: 0, due: 0 });
   assert.deepEqual(summarizeHabitWeek(checkIns, weekFor(monday, 0), weekends, monday), { completed: 0, due: 0 });
