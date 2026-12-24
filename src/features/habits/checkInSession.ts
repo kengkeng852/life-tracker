@@ -1,12 +1,16 @@
-import type { CheckInChange, CheckInStorage } from '../../storage/checkInStorage';
-import { type CheckIns, type Habit, localDateKey, setCheckIn, toggleCheckIn } from './checkIns.ts';
+import type { CheckInChange, CheckInStorage, HabitData } from '../../storage/checkInStorage';
+import { type CheckIns, type Habit, habitScheduleMask, localDateKey, setCheckIn, toggleCheckIn } from './checkIns.ts';
+import { type HabitChange, type HabitDraft, habitNameKey, habitScheduleStart, validateHabitDraft } from './habitChanges.ts';
 import { liftingId } from './lifting.ts';
 
-type PendingSave = { change: CheckInChange; next: CheckIns };
+type PendingSave =
+  | { kind: 'checkIn'; change: CheckInChange; next: CheckIns }
+  | { kind: 'habit'; change: HabitChange };
+type HabitSaveResult = { saved: boolean; error?: string };
 type Snapshot =
-  | { phase: 'idle' | 'loading' | 'loadError'; checkIns?: undefined }
-  | { phase: 'ready' | 'saving'; checkIns: CheckIns }
-  | { phase: 'saveError'; checkIns: CheckIns; pending: PendingSave };
+  | { phase: 'idle' | 'loading' | 'loadError'; checkIns?: undefined; habits?: undefined }
+  | ({ phase: 'ready' } & HabitData)
+  | ({ phase: 'saving' | 'saveError'; pending: PendingSave } & HabitData);
 
 export function createCheckInSession(storage: CheckInStorage) {
   const initial: Snapshot = { phase: 'idle' };
@@ -21,26 +25,32 @@ export function createCheckInSession(storage: CheckInStorage) {
   async function load() {
     if (snapshot.phase !== 'idle' && snapshot.phase !== 'loadError') return;
     publish({ phase: 'loading' });
-    let checkIns: CheckIns;
+    let data: HabitData;
     try {
-      checkIns = await storage.load();
+      data = await storage.load();
     } catch {
       publish({ phase: 'loadError' });
       return;
     }
-    publish({ phase: 'ready', checkIns });
+    publish({ phase: 'ready', ...data });
   }
 
-  async function save(checkIns: CheckIns, pending: PendingSave) {
+  async function save({ checkIns, habits }: HabitData, pending: PendingSave) {
     // Publish synchronously so rapid taps see the write lock before React re-renders.
-    publish({ phase: 'saving', checkIns });
+    publish({ phase: 'saving', checkIns, habits, pending });
     try {
-      await storage.save(pending.change);
+      if (pending.kind === 'habit') {
+        habits = await storage.saveHabit(pending.change);
+      } else {
+        await storage.save(pending.change);
+        checkIns = pending.next;
+      }
     } catch {
-      publish({ phase: 'saveError', checkIns, pending });
-      return;
+      publish({ phase: 'saveError', checkIns, habits, pending });
+      return false;
     }
-    publish({ phase: 'ready', checkIns: pending.next });
+    publish({ phase: 'ready', checkIns, habits });
+    return true;
   }
 
   return {
@@ -51,15 +61,17 @@ export function createCheckInSession(storage: CheckInStorage) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    async toggle(date: Date, habit: Habit, today: Date) {
+    async toggle(date: Date, habit: Pick<Habit, 'id'>, today: Date) {
       if (snapshot.phase !== 'ready') return;
+      const current = snapshot.habits.find(({ id }) => id === habit.id);
+      if (!current) return;
       const { checkIns } = snapshot;
-      const next = toggleCheckIn(checkIns, date, habit, today);
+      const next = toggleCheckIn(checkIns, date, current, today);
       if (next === checkIns) return;
 
       const dateKey = localDateKey(date);
       const change = { dateKey, habitId: habit.id, done: next.get(dateKey)?.has(habit.id) ?? false };
-      await save(checkIns, { change, next });
+      await save(snapshot, { kind: 'checkIn', change, next });
     },
     async setLifting(date: Date, done: boolean, today: Date) {
       if (snapshot.phase !== 'ready') return;
@@ -70,11 +82,54 @@ export function createCheckInSession(storage: CheckInStorage) {
       const next = setCheckIn(checkIns, dateKey, liftingId, done);
       if (next === checkIns) return;
 
-      await save(checkIns, { change: { dateKey, habitId: liftingId, done }, next });
+      await save(snapshot, { kind: 'checkIn', change: { dateKey, habitId: liftingId, done }, next });
+    },
+    async saveHabit(draft: HabitDraft, habitId: string | null, today: Date): Promise<HabitSaveResult> {
+      if (snapshot.phase !== 'ready') return { saved: false };
+      const error = validateHabitDraft(draft);
+      if (error) return { saved: false, error };
+      if (habitId && !snapshot.habits.some(({ id }) => id === habitId)) {
+        return { saved: false, error: 'This habit is no longer available.' };
+      }
+      const nameKey = habitNameKey(draft.label);
+      if (snapshot.habits.some(({ id, label }) => id !== habitId && habitNameKey(label) === nameKey)) {
+        return { saved: false, error: 'A habit already uses this name.' };
+      }
+
+      const creating = habitId === null;
+      const id = habitId ?? `habit-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const change = { ...draft, id, creating, from: habitScheduleStart(today, creating) };
+      return { saved: await save(snapshot, { kind: 'habit', change }) };
     },
     async retrySave() {
-      if (snapshot.phase !== 'saveError') return;
-      await save(snapshot.checkIns, snapshot.pending);
+      if (snapshot.phase !== 'saveError' || snapshot.pending.kind !== 'checkIn') return false;
+      return save(snapshot, snapshot.pending);
+    },
+    async retryHabitSave(today: Date): Promise<HabitSaveResult> {
+      if (snapshot.phase !== 'saveError' || snapshot.pending.kind !== 'habit') return { saved: false };
+      const previous = snapshot;
+      const { pending } = snapshot;
+      const { id, creating, from, label, weekdayMask } = pending.change;
+      if (from === habitScheduleStart(today, creating)) {
+        return { saved: await save(previous, pending) };
+      }
+
+      // A write may have committed before its acknowledgement was lost. Reconcile without
+      // writing the old start date, which may now belong to the user's history.
+      publish({ ...previous, phase: 'saving' });
+      let data: HabitData;
+      try {
+        data = await storage.load();
+      } catch {
+        publish(previous);
+        return { saved: false };
+      }
+      publish({ phase: 'ready', ...data });
+      const habit = data.habits.find((item) => item.id === id);
+      if (habit && habit.label === label.trim() && habitScheduleMask(habit, from) === weekdayMask) {
+        return { saved: true };
+      }
+      return { saved: false, error: 'The start date changed. Check the date and save again.' };
     },
   };
 }
