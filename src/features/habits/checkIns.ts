@@ -19,12 +19,6 @@ export const presetHabits: readonly Habit[] = [
   { id: 'code', label: 'Code', archived: false, schedule: [{ from: legacyStart, weekdayMask: 0b0111110 }] },
 ];
 
-export function untilMidnight(now: Date) {
-  const midnight = new Date(now);
-  midnight.setHours(24, 0, 0, 0);
-  return midnight.getTime() - now.getTime();
-}
-
 export function weekFor(today: Date, offset: number) {
   const monday = today.getDate() - ((today.getDay() + 6) % 7) + offset * 7;
   const todayKey = localDateKey(today);

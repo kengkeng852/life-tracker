@@ -4,7 +4,7 @@ const { setImmediate } = require('node:timers/promises');
 
 const { loadComponent, render } = require('./componentTestHarness.cjs');
 const { presetHabits, setCheckIn, weekFor } = require('./checkIns.ts');
-const { palettes } = require('./palette.ts');
+const { palettes } = require('../../theme/palette.ts');
 
 function appFixture() {
   const state = [];
@@ -18,8 +18,8 @@ function appFixture() {
       checkIns = setCheckIn(checkIns, dateKey, habitId, done);
     },
   };
-  const { default: App } = loadComponent(require.resolve('../../../App.tsx'), {
-    'expo-status-bar': { StatusBar: 'ExpoStatusBar' },
+  const { default: HabitsScreen } = loadComponent(require.resolve('./habits-screen.tsx'), {
+    '../../dates/use-today': { useToday: () => new Date() },
     'react-native': {
       Platform: { OS: 'ios' },
       Pressable: 'Pressable',
@@ -41,13 +41,13 @@ function appFixture() {
       },
       useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     },
-    './src/features/habits/HabitManagement': {},
-    './src/storage/localCheckIns': { localCheckIns: storage },
+    './HabitManagement': {},
+    '../../storage/localCheckIns': { localCheckIns: storage },
   });
 
   function screen() {
     hook = 0;
-    return render(App());
+    return render(HabitsScreen());
   }
 
   function control(label) {

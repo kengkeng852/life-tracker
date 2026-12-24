@@ -1,7 +1,8 @@
 const { strict: assert } = require('node:assert');
 const { test } = require('node:test');
 
-const { checkInStatus, presetHabits: habits, localDateKey, summarizeHabitWeek, toggleCheckIn, untilMidnight, weekFor } = require('./checkIns.ts');
+const { checkInStatus, presetHabits: habits, localDateKey, summarizeHabitWeek, toggleCheckIn, weekFor } = require('./checkIns.ts');
+const { untilMidnight } = require('../../dates/local-date.ts');
 const [stretch, meditate, read, code] = habits;
 
 test('preset habits follow their schedules from Monday through Sunday', () => {

@@ -1,44 +1,22 @@
-import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { AppState, Platform, Pressable, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
-import { createCheckInSession } from './src/features/habits/checkInSession';
+import { useToday } from '../../dates/use-today';
+import { localCheckIns } from '../../storage/localCheckIns';
+import { palettes } from '../../theme/palette';
+import { createCheckInSession } from './checkInSession';
 import {
-  activeHabitsForWeek, type CheckIns, type Habit, checkInStatus, localDateKey, summarizeHabitWeek, untilMidnight, weekFor,
-} from './src/features/habits/checkIns';
-import { type HabitDraft, type HabitLifecycleChange, habitScheduleStart } from './src/features/habits/habitChanges';
-import { HabitManagement, type ManagementPanel } from './src/features/habits/HabitManagement';
-import { liftingWeek, weeklyLiftingGoal } from './src/features/habits/lifting';
-import { palettes } from './src/features/habits/palette';
-import { localCheckIns } from './src/storage/localCheckIns';
+  activeHabitsForWeek, type CheckIns, type Habit, checkInStatus, localDateKey, summarizeHabitWeek, weekFor,
+} from './checkIns';
+import { type HabitDraft, type HabitLifecycleChange, habitScheduleStart } from './habitChanges';
+import { HabitManagement, type ManagementPanel } from './HabitManagement';
+import { liftingWeek, weeklyLiftingGoal } from './lifting';
 
 const marks = { Rest: '—', Later: '·', Done: '✓', Open: '', Missed: '×' };
 const horizontalPadding = 20;
 type Day = ReturnType<typeof weekFor>[number];
 
-function useToday() {
-  const [today, setToday] = useState(() => new Date());
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    function refresh() {
-      clearTimeout(timer);
-      const now = new Date();
-      setToday(now);
-      timer = setTimeout(refresh, untilMidnight(now));
-    }
-    refresh();
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') refresh();
-    });
-    return () => {
-      clearTimeout(timer);
-      subscription.remove();
-    };
-  }, []);
-  return today;
-}
-
-export default function App() {
+export default function HabitsScreen() {
   const [session] = useState(() => createCheckInSession(localCheckIns));
   const storage = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getServerSnapshot);
   useEffect(() => {
@@ -371,10 +349,8 @@ export default function App() {
   return <>
     <ScrollView
       key={history?.id ?? 'habits'}
-      contentInsetAdjustmentBehavior="automatic"
       style={[styles.screen, { backgroundColor: colors.background }]}
       contentContainerStyle={styles.content}>
-      <StatusBar style={dark ? 'light' : 'dark'} />
       <Text accessibilityLabel={today.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
         style={[styles.date, { color: colors.muted }]}>
         {monthDay(today)}
@@ -435,7 +411,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: horizontalPadding,
     paddingBottom: 28,
-    paddingTop: Platform.OS === 'android' ? (NativeStatusBar.currentHeight ?? 0) + 16 : 16,
+    paddingTop: 16,
   },
   date: { fontSize: 13, textAlign: 'center' },
   titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 12, marginTop: 8 },
