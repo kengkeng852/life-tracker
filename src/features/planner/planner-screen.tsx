@@ -1,3 +1,4 @@
+import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from 'react-native';
 
@@ -17,7 +18,8 @@ type Schedule = {
 
 export default function PlannerScreen() {
   const today = useToday();
-  const [selectedDate, setSelectedDate] = useState<Date | null>(null);
+  const { date: selectedDay } = useLocalSearchParams<{ date?: string }>();
+  const selectedDate = typeof selectedDay === 'string' ? parseLocalDate(selectedDay) : null;
   const [schedule, setSchedule] = useState<Schedule | null>(null);
   const [editor, setEditor] = useState<{ dateKey: string; appointment: Appointment | null } | null>(null);
   const [revision, setRevision] = useState(0);
@@ -60,13 +62,16 @@ export default function PlannerScreen() {
         <Text accessibilityLabel={dateLabel} style={[styles.date, { color: colors.muted }]}>
           {date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
         </Text>
-        <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Planner</Text>
+        <View style={styles.bar}>
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Planner</Text>
+          {action('All tasks', 'All tasks', () => router.push('/planner/all-tasks'))}
+        </View>
         <View style={[styles.bar, { borderColor: colors.border }]}>
           <Text style={[styles.day, { color: colors.text }]}>{isToday ? 'Today' : dateLabel}</Text>
           <View style={styles.dayActions}>
-            {action('Previous day', '‹', () => setSelectedDate(shiftLocalDay(date, -1)))}
-            {!isToday && action('Go to today', 'Today', () => setSelectedDate(null))}
-            {action('Next day', '›', () => setSelectedDate(shiftLocalDay(date, 1)))}
+            {action('Previous day', '‹', () => router.setParams({ date: localDateKey(shiftLocalDay(date, -1)) }))}
+            {!isToday && action('Go to today', 'Today', () => router.setParams({ date: undefined }))}
+            {action('Next day', '›', () => router.setParams({ date: localDateKey(shiftLocalDay(date, 1)) }))}
           </View>
         </View>
         {appointments.length > 0 && (
@@ -92,14 +97,14 @@ export default function PlannerScreen() {
             {action('Retry loading events', 'Retry', refreshSchedule)}
           </>
         )}
-        <PlannerTasks date={date} colors={colors} onSelectDate={(key) => setSelectedDate(parseLocalDate(key))}
+        <PlannerTasks date={date} colors={colors} onSelectDate={(key) => router.setParams({ date: key })}
           onAddEvent={appointments.length === 0 ? addEvent : undefined} />
       </ScrollView>
       {editor && (
         <PlannerItemEditor selection={{ kind: 'event', item: editor.appointment }} dateKey={editor.dateKey} colors={colors}
           onClose={() => setEditor(null)}
           onSaved={(savedDate) => {
-            if (!editor.appointment && savedDate !== editor.dateKey) setSelectedDate(parseLocalDate(savedDate));
+            if (!editor.appointment && savedDate !== editor.dateKey) router.setParams({ date: savedDate });
             setEditor(null);
             refreshSchedule();
           }} />

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
@@ -36,14 +37,15 @@ export function PlannerTasks({ date, colors, onSelectDate, onAddEvent }: Props) 
   const completed = tasks.filter((task) => task.completed);
   const expanded = expandedDay === dateKey;
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     let current = true;
+    setDay(null);
     const apply = (result: DayTasks['result']) => {
       if (current) setDay({ dateKey, revision, result });
     };
     void localTasks.list(dateKey).then(apply, () => apply('error'));
     return () => { current = false; };
-  }, [dateKey, revision]);
+  }, [dateKey, revision]));
 
   function refresh() {
     setRevision((value) => value + 1);

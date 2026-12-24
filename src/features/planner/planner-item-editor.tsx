@@ -5,7 +5,7 @@ import { localAppointments } from '../../storage/local-appointments';
 import { localTasks } from '../../storage/local-tasks';
 import type { palettes } from '../../theme/palette';
 import { type Appointment, type AppointmentDraft, appointmentTitleLimit, normalizeAppointment } from './appointment';
-import { type PlannerTask, normalizeTask, taskTitleLimit } from './task';
+import { type PlannerTask, type TaskVisibility, normalizeTask, taskTitleLimit, taskVisibilityLabels } from './task';
 
 type Props = {
   selection: { kind: 'event'; item: Appointment | null } | { kind: 'task'; item: PlannerTask | null };
@@ -17,9 +17,14 @@ type Props = {
 
 export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved }: Props) {
   const { kind, item } = selection;
-  const initial = { title: item?.title ?? '', dateKey: item?.dateKey ?? dateKey, time: selection.kind === 'event' ? selection.item?.time ?? '' : '' };
+  const initial = {
+    title: item?.title ?? '',
+    dateKey: item?.dateKey ?? dateKey,
+    time: selection.kind === 'event' ? selection.item?.time ?? '' : '',
+    visibility: selection.kind === 'task' ? selection.item?.visibility ?? 'always' : 'always',
+  };
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [values, setValues] = useState<AppointmentDraft>(initial);
+  const [values, setValues] = useState(initial);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const writeInProgress = useRef(false);
@@ -27,7 +32,8 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
 
   function close() {
     if (writeInProgress.current) return;
-    if (values.title === initial.title && values.dateKey === initial.dateKey && values.time === initial.time) {
+    if (values.title === initial.title && values.dateKey === initial.dateKey && values.time === initial.time &&
+      values.visibility === initial.visibility) {
       onClose();
       return;
     }
@@ -118,7 +124,23 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
               {field('title', kind === 'event' ? 'Event title' : 'Task title',
                 kind === 'event' ? 'Event title' : 'Task title', kind === 'event' ? appointmentTitleLimit : taskTitleLimit)}
               {field('dateKey', 'Date (YYYY-MM-DD)', 'YYYY-MM-DD', 10)}
-              {kind === 'event' && field('time', 'Time (HH:MM)', 'HH:MM', 5)}
+              {kind === 'event' ? field('time', 'Time (HH:MM)', 'HH:MM', 5) : (
+                <View>
+                  <Text accessibilityRole="header" style={[styles.visibilityLabel, { color: colors.text }]}>Show until</Text>
+                  {(Object.keys(taskVisibilityLabels) as TaskVisibility[]).map((visibility) => (
+                    <Pressable key={visibility} accessibilityRole="radio" accessibilityLabel={taskVisibilityLabels[visibility]}
+                      accessibilityState={{ checked: values.visibility === visibility, disabled: saving }} disabled={saving}
+                      onPress={() => {
+                        setValues((current) => ({ ...current, visibility }));
+                        setError('');
+                      }}
+                      style={[styles.visibilityOption, { backgroundColor: values.visibility === visibility ? colors.currentDay : colors.background }]}>
+                      <Text style={{ color: colors.text }}>{values.visibility === visibility ? '◉' : '○'}</Text>
+                      <Text style={[styles.visibilityLabel, { color: colors.text }]}>{taskVisibilityLabels[visibility]}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
             </>
           )}
           {error ? <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text> : null}
@@ -151,6 +173,8 @@ const styles = StyleSheet.create({
   title: { fontSize: 24, fontWeight: '700' },
   field: { gap: 6 },
   input: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
+  visibilityOption: { flexDirection: 'row', alignItems: 'center', columnGap: 10, minHeight: 44, padding: 8, borderRadius: 8 },
+  visibilityLabel: { flexShrink: 1 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 },
   action: { minHeight: 44, minWidth: 44, justifyContent: 'center' },
   save: { borderRadius: 24, paddingHorizontal: 20, paddingVertical: 8 },
