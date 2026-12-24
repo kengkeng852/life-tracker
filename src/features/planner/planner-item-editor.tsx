@@ -20,6 +20,8 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
   const { kind, item } = selection;
   const isChecklist = kind === 'preset';
   const itemName = isChecklist ? 'checklist' : kind;
+  const deletesSeries = selection.kind === 'task' && Boolean(selection.item?.weekdayMask);
+  const deleteLabel = deletesSeries ? 'Delete series' : 'Delete ' + itemName;
   const initial = {
     title: item?.title ?? '',
     dateKey: item?.dateKey ?? dateKey,
@@ -36,7 +38,7 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
   const writeInProgress = useRef(false);
   const id = useRef(item?.id);
   const editingLocked = saving || retryingChecklist;
-  const submitLabel = confirmDelete ? 'Confirm delete' : retryingChecklist ? 'Retry save' : 'Save';
+  const submitLabel = confirmDelete ? (deletesSeries ? 'Confirm delete series' : 'Confirm delete') : retryingChecklist ? 'Retry save' : 'Save';
 
   function close() {
     if (writeInProgress.current) return;
@@ -133,7 +135,7 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
         style={[styles.screen, { backgroundColor: colors.background }]}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-            {confirmDelete ? 'Delete ' + itemName + '?' : isChecklist && !template ? 'Checklist preset' : (item ? 'Edit ' : 'New ') + itemName}
+            {confirmDelete ? deleteLabel + '?' : isChecklist && !template ? 'Checklist preset' : (item ? 'Edit ' : 'New ') + itemName}
           </Text>
           {isChecklist && !template ? (
             <>
@@ -146,7 +148,10 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
               </Pressable>
             </>
           ) : confirmDelete ? (
-            <Text style={{ color: colors.text }}>{item?.title}</Text>
+            <>
+              <Text style={{ color: colors.text }}>{item?.title}</Text>
+              {deletesSeries && <Text style={{ color: colors.text }}>This deletes the repeating task and all its saved check-ins.</Text>}
+            </>
           ) : (
             <>
               {isChecklist ? field('title', 'One task per line', 'One task per line', undefined, true)
@@ -211,7 +216,7 @@ export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved
               setError('');
               setConfirmDelete(true);
             }} style={styles.action}>
-              <Text style={{ color: colors.text, textDecorationLine: 'underline' }}>Delete {itemName}</Text>
+              <Text style={{ color: colors.text, textDecorationLine: 'underline' }}>{deleteLabel}</Text>
             </Pressable>
           )}
         </ScrollView>

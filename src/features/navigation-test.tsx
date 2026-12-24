@@ -438,6 +438,50 @@ test('skips Monday, completes only Tuesday, and restores the same recurring occu
   expect(screen.getByText(/Mon · Tue/)).toBeOnTheScreen();
 });
 
+test('warns that deleting a recurring day row deletes the whole series and its saved check-ins', async () => {
+  jest.useFakeTimers({ now: new Date(2034, 0, 16, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const removeTask = jest.mocked(localTasks.remove);
+  const removalCount = removeTask.mock.calls.length;
+
+  await press('Add task');
+  await user.type(screen.getByLabelText('Task title'), 'Fill the bird feeder');
+  await user.press(screen.getByRole('checkbox', { name: 'Monday' }));
+  await user.press(screen.getByRole('checkbox', { name: 'Tuesday' }));
+  await press('Save');
+  const seriesId = jest.mocked(localTasks.save).mock.calls.at(-1)![0];
+  await user.press(await screen.findByRole('checkbox', { name: 'Complete Fill the bird feeder' }));
+  await user.press(await screen.findByRole('button', { name: 'Completed · 1' }));
+  expect(screen.getByRole('checkbox', { name: 'Restore Fill the bird feeder' })).toBeChecked();
+
+  await user.press(plannerDateButton('2034-01-17'));
+  await user.press(await screen.findByRole('button', { name: 'Edit Fill the bird feeder' }));
+  await user.clear(screen.getByLabelText('Task title'));
+  await user.type(screen.getByLabelText('Task title'), 'Refill the bird feeder');
+  await user.press(screen.getByRole('checkbox', { name: 'Monday' }));
+  await user.press(screen.getByRole('checkbox', { name: 'Tuesday' }));
+  await press('Delete series');
+  expect(screen.getByRole('header', { name: 'Delete series?' })).toBeOnTheScreen();
+  expect(screen.getByText('This deletes the repeating task and all its saved check-ins.')).toBeOnTheScreen();
+  await press('Cancel');
+  expect(removeTask).toHaveBeenCalledTimes(removalCount);
+  expect(screen.getByLabelText('Task title')).toHaveDisplayValue('Refill the bird feeder');
+  expect(screen.getByRole('checkbox', { name: 'Monday' })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Tuesday' })).not.toBeChecked();
+
+  await press('Delete series');
+  await press('Confirm delete series');
+  expect(removeTask).toHaveBeenCalledTimes(removalCount + 1);
+  expect(removeTask).toHaveBeenLastCalledWith(seriesId);
+  expect(screen.queryByRole('button', { name: 'Edit Fill the bird feeder' })).toBeNull();
+  await user.press(plannerDateButton('2034-01-16'));
+  expect(screen.queryByRole('button', { name: 'Completed · 1' })).toBeNull();
+  await press('All tasks');
+  expect(screen.queryByRole('button', { name: 'Edit Fill the bird feeder' })).toBeNull();
+});
+
 test('adds Office morning and custom checklists, retrying the same payload after a lost acknowledgement', async () => {
   jest.useFakeTimers({ now: new Date(2034, 1, 6, 12) });
   await renderRouter('./src/app', { initialUrl: '/planner' });
