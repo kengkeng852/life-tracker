@@ -1,9 +1,11 @@
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StatusBar as NativeStatusBar, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
-import { type CheckIns, type Habit, checkInStatus, habits, toggleCheckIn, untilMidnight, weekFor } from './src/features/habits/checkIns';
+import { createCheckInSession } from './src/features/habits/checkInSession';
+import { type CheckIns, type Habit, checkInStatus, habits, untilMidnight, weekFor } from './src/features/habits/checkIns';
 import { palettes } from './src/features/habits/palette';
+import { localCheckIns } from './src/storage/localCheckIns';
 
 const marks = { Rest: '—', Later: '·', Done: '✓', Open: '○', Missed: '×' };
 type Day = ReturnType<typeof weekFor>[number];
@@ -31,7 +33,11 @@ function useToday() {
 }
 
 export default function App() {
-  const [checkIns, setCheckIns] = useState<CheckIns>(() => new Map());
+  const [session] = useState(() => createCheckInSession(localCheckIns));
+  const storage = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getServerSnapshot);
+  useEffect(() => {
+    void session.load();
+  }, [session]);
   const [offset, setOffset] = useState(0);
   const [history, setHistory] = useState<Habit | null>(null);
   const dark = useColorScheme() === 'dark';
@@ -52,9 +58,10 @@ export default function App() {
     );
   }
 
-  function renderCheckIn({ date }: Day, habit: Habit) {
+  function renderCheckIn({ date }: Day, habit: Habit, checkIns: CheckIns) {
     const status = checkInStatus(checkIns, date, habit, today);
-    const disabled = status === 'Later' || status === 'Rest';
+    const unavailable = status === 'Later' || status === 'Rest';
+    const disabled = unavailable || storage.phase !== 'ready';
     const mark = marks[status];
     const label = showDayList ? mark + '  ' + (history ? status : habit.label) : mark;
     const style = showDayList ? styles.habitItem : styles.checkMark;
@@ -63,31 +70,18 @@ export default function App() {
       <Pressable key={habit.id} accessibilityRole="checkbox" disabled={disabled}
         accessibilityLabel={[habit.label, shortDate(date), status].join(', ')}
         accessibilityState={{ checked: status === 'Done', disabled }}
-        onPress={() => {
-          const now = new Date();
-          setCheckIns((previous) => toggleCheckIn(previous, date, habit, now));
-        }}
+        onPress={() => void session.toggle(date, habit, new Date())}
         style={({ pressed }) => [
           showDayList ? styles.listCheckIn : styles.gridCheckIn,
           pressed && styles.pressed,
         ]}>
-        <Text style={[style, { color: disabled ? colors.muted : colors.text }]}>{label}</Text>
+        <Text style={[style, { color: unavailable ? colors.muted : colors.text }]}>{label}</Text>
       </Pressable>
     );
   }
 
-  return (
-    <ScrollView
-      contentInsetAdjustmentBehavior="automatic"
-      style={[styles.screen, { backgroundColor: colors.background }]}
-      contentContainerStyle={styles.content}>
-      <StatusBar style={dark ? 'light' : 'dark'} />
-      <Text style={[styles.date, { color: colors.muted }]}>
-        {today.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
-      </Text>
-      <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-        {history ? history.label + ' history' : 'Habits'}
-      </Text>
+  function renderWeek(checkIns: CheckIns) {
+    return <>
       {history && (
         <Pressable accessibilityRole="button" style={styles.action} onPress={() => setHistory(null)}>
           <Text style={[styles.link, { color: colors.text }]}>All habits</Text>
@@ -125,7 +119,7 @@ export default function App() {
               <Text accessibilityRole="header" style={[styles.dayHeading, { color: colors.text }]}>
                 {date.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}{isToday ? ' · Today' : ''}
               </Text>
-              {(history ? [history] : habits).map((habit) => renderCheckIn(day, habit))}
+              {(history ? [history] : habits).map((habit) => renderCheckIn(day, habit, checkIns))}
             </View>
           );
         }) : (
@@ -145,7 +139,7 @@ export default function App() {
                     style={[styles.day, { color: colors.text, fontWeight: isToday ? '700' : '400' }]}>
                     {date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })}
                   </Text>
-                  {habits.map((habit) => renderCheckIn(day, habit))}
+                  {habits.map((habit) => renderCheckIn(day, habit, checkIns))}
                 </View>
               );
             })}
@@ -153,6 +147,44 @@ export default function App() {
         )}
       </View>
       {!history && <Text style={[styles.week, { color: colors.muted }]}>✓ Done   ○ Open   × Missed   — Rest   · Later</Text>}
+    </>;
+  }
+
+  const messages = {
+    idle: 'Loading check-ins…',
+    loading: 'Loading check-ins…',
+    loadError: 'Couldn’t load saved check-ins.',
+    ready: null,
+    saving: 'Saving check-in…',
+    saveError: 'Couldn’t save the check-in change.',
+  };
+  const retry = storage.phase === 'loadError' ? session.load : session.retrySave;
+
+  return (
+    <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      style={[styles.screen, { backgroundColor: colors.background }]}
+      contentContainerStyle={styles.content}>
+      <StatusBar style={dark ? 'light' : 'dark'} />
+      <Text style={[styles.date, { color: colors.muted }]}>
+        {today.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
+      </Text>
+      <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
+        {history ? history.label + ' history' : 'Habits'}
+      </Text>
+      {messages[storage.phase] && (
+        <Text accessibilityLiveRegion="polite" style={[styles.week, { color: colors.text }]}>
+          {messages[storage.phase]}
+        </Text>
+      )}
+      {(storage.phase === 'loadError' || storage.phase === 'saveError') && (
+        <Pressable accessibilityRole="button" style={styles.action} onPress={() => void retry()}>
+          <Text style={[styles.link, { color: colors.text }]}>
+            {storage.phase === 'loadError' ? 'Retry loading' : 'Retry save'}
+          </Text>
+        </Pressable>
+      )}
+      {storage.checkIns && renderWeek(storage.checkIns)}
     </ScrollView>
   );
 }
