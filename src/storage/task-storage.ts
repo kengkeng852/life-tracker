@@ -74,6 +74,7 @@ export function createTaskStorage(openDatabase: () => Promise<PlannerDatabase>) 
   `, migrateTaskSchema);
 
   return {
+    prepareDatabase: database,
     async list(dateKey: string) {
       const date = parseLocalDate(dateKey);
       if (!date) return [];

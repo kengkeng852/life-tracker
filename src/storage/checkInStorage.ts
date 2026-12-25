@@ -4,6 +4,7 @@ import {
   liftingManagementError, validateHabitDraft,
 } from '../features/habits/habitChanges.ts';
 import { liftingId } from '../features/habits/lifting.ts';
+import { type BackupV1, readHabitBackup } from './backup.ts';
 
 export type CheckInChange = {
   dateKey: string;
@@ -136,7 +137,9 @@ async function applyHabitLifecycleChange(db: CheckInDatabase, change: HabitLifec
   await db.runAsync('DELETE FROM habits WHERE id = ?', id);
 }
 
-export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase>): CheckInStorage {
+export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase>): CheckInStorage & {
+  readBackup: () => Promise<BackupV1['habits']>;
+} {
   let database: CheckInDatabase | undefined;
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -155,6 +158,7 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
   }
 
   return {
+    readBackup: () => withDatabase(readHabitBackup),
     load: () => withDatabase(readHabitData),
     save: (change) => withDatabase(async (db) => {
       if (change.habitId === liftingId) return writeCheckIn(db, change);

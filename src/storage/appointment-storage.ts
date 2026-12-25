@@ -14,6 +14,7 @@ export function createAppointmentStorage(openDatabase: () => Promise<PlannerData
   `);
 
   return {
+    prepareDatabase: database,
     async list(dateKey: string) {
       const db = await database();
       return db.getAllAsync<Appointment>(`
