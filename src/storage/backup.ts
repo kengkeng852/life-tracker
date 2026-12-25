@@ -1,7 +1,8 @@
 import { allWeekdays, presetHabits } from '../features/habits/checkIns.ts';
-import { habitNameKey } from '../features/habits/habitChanges.ts';
+import { habitNameKey, habitNameLimit } from '../features/habits/habitChanges.ts';
 import { liftingId } from '../features/habits/lifting.ts';
-import { taskVisibilityLabels, type TaskVisibility } from '../features/planner/task.ts';
+import { appointmentTitleLimit } from '../features/planner/appointment.ts';
+import { taskTitleLimit, taskVisibilityLabels, type TaskVisibility } from '../features/planner/task.ts';
 import type { PlannerDatabase } from './planner-database.ts';
 
 export type BackupV1 = {
@@ -106,6 +107,10 @@ function isDate(value: unknown): value is string {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+function isSavedText(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length <= limit;
+}
+
 function backupRows(value: unknown, table: string) {
   requireBackup(Array.isArray(value) && value.every(isRecord), table);
   return value as Record<string, unknown>[];
@@ -131,8 +136,9 @@ function parseBackup(json: string): BackupV1 {
   const habitIds = new Set<string>();
   const nameKeys = new Set<string>();
   for (const { id, label, name_key, archived } of backupRows(habits.habits, 'habits')) {
-    // Earlier native saves could truncate the label and its key after edit-time validation.
-    requireBackup(isId(id) && id !== liftingId && typeof label === 'string' && typeof name_key === 'string' && name_key !== liftingId
+    // Earlier native saves could leave trailing space or an empty prefix in both stored fields.
+    requireBackup(isId(id) && id !== liftingId && isSavedText(label, habitNameLimit)
+      && name_key === label.normalize('NFC').toLowerCase() && name_key !== liftingId
       && (archived === 0 || archived === 1), 'habit');
     requireBackup(!habitIds.has(id) && !nameKeys.has(name_key), 'habit duplicate key');
     habitIds.add(id);
@@ -162,7 +168,7 @@ function parseBackup(json: string): BackupV1 {
   const taskKeys = new Set<string>();
   for (const { id, title, date_key, completed, completed_on, visibility, weekday_mask } of backupRows(planner.tasks, 'tasks')) {
     // Version 1 is exported after the legacy completed flag has been migrated.
-    requireBackup(isId(id) && typeof title === 'string' && isDate(date_key)
+    requireBackup(isId(id) && isSavedText(title, taskTitleLimit) && isDate(date_key)
       && completed === 0 && typeof visibility === 'string' && Object.hasOwn(taskVisibilityLabels, visibility)
       && typeof weekday_mask === 'number' && Number.isInteger(weekday_mask) && weekday_mask >= 0 && weekday_mask <= allWeekdays
       && (completed_on === null || (weekday_mask === 0 && isDate(completed_on))), 'task');
@@ -179,7 +185,7 @@ function parseBackup(json: string): BackupV1 {
 
   const appointmentKeys = new Set<string>();
   for (const { id, title, date_key, time } of backupRows(planner.appointments, 'appointments')) {
-    requireBackup(isId(id) && typeof title === 'string' && isDate(date_key)
+    requireBackup(isId(id) && isSavedText(title, appointmentTitleLimit) && isDate(date_key)
       && typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time), 'appointment');
     addKey(appointmentKeys, 'appointment', id);
   }
