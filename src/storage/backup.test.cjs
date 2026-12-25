@@ -10,16 +10,21 @@ const { exportBackup, restoreBackup } = require('./backup.ts');
 const { createCheckInStorage } = require('./checkInStorage.ts');
 const { createTaskStorage } = require('./task-storage.ts');
 
-function fixture(t, directory) {
+function fixture(t, directory, { truncateTextBindings = false } = {}) {
   const connections = [];
+  function bind(params) {
+    return truncateTextBindings
+      ? params.map((value) => typeof value === 'string' ? value.split('\0')[0] : value)
+      : params;
+  }
   function openFixtureDatabase(name) {
     const db = new DatabaseSync(directory ? join(directory.path, name) : ':memory:');
     connections.push(db);
     return {
       db,
       execAsync: async (sql) => db.exec(sql),
-      getAllAsync: async (sql, ...params) => db.prepare(sql).all(...params),
-      runAsync: async (sql, ...params) => db.prepare(sql).run(...params),
+      getAllAsync: async (sql, ...params) => db.prepare(sql).all(...bind(params)),
+      runAsync: async (sql, ...params) => db.prepare(sql).run(...bind(params)),
       async withTransactionAsync(work) {
         db.exec('BEGIN');
         try {
@@ -247,6 +252,43 @@ test('restores stored calendar dates across time zones on an unopened installati
   assert.equal(await target.exportJson(), backup);
 });
 
+test('restores embedded NUL text when the native binder truncates strings', async (t) => {
+  const source = fixture(t);
+  await source.habits.saveHabit({ id: 'habit\0text', creating: true, label: 'Before\0After', from: firstDay, weekdayMask: 127 });
+  await source.habits.save({ dateKey: firstDay, habitId: 'habit\0text', done: true });
+  await source.tasks.save('task\0text', { title: 'Before\0After', dateKey: firstDay, weekdayMask: 127 }, true);
+  await source.tasks.setCompleted('task\0text', firstDay, true, true);
+  await source.appointments.save('event\0text', { title: 'Before\0After', dateKey: firstDay, time: '13:20' }, true);
+  const backup = await source.exportJson();
+  const saved = JSON.parse(backup);
+  assert.equal(saved.habits.habits.at(-1).name_key, 'before\0after');
+  assert.equal(saved.planner.tasks[0].title, 'Before\0After');
+  assert.equal(saved.planner.appointments[0].title, 'Before\0After');
+
+  const target = fixture(t, fixtureDirectory(t), { truncateTextBindings: true });
+  await target.restoreJson(backup);
+  assert.equal(await target.exportJson(), backup);
+});
+
+test('restores text already truncated on an earlier native save', async (t) => {
+  const source = fixture(t, undefined, { truncateTextBindings: true });
+  await source.habits.saveHabit({ id: 'habit-trailing', creating: true, label: 'Walk \0outside', from: firstDay, weekdayMask: 127 });
+  await source.habits.saveHabit({ id: 'habit-empty', creating: true, label: '\0Outside', from: firstDay, weekdayMask: 127 });
+  await source.tasks.save('task-trailing', { title: 'Read \0a book', dateKey: firstDay }, true);
+  await source.tasks.saveChecklist('checklist', { title: 'Keep\0this', dateKey: firstDay, weekdayMask: 127 });
+  await source.appointments.save('event-empty', { title: '\0Meet', dateKey: firstDay, time: '13:20' }, true);
+  const backup = await source.exportJson();
+  const saved = JSON.parse(backup);
+  assert.deepEqual(saved.habits.habits.slice(-2).map(({ label, name_key }) => [label, name_key]), [['Walk ', 'walk '], ['', '']]);
+  assert.equal(saved.planner.tasks[0].title, 'Read ');
+  assert.equal(saved.planner.tasks[1].title, 'Keep\0this');
+  assert.equal(saved.planner.appointments[0].title, '');
+
+  const target = fixture(t, fixtureDirectory(t), { truncateTextBindings: true });
+  await target.restoreJson(backup);
+  assert.equal(await target.exportJson(), backup);
+});
+
 test('rejects malformed backups before opening either store', async (t) => {
   const source = fixture(t);
   await populateFixture(source);
@@ -262,11 +304,13 @@ test('rejects malformed backups before opening either store', async (t) => {
     (data) => { data.version = 2; },
     (data) => { delete data.planner.appointments; },
     (data) => { data.habits.habits[0].archived = '0'; },
+    (data) => { data.habits.habits[0].name_key = 'lifting'; },
     (data) => { data.habits.schedules[0].habit_id = 'missing'; },
     (data) => { data.habits.schedules.push(data.habits.schedules[0]); },
     (data) => { data.habits.schedules.pop(); },
     (data) => { data.habits.checkIns[0].date_key = '2026-02-30'; },
     (data) => { data.planner.tasks[0].weekday_mask = 128; },
+    (data) => { data.planner.tasks[0].title = null; },
     (data) => { data.planner.tasks[1].visibility = 'toString'; },
     (data) => { data.planner.tasks[1].completed_on = '2027-12-32'; },
     (data) => { data.planner.taskOccurrences[0].task_id = 'missing'; },

@@ -25,7 +25,7 @@ export type CheckInStorage = {
 
 type CheckInRow = { date_key: string; habit_id: string };
 type HabitRow = { id: string; label: string; archived: number; effective_from: string; weekday_mask: number };
-type BindValue = string | number | null;
+type BindValue = string | number;
 type CheckInDatabase = {
   execAsync: (sql: string) => Promise<void>;
   getAllAsync: <Row>(sql: string, ...params: BindValue[]) => Promise<Row[]>;

@@ -1,8 +1,7 @@
 import { allWeekdays, presetHabits } from '../features/habits/checkIns.ts';
-import { habitNameKey, validateHabitDraft } from '../features/habits/habitChanges.ts';
+import { habitNameKey } from '../features/habits/habitChanges.ts';
 import { liftingId } from '../features/habits/lifting.ts';
-import { appointmentTitleLimit } from '../features/planner/appointment.ts';
-import { taskTitleLimit, taskVisibilityLabels, type TaskVisibility } from '../features/planner/task.ts';
+import { taskVisibilityLabels, type TaskVisibility } from '../features/planner/task.ts';
 import type { PlannerDatabase } from './planner-database.ts';
 
 export type BackupV1 = {
@@ -68,7 +67,7 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<BackupV1['planne
 }
 
 type RestoreDatabase = Pick<PlannerDatabase, 'execAsync' | 'getAllAsync'> & {
-  runAsync: (sql: string, ...params: (string | number | null)[]) => Promise<unknown>;
+  runAsync: (sql: string, ...params: string[]) => Promise<unknown>;
 };
 
 type PlannerSource = {
@@ -107,10 +106,6 @@ function isDate(value: unknown): value is string {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-function isTitle(value: unknown, limit: number): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= limit && value === value.trim();
-}
-
 function backupRows(value: unknown, table: string) {
   requireBackup(Array.isArray(value) && value.every(isRecord), table);
   return value as Record<string, unknown>[];
@@ -136,8 +131,8 @@ function parseBackup(json: string): BackupV1 {
   const habitIds = new Set<string>();
   const nameKeys = new Set<string>();
   for (const { id, label, name_key, archived } of backupRows(habits.habits, 'habits')) {
-    requireBackup(isId(id) && id !== liftingId && typeof label === 'string' && label === label.trim()
-      && !validateHabitDraft({ label, weekdayMask: allWeekdays }) && name_key === habitNameKey(label)
+    // Earlier native saves could truncate the label and its key after edit-time validation.
+    requireBackup(isId(id) && id !== liftingId && typeof label === 'string' && typeof name_key === 'string' && name_key !== liftingId
       && (archived === 0 || archived === 1), 'habit');
     requireBackup(!habitIds.has(id) && !nameKeys.has(name_key), 'habit duplicate key');
     habitIds.add(id);
@@ -167,7 +162,7 @@ function parseBackup(json: string): BackupV1 {
   const taskKeys = new Set<string>();
   for (const { id, title, date_key, completed, completed_on, visibility, weekday_mask } of backupRows(planner.tasks, 'tasks')) {
     // Version 1 is exported after the legacy completed flag has been migrated.
-    requireBackup(isId(id) && isTitle(title, taskTitleLimit) && isDate(date_key)
+    requireBackup(isId(id) && typeof title === 'string' && isDate(date_key)
       && completed === 0 && typeof visibility === 'string' && Object.hasOwn(taskVisibilityLabels, visibility)
       && typeof weekday_mask === 'number' && Number.isInteger(weekday_mask) && weekday_mask >= 0 && weekday_mask <= allWeekdays
       && (completed_on === null || (weekday_mask === 0 && isDate(completed_on))), 'task');
@@ -184,7 +179,7 @@ function parseBackup(json: string): BackupV1 {
 
   const appointmentKeys = new Set<string>();
   for (const { id, title, date_key, time } of backupRows(planner.appointments, 'appointments')) {
-    requireBackup(isId(id) && isTitle(title, appointmentTitleLimit) && isDate(date_key)
+    requireBackup(isId(id) && typeof title === 'string' && isDate(date_key)
       && typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time), 'appointment');
     addKey(appointmentKeys, 'appointment', id);
   }
@@ -274,25 +269,36 @@ export async function restoreBackup(
 
 async function writeBackup(db: RestoreDatabase, { habits, planner }: BackupV1) {
   await db.execAsync('DELETE FROM main.habit_schedules; DELETE FROM main.habits;');
-  for (const { id, label, name_key, archived } of habits.habits) {
-    await db.runAsync('INSERT INTO main.habits (id, label, name_key, archived) VALUES (?, ?, ?, ?)', id, label, name_key, archived);
-  }
-  for (const { habit_id, effective_from, weekday_mask } of habits.schedules) {
-    await db.runAsync('INSERT INTO main.habit_schedules (habit_id, effective_from, weekday_mask) VALUES (?, ?, ?)', habit_id, effective_from, weekday_mask);
-  }
-  for (const { date_key, habit_id } of habits.checkIns) {
-    await db.runAsync('INSERT INTO main.habit_check_ins (date_key, habit_id) VALUES (?, ?)', date_key, habit_id);
-  }
-  for (const { id, title, date_key, completed, completed_on, visibility, weekday_mask } of planner.tasks) {
-    await db.runAsync(`
-      INSERT INTO restore_planner.planner_tasks (id, title, date_key, completed, completed_on, visibility, weekday_mask)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, id, title, date_key, completed, completed_on, visibility, weekday_mask);
-  }
-  for (const { task_id, date_key } of planner.taskOccurrences) {
-    await db.runAsync('INSERT INTO restore_planner.planner_task_occurrences (task_id, date_key) VALUES (?, ?)', task_id, date_key);
-  }
-  for (const { id, title, date_key, time } of planner.appointments) {
-    await db.runAsync('INSERT INTO restore_planner.planner_appointments (id, title, date_key, time) VALUES (?, ?, ?, ?)', id, title, date_key, time);
-  }
+  // JSON escapes embedded NULs so the iOS native string binder passes all bytes to SQLite.
+  await db.runAsync(`
+    INSERT INTO main.habits (id, label, name_key, archived)
+    SELECT value ->> '$.id', value ->> '$.label', value ->> '$.name_key', value ->> '$.archived'
+    FROM json_each(?) ORDER BY CAST(key AS INTEGER)
+  `, JSON.stringify(habits.habits));
+  await db.runAsync(`
+    INSERT INTO main.habit_schedules (habit_id, effective_from, weekday_mask)
+    SELECT value ->> '$.habit_id', value ->> '$.effective_from', value ->> '$.weekday_mask'
+    FROM json_each(?)
+  `, JSON.stringify(habits.schedules));
+  await db.runAsync(`
+    INSERT INTO main.habit_check_ins (date_key, habit_id)
+    SELECT value ->> '$.date_key', value ->> '$.habit_id'
+    FROM json_each(?)
+  `, JSON.stringify(habits.checkIns));
+  await db.runAsync(`
+    INSERT INTO restore_planner.planner_tasks (id, title, date_key, completed, completed_on, visibility, weekday_mask)
+    SELECT value ->> '$.id', value ->> '$.title', value ->> '$.date_key', value ->> '$.completed',
+      value ->> '$.completed_on', value ->> '$.visibility', value ->> '$.weekday_mask'
+    FROM json_each(?) ORDER BY CAST(key AS INTEGER)
+  `, JSON.stringify(planner.tasks));
+  await db.runAsync(`
+    INSERT INTO restore_planner.planner_task_occurrences (task_id, date_key)
+    SELECT value ->> '$.task_id', value ->> '$.date_key'
+    FROM json_each(?)
+  `, JSON.stringify(planner.taskOccurrences));
+  await db.runAsync(`
+    INSERT INTO restore_planner.planner_appointments (id, title, date_key, time)
+    SELECT value ->> '$.id', value ->> '$.title', value ->> '$.date_key', value ->> '$.time'
+    FROM json_each(?)
+  `, JSON.stringify(planner.appointments));
 }
