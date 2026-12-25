@@ -4,7 +4,7 @@ import {
   liftingManagementError, validateHabitDraft,
 } from '../features/habits/habitChanges.ts';
 import { liftingId } from '../features/habits/lifting.ts';
-import { type BackupV1, readHabitBackup } from './backup.ts';
+import { assertPristineHabitsBeforeMigration, type BackupV1, readHabitBackup } from './backup.ts';
 
 export type CheckInChange = {
   dateKey: string;
@@ -25,7 +25,7 @@ export type CheckInStorage = {
 
 type CheckInRow = { date_key: string; habit_id: string };
 type HabitRow = { id: string; label: string; archived: number; effective_from: string; weekday_mask: number };
-type BindValue = string | number;
+type BindValue = string | number | null;
 type CheckInDatabase = {
   execAsync: (sql: string) => Promise<void>;
   getAllAsync: <Row>(sql: string, ...params: BindValue[]) => Promise<Row[]>;
@@ -139,17 +139,25 @@ async function applyHabitLifecycleChange(db: CheckInDatabase, change: HabitLifec
 
 export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase>): CheckInStorage & {
   readBackup: () => Promise<BackupV1['habits']>;
+  withRestoreDatabase: (work: (db: CheckInDatabase) => Promise<void>) => Promise<void>;
 } {
   let database: CheckInDatabase | undefined;
+  let migrated = false;
   let queue: Promise<unknown> = Promise.resolve();
 
-  function withDatabase<Result>(work: (db: CheckInDatabase) => Promise<Result>) {
+  function withDatabase<Result>(work: (db: CheckInDatabase) => Promise<Result>, beforeMigration?: (db: CheckInDatabase) => Promise<void>) {
     // Expo transactions also include other work on the same connection. Queue all reads and writes.
     const result = queue.catch(() => {}).then(async () => {
-      if (!database) {
-        const opened = await openDatabase();
-        await migrate(opened);
-        database = opened;
+      database ??= await openDatabase();
+      if (!migrated) {
+        await beforeMigration?.(database);
+        try {
+          await migrate(database);
+        } catch (error) {
+          database = undefined;
+          throw error;
+        }
+        migrated = true;
       }
       return work(database);
     });
@@ -158,7 +166,8 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
   }
 
   return {
-    readBackup: () => withDatabase(readHabitBackup),
+    readBackup: () => withDatabase((db) => readHabitBackup(db)),
+    withRestoreDatabase: (work) => withDatabase(work, assertPristineHabitsBeforeMigration),
     load: () => withDatabase(readHabitData),
     save: (change) => withDatabase(async (db) => {
       if (change.habitId === liftingId) return writeCheckIn(db, change);

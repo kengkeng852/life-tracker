@@ -1,4 +1,8 @@
-import type { TaskVisibility } from '../features/planner/task.ts';
+import { allWeekdays, presetHabits } from '../features/habits/checkIns.ts';
+import { habitNameKey, validateHabitDraft } from '../features/habits/habitChanges.ts';
+import { liftingId } from '../features/habits/lifting.ts';
+import { appointmentTitleLimit } from '../features/planner/appointment.ts';
+import { taskTitleLimit, taskVisibilityLabels, type TaskVisibility } from '../features/planner/task.ts';
 import type { PlannerDatabase } from './planner-database.ts';
 
 export type BackupV1 = {
@@ -25,12 +29,12 @@ export type BackupV1 = {
 
 type SnapshotDatabase = Pick<PlannerDatabase, 'getAllAsync'>;
 
-export async function readHabitBackup(db: SnapshotDatabase): Promise<BackupV1['habits']> {
+export async function readHabitBackup(db: SnapshotDatabase, hasArchived = true): Promise<BackupV1['habits']> {
   // A single statement reads all tables from the same SQLite snapshot.
   const [row] = await db.getAllAsync<{ habits: string; schedules: string; checkIns: string }>(`
     SELECT
       (SELECT json_group_array(json_object(
-        'id', id, 'label', label, 'name_key', name_key, 'archived', archived
+        'id', id, 'label', label, 'name_key', name_key, 'archived', ${hasArchived ? 'archived' : '0'}
       ) ORDER BY rowid) FROM habits) AS habits,
       (SELECT json_group_array(json_object(
         'habit_id', habit_id, 'effective_from', effective_from, 'weekday_mask', weekday_mask
@@ -63,6 +67,14 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<BackupV1['planne
   };
 }
 
+type RestoreDatabase = Pick<PlannerDatabase, 'execAsync' | 'getAllAsync'> & {
+  runAsync: (sql: string, ...params: (string | number | null)[]) => Promise<unknown>;
+};
+
+type PlannerSource = {
+  prepareDatabase: (beforeInitialize?: (db: SnapshotDatabase) => Promise<void>) => Promise<SnapshotDatabase>;
+};
+
 export async function exportBackup(
   habits: { readBackup: () => Promise<BackupV1['habits']> },
   tasks: { prepareDatabase: () => Promise<SnapshotDatabase> },
@@ -74,4 +86,213 @@ export async function exportBackup(
   const plannerSnapshot = await readPlannerBackup(plannerDb);
   const backup: BackupV1 = { version: 1, habits: habitSnapshot, planner: plannerSnapshot };
   return JSON.stringify(backup);
+}
+
+function requireBackup(condition: unknown, field: string): asserts condition {
+  if (!condition) throw new Error(`Invalid backup (${field}).`);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
+  // Stored calendar dates remain valid when restored in a different time zone.
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function isTitle(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= limit && value === value.trim();
+}
+
+function backupRows(value: unknown, table: string) {
+  requireBackup(Array.isArray(value) && value.every(isRecord), table);
+  return value as Record<string, unknown>[];
+}
+
+function addKey(keys: Set<string>, table: string, ...fields: string[]) {
+  const key = JSON.stringify(fields);
+  requireBackup(!keys.has(key), `${table} duplicate key`);
+  keys.add(key);
+}
+
+function parseBackup(json: string): BackupV1 {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw new Error('Invalid backup JSON.');
+  }
+  requireBackup(isRecord(value) && value.version === 1, 'version');
+  const { habits, planner } = value;
+  requireBackup(isRecord(habits) && isRecord(planner), 'storage sections');
+
+  const habitIds = new Set<string>();
+  const nameKeys = new Set<string>();
+  for (const { id, label, name_key, archived } of backupRows(habits.habits, 'habits')) {
+    requireBackup(isId(id) && id !== liftingId && typeof label === 'string' && label === label.trim()
+      && !validateHabitDraft({ label, weekdayMask: allWeekdays }) && name_key === habitNameKey(label)
+      && (archived === 0 || archived === 1), 'habit');
+    requireBackup(!habitIds.has(id) && !nameKeys.has(name_key), 'habit duplicate key');
+    habitIds.add(id);
+    nameKeys.add(name_key);
+  }
+
+  const unscheduledHabits = new Set(habitIds);
+  const scheduleKeys = new Set<string>();
+  for (const { habit_id, effective_from, weekday_mask } of backupRows(habits.schedules, 'schedules')) {
+    requireBackup(isId(habit_id) && habitIds.has(habit_id) && typeof effective_from === 'string'
+      && (isDate(effective_from) || presetHabits.some(({ id, schedule }) => id === habit_id && schedule[0].from === effective_from))
+      && typeof weekday_mask === 'number' && Number.isInteger(weekday_mask)
+      && weekday_mask >= 1 && weekday_mask <= allWeekdays, 'habit schedule');
+    unscheduledHabits.delete(habit_id);
+    addKey(scheduleKeys, 'habit schedule', habit_id, effective_from);
+  }
+  requireBackup(unscheduledHabits.size === 0, 'habit missing schedule');
+
+  const checkInKeys = new Set<string>();
+  for (const { date_key, habit_id } of backupRows(habits.checkIns, 'check-ins')) {
+    // Check-in history may include Lifting and IDs without a current definition.
+    requireBackup(isDate(date_key) && isId(habit_id), 'check-in');
+    addKey(checkInKeys, 'check-in', date_key, habit_id);
+  }
+
+  const recurringTaskIds = new Set<string>();
+  const taskKeys = new Set<string>();
+  for (const { id, title, date_key, completed, completed_on, visibility, weekday_mask } of backupRows(planner.tasks, 'tasks')) {
+    // Version 1 is exported after the legacy completed flag has been migrated.
+    requireBackup(isId(id) && isTitle(title, taskTitleLimit) && isDate(date_key)
+      && completed === 0 && typeof visibility === 'string' && Object.hasOwn(taskVisibilityLabels, visibility)
+      && typeof weekday_mask === 'number' && Number.isInteger(weekday_mask) && weekday_mask >= 0 && weekday_mask <= allWeekdays
+      && (completed_on === null || (weekday_mask === 0 && isDate(completed_on))), 'task');
+    addKey(taskKeys, 'task', id);
+    if (weekday_mask !== 0) recurringTaskIds.add(id);
+  }
+
+  const occurrenceKeys = new Set<string>();
+  for (const { task_id, date_key } of backupRows(planner.taskOccurrences, 'task occurrences')) {
+    // A completed occurrence can predate the task's current date or fall outside its current schedule.
+    requireBackup(isId(task_id) && recurringTaskIds.has(task_id) && isDate(date_key), 'task occurrence');
+    addKey(occurrenceKeys, 'task occurrence', task_id, date_key);
+  }
+
+  const appointmentKeys = new Set<string>();
+  for (const { id, title, date_key, time } of backupRows(planner.appointments, 'appointments')) {
+    requireBackup(isId(id) && isTitle(title, appointmentTitleLimit) && isDate(date_key)
+      && typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time), 'appointment');
+    addKey(appointmentKeys, 'appointment', id);
+  }
+
+  return value as BackupV1;
+}
+
+const cleanInstallationError = 'Restore requires a clean installation.';
+
+async function assertEmptyTables(db: SnapshotDatabase, schema: 'main' | 'restore_planner', tables: readonly string[]) {
+  const existing = await db.getAllAsync<{ name: string }>(`SELECT name FROM ${schema}.sqlite_schema WHERE type = 'table'`);
+  for (const table of tables) {
+    if (!existing.some(({ name }) => name === table)) continue;
+    const [row] = await db.getAllAsync(`SELECT 1 FROM ${schema}.${table} LIMIT 1`);
+    if (row) throw new Error(cleanInstallationError);
+  }
+}
+
+async function assertPristineHabits(db: SnapshotDatabase, hasArchived = true) {
+  const { habits, schedules, checkIns } = await readHabitBackup(db, hasArchived);
+  if (!habits.length && !schedules.length && !checkIns.length) return;
+  const hasOnlySeeds = !checkIns.length && habits.length === presetHabits.length && schedules.length === presetHabits.length
+    && presetHabits.every(({ id, label, schedule: [first] }, index) => {
+      const habit = habits[index];
+      return habit.id === id && habit.label === label && habit.name_key === habitNameKey(label) && habit.archived === 0
+        && schedules.some((row) => row.habit_id === id && row.effective_from === first.from && row.weekday_mask === first.weekdayMask);
+    });
+  if (!hasOnlySeeds) throw new Error(cleanInstallationError);
+}
+
+export async function assertPristineHabitsBeforeMigration(db: SnapshotDatabase) {
+  const [{ user_version }] = await db.getAllAsync<{ user_version: number }>('PRAGMA user_version');
+  if (user_version === 0) await assertEmptyTables(db, 'main', ['habit_check_ins']);
+  else await assertPristineHabits(db, user_version >= 2);
+}
+
+const plannerTables = ['planner_tasks', 'planner_task_occurrences', 'planner_appointments'];
+
+async function databasePath(db: SnapshotDatabase) {
+  const databases = await db.getAllAsync<{ name: string; file: string }>('PRAGMA database_list');
+  const path = databases.find(({ name }) => name === 'main')?.file;
+  if (!path) throw new Error('Restore requires file-backed databases.');
+  return path;
+}
+
+export async function restoreBackup(
+  json: string,
+  habits: { withRestoreDatabase: (work: (db: RestoreDatabase) => Promise<void>) => Promise<void> },
+  tasks: PlannerSource,
+  appointments: PlannerSource,
+): Promise<void> {
+  const backup = parseBackup(json);
+  await habits.withRestoreDatabase(async (db) => {
+    const mainPath = await databasePath(db);
+    const planner = await tasks.prepareDatabase((plannerDb) => assertEmptyTables(plannerDb, 'main', plannerTables));
+    const plannerPath = await databasePath(planner);
+    if (plannerPath === mainPath || plannerPath !== await databasePath(await appointments.prepareDatabase())) {
+      throw new Error('Restore requires one separate database for Planner.');
+    }
+
+    // SQLite commits both rollback journals together when the main database is file-backed.
+    await db.runAsync('ATTACH DATABASE ? AS restore_planner', plannerPath);
+    try {
+      await db.execAsync('BEGIN IMMEDIATE');
+      try {
+        for (const schema of ['main', 'restore_planner']) {
+          const [{ journal_mode }] = await db.getAllAsync<{ journal_mode: string }>(`PRAGMA ${schema}.journal_mode`);
+          const [{ synchronous }] = await db.getAllAsync<{ synchronous: number }>(`PRAGMA ${schema}.synchronous`);
+          if (!['delete', 'truncate', 'persist'].includes(journal_mode) || synchronous === 0) {
+            throw new Error('Restore requires durable rollback journals for both databases.');
+          }
+        }
+        await assertPristineHabits(db);
+        await assertEmptyTables(db, 'restore_planner', plannerTables);
+        await writeBackup(db, backup);
+        await db.execAsync('COMMIT');
+      } catch (error) {
+        // SQLite can already have rolled back after a failed write. Preserve that write error.
+        await db.execAsync('ROLLBACK').catch(() => {});
+        throw error;
+      }
+    } finally {
+      await db.execAsync('DETACH DATABASE restore_planner');
+    }
+  });
+}
+
+async function writeBackup(db: RestoreDatabase, { habits, planner }: BackupV1) {
+  await db.execAsync('DELETE FROM main.habit_schedules; DELETE FROM main.habits;');
+  for (const { id, label, name_key, archived } of habits.habits) {
+    await db.runAsync('INSERT INTO main.habits (id, label, name_key, archived) VALUES (?, ?, ?, ?)', id, label, name_key, archived);
+  }
+  for (const { habit_id, effective_from, weekday_mask } of habits.schedules) {
+    await db.runAsync('INSERT INTO main.habit_schedules (habit_id, effective_from, weekday_mask) VALUES (?, ?, ?)', habit_id, effective_from, weekday_mask);
+  }
+  for (const { date_key, habit_id } of habits.checkIns) {
+    await db.runAsync('INSERT INTO main.habit_check_ins (date_key, habit_id) VALUES (?, ?)', date_key, habit_id);
+  }
+  for (const { id, title, date_key, completed, completed_on, visibility, weekday_mask } of planner.tasks) {
+    await db.runAsync(`
+      INSERT INTO restore_planner.planner_tasks (id, title, date_key, completed, completed_on, visibility, weekday_mask)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `, id, title, date_key, completed, completed_on, visibility, weekday_mask);
+  }
+  for (const { task_id, date_key } of planner.taskOccurrences) {
+    await db.runAsync('INSERT INTO restore_planner.planner_task_occurrences (task_id, date_key) VALUES (?, ?)', task_id, date_key);
+  }
+  for (const { id, title, date_key, time } of planner.appointments) {
+    await db.runAsync('INSERT INTO restore_planner.planner_appointments (id, title, date_key, time) VALUES (?, ?, ?, ?)', id, title, date_key, time);
+  }
 }

@@ -1,16 +1,20 @@
 const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
 const { createAppointmentStorage } = require('./appointment-storage.ts');
-const { exportBackup } = require('./backup.ts');
+const { exportBackup, restoreBackup } = require('./backup.ts');
 const { createCheckInStorage } = require('./checkInStorage.ts');
 const { createTaskStorage } = require('./task-storage.ts');
 
-function fixture(t) {
-  function openFixtureDatabase() {
-    const db = new DatabaseSync(':memory:');
-    t.after(() => db.close());
+function fixture(t, directory) {
+  const connections = [];
+  function openFixtureDatabase(name) {
+    const db = new DatabaseSync(directory ? join(directory.path, name) : ':memory:');
+    connections.push(db);
     return {
       db,
       execAsync: async (sql) => db.exec(sql),
@@ -29,12 +33,30 @@ function fixture(t) {
     };
   }
 
-  const habitsDb = openFixtureDatabase();
-  const plannerDb = openFixtureDatabase();
+  const habitsDb = openFixtureDatabase('habits.db');
+  const plannerDb = openFixtureDatabase('planner.db');
   const habits = createCheckInStorage(async () => habitsDb);
   const tasks = createTaskStorage(async () => plannerDb);
   const appointments = createAppointmentStorage(async () => plannerDb);
-  return { habitsDb, plannerDb, habits, tasks, appointments, exportJson: () => exportBackup(habits, tasks, appointments) };
+  function close() {
+    for (const connection of connections.splice(0)) connection.close();
+  }
+  if (directory) directory.close.push(close);
+  else t.after(close);
+  return {
+    habitsDb, plannerDb, habits, tasks, appointments, close,
+    exportJson: () => exportBackup(habits, tasks, appointments),
+    restoreJson: (json) => restoreBackup(json, habits, tasks, appointments),
+  };
+}
+
+function fixtureDirectory(t) {
+  const directory = { path: mkdtempSync(join(tmpdir(), 'kengy backup test-')), close: [] };
+  t.after(() => {
+    for (const close of directory.close) close();
+    rmSync(directory.path, { recursive: true, force: true });
+  });
+  return directory;
 }
 
 const seedHabits = [
@@ -50,12 +72,12 @@ const seedSchedules = [
   { habit_id: 'stretch', effective_from: '0000-01-01', weekday_mask: 127 },
 ];
 
-test('exports all SQLite record types with IDs, local dates, history, and nulls', async (t) => {
-  const { habits, tasks, appointments, habitsDb, exportJson } = fixture(t);
-  const firstDay = '2027-12-31';
-  const nextDay = '2028-01-01';
-  const leapDay = '2028-02-29';
+const firstDay = '2027-12-31';
+const nextDay = '2028-01-01';
+const leapDay = '2028-02-29';
+const recurringTitle = 'Read "chapter two" 📚';
 
+async function populateFixture({ habits, tasks, appointments, habitsDb }) {
   await habits.saveHabit({ id: 'habit-z', creating: true, label: 'Café', from: firstDay, weekdayMask: 32 });
   await habits.save({ dateKey: firstDay, habitId: 'habit-z', done: true });
   await habits.saveHabit({ id: 'habit-z', creating: false, label: 'Café', from: nextDay, weekdayMask: 1 });
@@ -64,16 +86,22 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
   // A historical check-in can outlive the corresponding habit definition.
   habitsDb.db.exec("INSERT INTO habit_check_ins VALUES ('2026-02-15', 'legacy-id')");
 
-  const recurringTitle = 'Read "chapter two" 📚';
   await tasks.save('task-z', { title: recurringTitle, dateKey: firstDay, weekdayMask: 127 }, true);
   await tasks.setCompleted('task-z', firstDay, true, true);
   await tasks.setCompleted('task-z', leapDay, true, true);
-  await tasks.save('task-z', { title: recurringTitle, dateKey: firstDay, weekdayMask: 32 }, false);
+  await tasks.save('task-z', { title: recurringTitle, dateKey: nextDay, weekdayMask: 32 }, false);
   await tasks.save('task-a', { title: 'One-off', dateKey: firstDay, visibility: 'day' }, true);
   await tasks.setCompleted('task-a', nextDay, true);
+  await tasks.save('task-converted', { title: 'Converted to one-off', dateKey: firstDay, weekdayMask: 127 }, true);
+  await tasks.setCompleted('task-converted', firstDay, true, true);
+  await tasks.save('task-converted', { title: 'Converted to one-off', dateKey: nextDay }, false);
   await appointments.save('event-x', { title: 'Last appointment', dateKey: leapDay, time: '00:05' }, true);
+}
 
-  assert.deepEqual(JSON.parse(await exportJson()), {
+test('exports all SQLite record types with IDs, local dates, history, and nulls', async (t) => {
+  const source = fixture(t);
+  await populateFixture(source);
+  assert.deepEqual(JSON.parse(await source.exportJson()), {
     version: 1,
     habits: {
       habits: [...seedHabits, { id: 'habit-z', label: 'Café', name_key: 'café', archived: 1 }],
@@ -89,8 +117,9 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
     },
     planner: {
       tasks: [
-        { id: 'task-z', title: recurringTitle, date_key: firstDay, completed: 0, completed_on: null, visibility: 'always', weekday_mask: 32 },
+        { id: 'task-z', title: recurringTitle, date_key: nextDay, completed: 0, completed_on: null, visibility: 'always', weekday_mask: 32 },
         { id: 'task-a', title: 'One-off', date_key: firstDay, completed: 0, completed_on: nextDay, visibility: 'day', weekday_mask: 0 },
+        { id: 'task-converted', title: 'Converted to one-off', date_key: nextDay, completed: 0, completed_on: firstDay, visibility: 'always', weekday_mask: 0 },
       ],
       taskOccurrences: [{ task_id: 'task-z', date_key: firstDay }, { task_id: 'task-z', date_key: leapDay }],
       appointments: [{ id: 'event-x', title: 'Last appointment', date_key: leapDay, time: '00:05' }],
@@ -175,4 +204,134 @@ test('rejects a failed snapshot and can retry the complete export', async (t) =>
   const backup = JSON.parse(await exportJson());
   assert.deepEqual(backup.habits.checkIns, [{ date_key: '2027-12-31', habit_id: 'stretch' }]);
   assert.deepEqual(backup.planner, { tasks: [], taskOccurrences: [], appointments: [] });
+});
+
+test('restores the complete export over pristine seeds and preserves data after reopening', async (t) => {
+  const source = fixture(t);
+  await populateFixture(source);
+  for (const id of ['stretch', 'read']) {
+    await source.habits.changeHabitLifecycle({ action: 'archive', id });
+    await source.habits.changeHabitLifecycle({ action: 'delete', id, confirmedCheckIns: 0 });
+  }
+  await source.habits.saveHabit({ id: 'stretch', creating: true, label: 'Mobility', from: leapDay, weekdayMask: 127 });
+  const backup = await source.exportJson();
+  const directory = fixtureDirectory(t);
+  const target = fixture(t, directory);
+  assert.deepEqual((await target.habits.load()).habits.map(({ id }) => id), seedHabits.map(({ id }) => id));
+  await target.restoreJson(backup);
+  target.close();
+
+  const reopened = fixture(t, directory);
+  assert.equal(await reopened.exportJson(), backup);
+  assert.deepEqual(await reopened.habits.load(), await source.habits.load());
+  assert.deepEqual(await reopened.tasks.list(firstDay), await source.tasks.list(firstDay));
+  assert.deepEqual(await reopened.tasks.list(leapDay), await source.tasks.list(leapDay));
+  assert.deepEqual(await reopened.appointments.list(leapDay), await source.appointments.list(leapDay));
+});
+
+test('restores stored calendar dates across time zones on an unopened installation', async (t) => {
+  const source = fixture(t);
+  await source.exportJson();
+  // This date exists in the calendar but did not occur locally in Pacific/Apia.
+  source.plannerDb.db.exec("INSERT INTO planner_appointments VALUES ('old', 'Past event', '2011-12-30', '14:00')");
+  const backup = await source.exportJson();
+  const target = fixture(t, fixtureDirectory(t));
+  const originalZone = process.env.TZ;
+  process.env.TZ = 'Pacific/Apia';
+  try {
+    await target.restoreJson(backup);
+  } finally {
+    if (originalZone === undefined) delete process.env.TZ;
+    else process.env.TZ = originalZone;
+  }
+  assert.equal(await target.exportJson(), backup);
+});
+
+test('rejects malformed backups before opening either store', async (t) => {
+  const source = fixture(t);
+  await populateFixture(source);
+  const backup = await source.exportJson();
+  const unopened = () => assert.fail('opened a store for a malformed backup');
+  const habits = createCheckInStorage(unopened);
+  const tasks = createTaskStorage(unopened);
+  const appointments = createAppointmentStorage(unopened);
+  const restore = (json) => restoreBackup(json, habits, tasks, appointments);
+
+  await assert.rejects(restore('{'), /invalid backup/i);
+  for (const mutate of [
+    (data) => { data.version = 2; },
+    (data) => { delete data.planner.appointments; },
+    (data) => { data.habits.habits[0].archived = '0'; },
+    (data) => { data.habits.schedules[0].habit_id = 'missing'; },
+    (data) => { data.habits.schedules.push(data.habits.schedules[0]); },
+    (data) => { data.habits.schedules.pop(); },
+    (data) => { data.habits.checkIns[0].date_key = '2026-02-30'; },
+    (data) => { data.planner.tasks[0].weekday_mask = 128; },
+    (data) => { data.planner.tasks[1].visibility = 'toString'; },
+    (data) => { data.planner.tasks[1].completed_on = '2027-12-32'; },
+    (data) => { data.planner.taskOccurrences[0].task_id = 'missing'; },
+    (data) => { data.planner.appointments[0].time = '24:00'; },
+  ]) {
+    const data = JSON.parse(backup);
+    mutate(data);
+    await assert.rejects(restore(JSON.stringify(data)), /invalid backup/i);
+  }
+});
+
+test('rejects each populated target without overwriting its saved data', async (t) => {
+  const source = fixture(t);
+  const backup = await source.exportJson();
+  for (const occupy of [
+    ({ habits }) => habits.changeHabitLifecycle({ action: 'archive', id: 'stretch' }),
+    ({ habits }) => habits.save({ dateKey: firstDay, habitId: 'lifting', done: true }),
+    ({ tasks }) => tasks.save('local', { title: 'Keep this task', dateKey: firstDay }, true),
+    ({ appointments }) => appointments.save('local', { title: 'Keep this event', dateKey: leapDay, time: '13:20' }, true),
+  ]) {
+    const target = fixture(t, fixtureDirectory(t));
+    await occupy(target);
+    const before = await target.exportJson();
+    await assert.rejects(target.restoreJson(backup), /clean installation/i);
+    assert.equal(await target.exportJson(), before);
+  }
+});
+
+test('rejects legacy targets before migrations can change occupied tables', async (t) => {
+  const source = fixture(t);
+  const backup = await source.exportJson();
+  const target = fixture(t, fixtureDirectory(t));
+  target.plannerDb.db.exec(`
+    CREATE TABLE planner_tasks (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, date_key TEXT NOT NULL, completed INTEGER NOT NULL);
+    INSERT INTO planner_tasks VALUES ('local', 'Keep this task', '2026-12-31', 1);
+  `);
+  const readLegacyTasks = () => target.plannerDb.db.prepare('SELECT * FROM planner_tasks').all();
+  const before = readLegacyTasks();
+  await assert.rejects(target.restoreJson(backup), /clean installation/i);
+  assert.deepEqual(readLegacyTasks(), before);
+});
+
+test('rolls back all six tables when a write fails and can retry on the same connections', async (t) => {
+  const source = fixture(t);
+  await populateFixture(source);
+  const backup = await source.exportJson();
+  const target = fixture(t, fixtureDirectory(t));
+  const before = await target.exportJson();
+  target.plannerDb.db.exec(`
+    CREATE TRIGGER fail_restore BEFORE INSERT ON planner_appointments
+    BEGIN SELECT raise(ABORT, 'fixture restore failed'); END;
+  `);
+  await assert.rejects(target.restoreJson(backup), /fixture restore failed/);
+  assert.equal(await target.exportJson(), before);
+  target.plannerDb.db.exec('DROP TRIGGER fail_restore');
+  await target.restoreJson(backup);
+  assert.equal(await target.exportJson(), backup);
+});
+
+test('refuses a WAL target because both databases must commit together', async (t) => {
+  const source = fixture(t);
+  await populateFixture(source);
+  const target = fixture(t, fixtureDirectory(t));
+  const before = await target.exportJson();
+  target.plannerDb.db.exec('PRAGMA journal_mode = WAL');
+  await assert.rejects(target.restoreJson(await source.exportJson()), /durable rollback journals/i);
+  assert.equal(await target.exportJson(), before);
 });
