@@ -1,12 +1,42 @@
 import { screen, userEvent } from '@testing-library/react-native';
+import { getDocumentAsync } from 'expo-document-picker';
+import { File } from 'expo-file-system';
 import { renderRouter, testRouter } from 'expo-router/testing-library';
+import { shareAsync } from 'expo-sharing';
 import * as ReactNative from 'react-native';
 
-import { weekFor } from '../features/habits/checkIns';
+import { presetHabits, weekFor } from '../features/habits/checkIns';
+import type { Appointment } from '../features/planner/appointment';
 import type { TaskDraft } from '../features/planner/task';
+import { RestoreRequiresCleanInstallationError } from '../storage/backup';
 import { localAppointments } from '../storage/local-appointments';
+import { exportLocalBackup, restoreLocalBackup } from '../storage/local-backup';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
+
+const mockReadBackupFile = jest.fn<Promise<string>, []>();
+const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
+const mockAppointmentRows = new Map<string, Appointment>();
+const mockTaskRows = new Map<string, TaskDraft & { id: string; completedOn?: string | null; marks?: Set<string> }>();
+
+beforeEach(() => {
+  mockAppointmentRows.clear();
+  mockTaskRows.clear();
+});
+
+jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
+jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(async () => true), shareAsync: jest.fn() }));
+jest.mock('expo-file-system', () => ({
+  Paths: { cache: 'file:///cache' },
+  File: jest.fn().mockImplementation((...parts: string[]) => ({
+    uri: parts.join('/'), create: jest.fn(), write: mockWriteBackupFile, text: () => mockReadBackupFile(), delete: jest.fn(),
+  })),
+}));
+
+jest.mock('../storage/local-backup', () => ({
+  exportLocalBackup: jest.fn(),
+  restoreLocalBackup: jest.fn(jest.requireActual('../storage/local-backup').restoreLocalBackup),
+}));
 
 jest.mock('../storage/localCheckIns', () => ({
   localCheckIns: {
@@ -19,25 +49,23 @@ jest.mock('../storage/localCheckIns', () => ({
 
 
 jest.mock('../storage/local-appointments', () => {
-  const rows = new Map();
   let sequence = 0;
   return {
     localAppointments: {
-      list: jest.fn(async (dateKey) => [...rows.values()].filter((row) => row.dateKey === dateKey)
+      list: jest.fn(async (dateKey) => [...mockAppointmentRows.values()].filter((row) => row.dateKey === dateKey)
         .sort((a, b) => a.time.localeCompare(b.time))),
       newId: jest.fn(async () => String(++sequence)),
-      save: jest.fn(async (id, values) => { rows.set(id, { id, ...values }); }),
-      remove: jest.fn(async (id) => { rows.delete(id); }),
+      save: jest.fn(async (id, values) => { mockAppointmentRows.set(id, { id, ...values }); }),
+      remove: jest.fn(async (id) => { mockAppointmentRows.delete(id); }),
     },
   };
 });
 
 jest.mock('../storage/local-tasks', () => {
-  const rows = new Map<string, TaskDraft & { id: string; completedOn?: string | null; marks?: Set<string> }>();
   let sequence = 0;
   return {
     localTasks: {
-      list: jest.fn(async (dateKey) => [...rows.values()]
+      list: jest.fn(async (dateKey) => [...mockTaskRows.values()]
         .filter((row) => {
           if (row.marks?.has(dateKey)) return true;
           if (row.dateKey > dateKey || (row.completedOn && row.completedOn < dateKey)) return false;
@@ -50,22 +78,22 @@ jest.mock('../storage/local-tasks', () => {
           return row.dateKey.slice(0, length) === dateKey.slice(0, length);
         })
         .map((row) => ({ ...row, completed: row.completedOn === dateKey || Boolean(row.marks?.has(dateKey)) }))),
-      listAll: jest.fn(async () => [...rows.values()].map((row) => ({ ...row, completed: Boolean(row.completedOn) }))),
+      listAll: jest.fn(async () => [...mockTaskRows.values()].map((row) => ({ ...row, completed: Boolean(row.completedOn) }))),
       newId: jest.fn(async () => String(++sequence)),
       save: jest.fn(async (id, values) => {
-        const current = rows.get(id);
+        const current = mockTaskRows.get(id);
         const previous = current?.completedOn;
         const completedOn = previous && (previous < values.dateKey ? values.dateKey : previous);
-        rows.set(id, { ...current, id, ...values, completedOn });
+        mockTaskRows.set(id, { ...current, id, ...values, completedOn });
       }),
       saveChecklist: jest.fn(async (id, values: TaskDraft) => {
         values.title.split('\n').filter(Boolean).forEach((title, index) => {
           const key = id + ':' + index;
-          if (!rows.has(key)) rows.set(key, { ...values, id: key, title });
+          if (!mockTaskRows.has(key)) mockTaskRows.set(key, { ...values, id: key, title });
         });
       }),
       setCompleted: jest.fn(async (id, dateKey, completed, recurring) => {
-        const task = rows.get(id);
+        const task = mockTaskRows.get(id);
         if (!task) return;
         if (recurring) {
           task.marks ??= new Set();
@@ -73,7 +101,7 @@ jest.mock('../storage/local-tasks', () => {
           else task.marks.delete(dateKey);
         } else task.completedOn = completed ? dateKey : null;
       }),
-      remove: jest.fn(async (id) => { rows.delete(id); }),
+      remove: jest.fn(async (id) => { mockTaskRows.delete(id); }),
     },
   };
 });
@@ -101,7 +129,7 @@ test('launches Habits and keeps the selected week and review when returning from
   expect(tab('Habits')).toBeSelected();
   expect(tab('Planner')).not.toBeSelected();
   const tabButtons = screen.getAllByRole('button').filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
-  expect(tabButtons).toHaveLength(2);
+  expect(tabButtons).toHaveLength(3);
 
   await user.press(screen.getByRole('button', { name: 'Previous week' }));
   await user.press(screen.getByRole('button', { name: 'Review week' }));
@@ -210,7 +238,7 @@ test('browses complete Monday to Sunday weeks and returns to Today with narrow l
     const day = (key: string) => plannerDateButton(key);
 
     const week = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'];
-    const dateButtons = screen.getAllByRole('button', { name: /^(?!Habits$|Planner$)/ })
+    const dateButtons = screen.getAllByRole('button', { name: /^(?!Habits$|Planner$|Backup$)/ })
       .filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
     expect(dateButtons).toEqual(week.map(day));
     expect(day('2026-12-30')).toBeSelected();
@@ -522,4 +550,135 @@ test('adds Office morning and custom checklists, retrying the same payload after
   await user.press(plannerDateButton('2034-02-07'));
   expect(await screen.findByRole('checkbox', { name: 'Complete Water the plants' })).not.toBeChecked();
   expect(screen.getAllByRole('checkbox', { name: 'Complete Water the plants' })).toHaveLength(1);
+});
+
+const backupUri = 'file:///cache/DocumentPicker/kengy.json';
+
+function pickBackupOnce(json: string) {
+  jest.mocked(getDocumentAsync).mockResolvedValueOnce({
+    canceled: false,
+    assets: [{ uri: backupUri, name: 'kengy.json', lastModified: Date.now() }],
+  });
+  mockReadBackupFile.mockResolvedValueOnce(json);
+}
+
+test('exports the JSON through the share sheet and removes the temporary file when it closes', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  const json = JSON.stringify({ version: 1, habits: {}, planner: {} });
+  jest.mocked(exportLocalBackup).mockResolvedValueOnce(json);
+  jest.mocked(shareAsync).mockResolvedValueOnce(undefined);
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+
+  await user.press(screen.getByRole('button', { name: 'Backup' }));
+  expect(screen).toHavePathname('/backup');
+  expect(screen.getByText(/Choose Save to Files/)).toBeOnTheScreen();
+  await user.press(screen.getByRole('button', { name: 'Export backup' }));
+
+  const file = jest.mocked(File).mock.results.at(-1)!.value;
+  expect(file.create).toHaveBeenCalledTimes(1);
+  expect(file.write).toHaveBeenCalledWith(json);
+  expect(shareAsync).toHaveBeenCalledWith(expect.stringMatching(/^file:\/\/\/cache\/Kengy-backup-.+\.json$/), {
+    mimeType: 'application/json', UTI: 'public.json',
+  });
+  expect(file.delete).toHaveBeenCalledTimes(1);
+  expect(file.delete.mock.invocationCallOrder[0]).toBeGreaterThan(jest.mocked(shareAsync).mock.invocationCallOrder.at(-1)!);
+  expect(screen.getByRole('button', { name: 'Export backup' })).toBeEnabled();
+  expect(screen.queryByText(/Backup saved/)).toBeNull();
+});
+
+test('does not open the share sheet if writing the JSON fails', async () => {
+  const json = JSON.stringify({ version: 1, habits: {}, planner: {} });
+  jest.mocked(exportLocalBackup).mockResolvedValueOnce(json);
+  jest.mocked(shareAsync).mockClear();
+  mockWriteBackupFile.mockRejectedValueOnce(new Error('Write failed'));
+  await renderRouter('./src/app', { initialUrl: '/backup' });
+  const user = userEvent.setup();
+
+  await user.press(screen.getByRole('button', { name: 'Export backup' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not export the backup. Try again.');
+  expect(shareAsync).not.toHaveBeenCalled();
+  expect(jest.mocked(File).mock.results.at(-1)!.value.delete).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: 'Export backup' })).toBeEnabled();
+});
+
+test('leaves data and mounted Habits alone after picker cancellation, malformed JSON, and an occupied restore', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const loads = jest.mocked(localCheckIns.load).mock.calls.length;
+  const restore = jest.mocked(restoreLocalBackup);
+  restore.mockClear();
+
+  await press('Review week');
+  await press('Backup');
+  jest.mocked(getDocumentAsync).mockResolvedValueOnce({ canceled: true, assets: null });
+  jest.mocked(File).mockClear();
+  await press('Restore backup');
+  expect(screen.getByText('Restore canceled.')).toBeOnTheScreen();
+  expect(getDocumentAsync).toHaveBeenCalledWith({ copyToCacheDirectory: true });
+  expect(File).not.toHaveBeenCalled();
+  expect(restore).not.toHaveBeenCalled();
+
+  pickBackupOnce('not json');
+  await press('Restore backup');
+  expect(File).toHaveBeenCalledWith(backupUri);
+  expect(jest.mocked(File).mock.results.at(-1)!.value.delete).toHaveBeenCalledTimes(1);
+  expect(restore).toHaveBeenCalledWith('not json');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Choose a JSON file exported from Kengy\./);
+
+  const json = JSON.stringify({ version: 1, habits: {}, planner: {} });
+  pickBackupOnce(json);
+  restore.mockRejectedValueOnce(new RestoreRequiresCleanInstallationError());
+  await press('Restore backup');
+  expect(restore).toHaveBeenLastCalledWith(json);
+  expect(await screen.findByRole('alert')).toHaveTextContent(/This installation already has data\./);
+  expect(screen.queryByText(/Backup restored/)).toBeNull();
+  await press('Habits');
+  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(localCheckIns.load).toHaveBeenCalledTimes(loads);
+});
+
+test('reloads previously mounted Habits, Planner, and All tasks after restoring a backup', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+
+  expect(await screen.findByRole('button', { name: 'Stretch history' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Draw history' })).toBeNull();
+  await press('Planner');
+  await user.press(plannerDateButton('2026-12-31'));
+  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
+  await press('All tasks');
+  expect(screen).toHavePathname('/planner/all-tasks');
+  expect(await screen.findByText('No tasks yet')).toBeOnTheScreen();
+
+  const json = JSON.stringify({ version: 1, habits: {}, planner: {} });
+  pickBackupOnce(json);
+  jest.mocked(restoreLocalBackup).mockImplementationOnce(async () => {
+    jest.mocked(localCheckIns.load).mockResolvedValueOnce({
+      habits: [...presetHabits, { id: 'draw', label: 'Draw', archived: false, schedule: [{ from: '2026-12-28', weekdayMask: 127 }] }],
+      checkIns: new Map([['2026-12-30', new Set(['draw'])]]),
+    });
+    await localTasks.save('restored-task', { title: 'Pack sketchbook', dateKey: '2026-12-31', visibility: 'always', weekdayMask: 0 }, true);
+    await localAppointments.save('restored-event', { title: 'Drawing class', dateKey: '2026-12-31', time: '15:00' }, true);
+  });
+  await press('Backup');
+  await press('Restore backup');
+  expect(restoreLocalBackup).toHaveBeenLastCalledWith(json);
+  expect(await screen.findByText('Backup restored. Your data is ready in Habits and Planner.')).toBeOnTheScreen();
+  expect(screen).toHavePathname('/backup');
+
+  await press('Habits');
+  expect(await screen.findByRole('button', { name: 'Draw history' })).toBeOnTheScreen();
+  expect(screen.getByRole('checkbox', { name: /Draw,.*Done/ })).toBeChecked();
+  await press('Planner');
+  expect(screen).toHavePathname('/planner/all-tasks');
+  expect(await screen.findByRole('button', { name: 'Edit Pack sketchbook' })).toBeOnTheScreen();
+  await press('Back to Planner');
+  expect(screen).toHavePathnameWithParams('/planner?date=2026-12-31');
+  expect(await screen.findByRole('checkbox', { name: 'Complete Pack sketchbook' })).toBeOnTheScreen();
+  expect(await screen.findByRole('button', { name: '15:00 Drawing class' })).toBeOnTheScreen();
 });

@@ -88,8 +88,16 @@ export async function exportBackup(
   return JSON.stringify(backup);
 }
 
+export class InvalidBackupError extends Error {}
+
+export class RestoreRequiresCleanInstallationError extends Error {
+  constructor() {
+    super('Restore requires a clean installation.');
+  }
+}
+
 function requireBackup(condition: unknown, field: string): asserts condition {
-  if (!condition) throw new Error(`Invalid backup (${field}).`);
+  if (!condition) throw new InvalidBackupError(`Invalid backup (${field}).`);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -127,7 +135,7 @@ function parseBackup(json: string): BackupV1 {
   try {
     value = JSON.parse(json);
   } catch {
-    throw new Error('Invalid backup JSON.');
+    throw new InvalidBackupError('Invalid backup JSON.');
   }
   requireBackup(isRecord(value) && value.version === 1, 'version');
   const { habits, planner } = value;
@@ -193,14 +201,12 @@ function parseBackup(json: string): BackupV1 {
   return value as BackupV1;
 }
 
-const cleanInstallationError = 'Restore requires a clean installation.';
-
 async function assertEmptyTables(db: SnapshotDatabase, schema: 'main' | 'restore_planner', tables: readonly string[]) {
   const existing = await db.getAllAsync<{ name: string }>(`SELECT name FROM ${schema}.sqlite_schema WHERE type = 'table'`);
   for (const table of tables) {
     if (!existing.some(({ name }) => name === table)) continue;
     const [row] = await db.getAllAsync(`SELECT 1 FROM ${schema}.${table} LIMIT 1`);
-    if (row) throw new Error(cleanInstallationError);
+    if (row) throw new RestoreRequiresCleanInstallationError();
   }
 }
 
@@ -213,7 +219,7 @@ async function assertPristineHabits(db: SnapshotDatabase, hasArchived = true) {
       return habit.id === id && habit.label === label && habit.name_key === habitNameKey(label) && habit.archived === 0
         && schedules.some((row) => row.habit_id === id && row.effective_from === first.from && row.weekday_mask === first.weekdayMask);
     });
-  if (!hasOnlySeeds) throw new Error(cleanInstallationError);
+  if (!hasOnlySeeds) throw new RestoreRequiresCleanInstallationError();
 }
 
 export async function assertPristineHabitsBeforeMigration(db: SnapshotDatabase) {
