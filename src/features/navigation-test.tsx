@@ -49,7 +49,7 @@ beforeEach(() => {
 });
 
 jest.mock('../storage/local-money', () => ({ localMoney: {
-  list: jest.fn(async (dateKey: string) => [...mockExpenses.values()].filter((entry) => entry.dateKey === dateKey)),
+  list: jest.fn(async (start: string, end = start) => [...mockExpenses.values()].filter(({ dateKey }) => dateKey >= start && dateKey <= end)),
   newId: jest.fn(async () => 'expense-id'),
   add: jest.fn(async (expense: Expense) => { mockExpenses.set(expense.id, expense); }),
 } }));
@@ -474,6 +474,40 @@ test('saves a categorized Money expense and rejects extra decimal places', async
   expect(await screen.findByText('฿87.05')).toBeOnTheScreen();
   expect(screen.getByText('Food')).toBeOnTheScreen();
   expect(mockExpenses.get('expense-id')?.satang).toBe(8705);
+});
+
+test('shows Money spending and the largest category for the selected day, week, and month', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  mockExpenses.set('sunday', { id: 'sunday', dateKey: '2027-01-03', category: 'Food', satang: 8705 });
+  mockExpenses.set('monday', { id: 'monday', dateKey: '2027-01-04', category: 'Travel', satang: 2000 });
+  mockExpenses.set('monday-2', { id: 'monday-2', dateKey: '2027-01-04', category: 'Food', satang: 1050 });
+  mockExpenses.set('december', { id: 'december', dateKey: '2026-12-30', category: 'Food', satang: 500 });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  expect(screen.getByRole('button', { name: 'Week' })).toBeSelected();
+  expect(await screen.findByText('Spent ฿30.5')).toBeOnTheScreen();
+  expect(screen.getByText('Largest expense category · Travel · ฿20')).toBeOnTheScreen();
+  await press('Earlier');
+  expect(screen.getByText('2026-12-28 – 2027-01-03')).toBeOnTheScreen();
+  expect(await screen.findByText('Spent ฿92.05')).toBeOnTheScreen();
+  expect(screen.getByText('Largest expense category · Food · ฿92.05')).toBeOnTheScreen();
+  expect(screen.queryByText('Travel')).toBeNull();
+  await press('Later');
+  await press('Day');
+  expect(await screen.findByText('Spent ฿30.5')).toBeOnTheScreen();
+  await press('Later');
+  expect(screen.getByText('2027-01-05')).toBeOnTheScreen();
+  expect(await screen.findByText('Spent ฿0')).toBeOnTheScreen();
+  expect(screen.getByText('No spending yet')).toBeOnTheScreen();
+  expect(screen.getByText('No transactions this period.')).toBeOnTheScreen();
+  await press('Month');
+  expect(screen.getByText('2027-01-01 – 2027-01-31')).toBeOnTheScreen();
+  expect(await screen.findByText('Spent ฿117.55')).toBeOnTheScreen();
+  await press('Earlier');
+  expect(screen.getByText('2026-12-01 – 2026-12-31')).toBeOnTheScreen();
+  expect(await screen.findByText('Spent ฿5')).toBeOnTheScreen();
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {

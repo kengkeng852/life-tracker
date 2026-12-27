@@ -7,6 +7,7 @@ import { useToday } from '../../dates/use-today';
 import { localMoney } from '../../storage/local-money';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
+import { moneyPeriod, periodOptions, summarizeExpenses, type Period } from './money-period';
 import { formatBaht, parseBaht, validateExpense, type Expense } from './transaction';
 
 type Draft = { amount: string; category: string; dateKey: string };
@@ -16,6 +17,8 @@ export function MoneyScreen() {
   const today = localDateKey(useToday());
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const date = selectedDate ?? today;
+  const [period, setPeriod] = useState<Period>('Week');
+  const { start, end, earlier, later } = moneyPeriod(date, period);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [entries, setEntries] = useState<Expense[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
@@ -24,13 +27,13 @@ export function MoneyScreen() {
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const { revision } = useContext(RestoreContext);
-  const key = `${date}/${refresh}/${revision}`;
+  const key = `${start}/${end}/${refresh}/${revision}`;
   const pending = useRef<{ key: string; id: string } | null>(null);
   const inFlight = useRef(false);
 
   useFocusEffect(useCallback(() => {
     let current = true;
-    localMoney.list(date).then((rows) => {
+    localMoney.list(start, end).then((rows) => {
       if (!current) return;
       setEntries(rows);
       setLoadError(false);
@@ -38,13 +41,21 @@ export function MoneyScreen() {
       if (current) setLoadedKey(key);
     });
     return () => { current = false; };
-  }, [date, key]));
+  }, [start, end, key]));
+
+  function movePeriod(nextDate: string | null) {
+    if (nextDate === null) return;
+    const next = moneyPeriod(nextDate, period);
+    setSelectedDate(today >= next.start && today <= next.end ? null : nextDate);
+  }
 
   function openExpense() {
     pending.current = null;
     setError('');
     setDraft({ amount: '', category: '', dateKey: date });
   }
+
+  const { spent, largest } = summarizeExpenses(entries);
 
   async function saveExpense(current: Draft) {
     if (inFlight.current) return;
@@ -97,16 +108,45 @@ export function MoneyScreen() {
         </Pressable>
       </View>
     </> : <>
-      <Text style={{ color: colors.muted }}>{date === today ? 'Today' : date}</Text>
-      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Transactions</Text>
+      <View style={styles.row}>
+        {periodOptions.map((option) => <Pressable key={option} accessibilityRole="button"
+          accessibilityState={{ selected: option === period }}
+          style={[styles.action, styles.periodOption, { backgroundColor: option === period ? colors.currentDay : colors.surface }]}
+          onPress={() => setPeriod(option)}>
+          <Text style={{ color: colors.text }}>{option}</Text>
+        </Pressable>)}
+      </View>
+      <View style={styles.row}>
+        <Pressable accessibilityRole="button" style={styles.action} disabled={earlier === null} onPress={() => movePeriod(earlier)}>
+          <Text style={{ color: earlier === null ? colors.muted : colors.text }}>Earlier</Text>
+        </Pressable>
+        <Text style={[styles.periodLabel, { color: colors.text }]}>
+          {start === end ? start : `${start} – ${end}`}
+        </Text>
+        <Pressable accessibilityRole="button" style={styles.action} disabled={later === null} onPress={() => movePeriod(later)}>
+          <Text style={{ color: later === null ? colors.muted : colors.text }}>Later</Text>
+        </Pressable>
+      </View>
       {loadedKey !== key ? <Text style={{ color: colors.muted }}>Loading transactions…</Text>
         : loadError ? <Pressable accessibilityRole="button" style={styles.action} onPress={() => setRefresh((value) => value + 1)}>
           <Text style={{ color: colors.text }}>Retry loading transactions</Text>
-        </Pressable> : entries.length === 0 ? <Text style={{ color: colors.muted }}>No transactions for this day.</Text>
-          : entries.map((entry) => <View key={entry.id} style={[styles.row, styles.entry, { borderColor: colors.border }]}>
-            <Text style={{ color: colors.text, flexShrink: 1 }}>{entry.category}</Text>
-            <Text style={[styles.heading, { color: colors.text }]}>{formatBaht(entry.satang)}</Text>
-          </View>)}
+        </Pressable> : <>
+          <View style={[styles.summary, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.heading, { color: colors.text }]}>Spent {formatBaht(spent)}</Text>
+            <Text style={{ color: colors.muted }}>
+              {largest ? `Largest expense category · ${largest[0]} · ${formatBaht(largest[1])}` : 'No spending yet'}
+            </Text>
+          </View>
+          <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Transactions</Text>
+          {entries.length === 0 ? <Text style={{ color: colors.muted }}>No transactions this period.</Text>
+            : entries.map((entry) => <View key={entry.id} style={[styles.row, styles.entry, { borderColor: colors.border }]}>
+              <View style={styles.entryLabel}>
+                <Text style={{ color: colors.text }}>{entry.category}</Text>
+                {period !== 'Day' && <Text style={{ color: colors.muted }}>{entry.dateKey}</Text>}
+              </View>
+              <Text style={[styles.heading, { color: colors.text }]}>{formatBaht(entry.satang)}</Text>
+            </View>)}
+        </>}
     </>}
   </ScrollView>;
 }
@@ -117,7 +157,11 @@ const styles = StyleSheet.create({
   heading: { fontSize: 17, fontWeight: '600' },
   row: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   action: { minHeight: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 22, paddingHorizontal: 14 },
+  periodOption: { flexGrow: 1 },
+  periodLabel: { flexShrink: 1, textAlign: 'center' },
+  summary: { borderWidth: 1, borderRadius: 8, padding: 14, gap: 6 },
   field: { gap: 5 },
   input: { minHeight: 44, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10 },
   entry: { minHeight: 44, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  entryLabel: { flexShrink: 1, gap: 3 },
 });
