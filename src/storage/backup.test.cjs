@@ -252,6 +252,13 @@ test('restores the complete export over pristine seeds and preserves data after 
     await source.habits.changeHabitLifecycle({ action: 'delete', id, confirmedCheckIns: 0 });
   }
   await source.habits.saveHabit({ id: 'stretch', creating: true, label: 'Mobility', from: leapDay, weekdayMask: 127 });
+  const ingredient = { name: 'Oats', referenceGrams: 100, nutrients: [380, 13, 68, 7] };
+  const meal = { name: 'Training oats', nutrients: [190, 6.5, 34, 3.5], parts: [{ ...ingredient, grams: 50 }] };
+  const targets = { rest: [1900, 115, 220, 60], workout: [2200, 145, 250, 70] };
+  await source.nutrition.saveIngredient('oats', ingredient);
+  await source.nutrition.log('training-oats', nextDay, meal, true);
+  await source.nutrition.savePlan('next-training', leapDay);
+  await source.nutrition.saveTargets(targets);
   const backup = await source.exportJson();
   const directory = fixtureDirectory(t);
   const target = fixture(t, directory, { truncateTextBindings: true });
@@ -267,6 +274,12 @@ test('restores the complete export over pristine seeds and preserves data after 
   assert.deepEqual(await reopened.appointments.list(leapDay), await source.appointments.list(leapDay));
   assert.deepEqual(await reopened.notes.list(), [unfiledNote, filedNote]);
   assert.deepEqual(await reopened.notes.listFolders(), [{ id: folder.id, name: folder.name }]);
+  assert.deepEqual(await reopened.habits.completedLifting(nextDay, leapDay), new Set([nextDay]));
+  assert.deepEqual(await reopened.nutrition.listMeals(nextDay), [{ id: 'training-oats', ...meal }]);
+  assert.deepEqual(await reopened.nutrition.listFavorites(), [{ id: 'training-oats', ...meal }]);
+  assert.deepEqual(await reopened.nutrition.listIngredients(), [{ id: 'oats', ...ingredient }]);
+  assert.deepEqual((await reopened.nutrition.listPlans(leapDay)).map((plan) => ({ ...plan })), [{ id: 'next-training', dateKey: leapDay }]);
+  assert.deepEqual(await reopened.nutrition.readTargets(), targets);
   assert.deepEqual(await reopened.money.list(firstDay, nextDay), [income, expense]);
   await reopened.notes.update(filedNote.id, filedNote.text, null);
   assert.deepEqual(await reopened.notes.list(), [unfiledNote, { ...filedNote, folderId: null }]);

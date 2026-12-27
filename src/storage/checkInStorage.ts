@@ -23,7 +23,7 @@ export type CheckInStorage = {
   changeHabitLifecycle: (change: HabitLifecycleChange) => Promise<{ data: HabitData; error?: string }>;
 };
 
-type CheckInRow = { date_key: string; habit_id: string };
+type CheckInDayRow = { date_key: string; habit_ids: string };
 type HabitRow = { id: string; label: string; archived: number; effective_from: string; weekday_mask: number };
 type BindValue = string | number;
 type CheckInDatabase = {
@@ -95,13 +95,10 @@ async function readHabits(db: CheckInDatabase): Promise<readonly Habit[]> {
 }
 
 async function readHabitData(db: CheckInDatabase): Promise<HabitData> {
-  const rows = await db.getAllAsync<CheckInRow>('SELECT date_key, habit_id FROM habit_check_ins');
-  const checkIns = new Map<string, Set<string>>();
-  for (const { date_key, habit_id } of rows) {
-    const habits = checkIns.get(date_key) ?? new Set<string>();
-    habits.add(habit_id);
-    checkIns.set(date_key, habits);
-  }
+  const rows = await db.getAllAsync<CheckInDayRow>(`
+    SELECT date_key, json_group_array(habit_id) AS habit_ids FROM habit_check_ins GROUP BY date_key
+  `);
+  const checkIns = new Map(rows.map(({ date_key, habit_ids }) => [date_key, new Set(JSON.parse(habit_ids) as string[])]));
   return { checkIns, habits: await readHabits(db) };
 }
 
@@ -138,6 +135,7 @@ async function applyHabitLifecycleChange(db: CheckInDatabase, change: HabitLifec
 }
 
 export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase>): CheckInStorage & {
+  completedLifting: (dateKey: string, sourceDateKey?: string) => Promise<ReadonlySet<string>>;
   readBackup: () => Promise<BackupV1['habits']>;
   withRestoreDatabase: (work: (db: CheckInDatabase) => Promise<void>) => Promise<void>;
 } {
@@ -169,6 +167,12 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
     readBackup: () => withDatabase((db) => readHabitBackup(db)),
     withRestoreDatabase: (work) => withDatabase(work, assertPristineHabitsBeforeMigration),
     load: () => withDatabase(readHabitData),
+    completedLifting: (dateKey, sourceDateKey = dateKey) => withDatabase(async (db) => {
+      const rows = await db.getAllAsync<Pick<CheckInDayRow, 'date_key'>>(`
+        SELECT date_key FROM habit_check_ins WHERE date_key IN (?, ?) AND habit_id = ?
+      `, dateKey, sourceDateKey, liftingId);
+      return new Set(rows.map(({ date_key }) => date_key));
+    }),
     save: (change) => withDatabase(async (db) => {
       if (change.habitId === liftingId) return writeCheckIn(db, change);
 

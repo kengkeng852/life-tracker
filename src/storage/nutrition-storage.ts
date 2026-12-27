@@ -5,6 +5,7 @@ import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './plann
 
 type StoredMeal = { id: string; meal: string };
 export type LiftingPlan = { id: string; dateKey: string };
+export class NutritionNameConflictError extends RangeError {}
 
 function readMeals(rows: StoredMeal[]): MealEntry[] {
   return rows.map(({ id, meal }) => ({ ...(JSON.parse(meal) as Meal), id }));
@@ -98,7 +99,7 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
         ON CONFLICT (id) DO NOTHING
       `, id, nameKey, JSON.stringify(values), nameKey, id);
       if (changes === 0 && !(await db.getAllAsync('SELECT 1 FROM food_ingredients WHERE id = ?', id)).length) {
-        throw new RangeError('An ingredient with that name already exists.');
+        throw new NutritionNameConflictError('An ingredient with that name already exists.');
       }
     },
     async log(id: string, dateKey: string, meal: Meal, favorite: boolean) {
@@ -113,7 +114,7 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
         ON CONFLICT (id) DO NOTHING
       `, id, dateKey, JSON.stringify(values), JSON.stringify(nameKey), JSON.stringify(nameKey), id);
       if (changes === 0 && !(await db.getAllAsync('SELECT 1 FROM meal_logs WHERE id = ?', id)).length) {
-        throw new RangeError('A favorite with that name already exists.');
+        throw new NutritionNameConflictError('A favorite with that name already exists.');
       }
     },
     async updateLog(id: string, dateKey: string, meal: Meal) {
