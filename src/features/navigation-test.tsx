@@ -18,6 +18,7 @@ import { localCheckIns } from '../storage/localCheckIns';
 import type { Note, NoteFolder } from './notes/note';
 import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
 import type { NutritionTargets } from './nutrition/targets';
+import type { Expense } from './money/transaction';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
@@ -31,6 +32,7 @@ const mockIngredients = new Map<string, SavedIngredient>();
 const mockLiftingPlans = new Map<string, string>();
 let mockTargets: NutritionTargets | undefined;
 let mockSavedCheckIns: CheckIns;
+const mockExpenses = new Map<string, Expense>();
 
 beforeEach(() => {
   mockAppointmentRows.clear();
@@ -43,7 +45,14 @@ beforeEach(() => {
   mockLiftingPlans.clear();
   mockTargets = undefined;
   mockSavedCheckIns = new Map();
+  mockExpenses.clear();
 });
+
+jest.mock('../storage/local-money', () => ({ localMoney: {
+  list: jest.fn(async (dateKey: string) => [...mockExpenses.values()].filter((entry) => entry.dateKey === dateKey)),
+  newId: jest.fn(async () => 'expense-id'),
+  add: jest.fn(async (expense: Expense) => { mockExpenses.set(expense.id, expense); }),
+} }));
 
 jest.mock('../storage/local-nutrition', () => {
   let sequence = 0;
@@ -206,7 +215,7 @@ test('launches Habits and keeps the selected week and review when returning from
   expect(tab('Habits')).toBeSelected();
   expect(tab('Planner')).not.toBeSelected();
   const tabButtons = screen.getAllByRole('button').filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
-  expect(tabButtons).toHaveLength(3);
+  expect(tabButtons).toHaveLength(4);
 
   await user.press(screen.getByRole('button', { name: 'Previous week' }));
   await user.press(screen.getByRole('button', { name: 'Review week' }));
@@ -446,6 +455,25 @@ test('finds a favorite, corrects a past meal and confirms removal without changi
   expect(await screen.findByText('670 kcal · 38 g protein')).toBeOnTheScreen();
   expect(mockMealRows.get('today')?.nutrients).toEqual(meal.nutrients);
   expect(mockMealFavorites.get('saved')).toEqual(meal);
+});
+
+test('saves a categorized Money expense and rejects extra decimal places', async () => {
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  expect(screen).toHavePathname('/money');
+  await press('Add expense');
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '87.055');
+  await fireEvent.changeText(screen.getByLabelText('Category'), 'Food');
+  await press('Save expense');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a positive THB amount with at most two decimal places.');
+  expect(mockExpenses.size).toBe(0);
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '87.05');
+  await press('Save expense');
+  expect(await screen.findByText('฿87.05')).toBeOnTheScreen();
+  expect(screen.getByText('Food')).toBeOnTheScreen();
+  expect(mockExpenses.get('expense-id')?.satang).toBe(8705);
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {
