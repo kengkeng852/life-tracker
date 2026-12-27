@@ -40,6 +40,6 @@ export function summarizeMoney(entries: readonly Transaction[]) {
     spent += satang;
     categories.set(category, (categories.get(category) ?? 0) + satang);
   }
-  const largest = [...categories].sort(([first, a], [second, b]) => b - a || (first < second ? -1 : 1))[0];
-  return { spent, income, net: income - spent, largest };
+  const spendingByCategory = [...categories].sort(([first, a], [second, b]) => b - a || (first < second ? -1 : 1));
+  return { spent, income, net: income - spent, spendingByCategory };
 }

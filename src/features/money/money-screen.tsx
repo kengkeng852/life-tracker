@@ -1,6 +1,6 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useContext, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
 import { localDateKey } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
@@ -11,6 +11,7 @@ import { moneyPeriod, periodOptions, summarizeMoney, type Period } from './money
 import { formatBaht, parseBaht, validateTransaction, type Transaction, type TransactionKind } from './transaction';
 
 type Draft = { amount: string; category: string; dateKey: string; kind: TransactionKind };
+type Colors = typeof palettes.ink | typeof palettes.graphite;
 
 const transactionTypes = { expense: 'Expense', income: 'Income' } as const;
 
@@ -21,6 +22,7 @@ export function MoneyScreen() {
   const date = selectedDate ?? today;
   const [period, setPeriod] = useState<Period>('Week');
   const { start, end, earlier, later } = moneyPeriod(date, period);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [entries, setEntries] = useState<Transaction[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
@@ -79,7 +81,10 @@ export function MoneyScreen() {
     }
   }
 
-  const { income, spent, net, largest } = summarizeMoney(entries);
+  const { income, spent, net, spendingByCategory } = summarizeMoney(entries);
+  const periodLabel = start === end ? start : `${start} – ${end}`;
+  const categoryEntries = entries.filter(({ kind, category }) => kind === 'expense' && category === selectedCategory);
+  const closeCategory = () => setSelectedCategory(null);
 
   return <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
     <View style={styles.row}>
@@ -127,9 +132,7 @@ export function MoneyScreen() {
         <Pressable accessibilityRole="button" style={styles.action} disabled={earlier === null} onPress={() => movePeriod(earlier)}>
           <Text style={{ color: earlier === null ? colors.muted : colors.text }}>Earlier</Text>
         </Pressable>
-        <Text style={[styles.periodLabel, { color: colors.text }]}>
-          {start === end ? start : `${start} – ${end}`}
-        </Text>
+        <Text style={[styles.periodLabel, { color: colors.text }]}>{periodLabel}</Text>
         <Pressable accessibilityRole="button" style={styles.action} disabled={later === null} onPress={() => movePeriod(later)}>
           <Text style={{ color: later === null ? colors.muted : colors.text }}>Later</Text>
         </Pressable>
@@ -139,31 +142,64 @@ export function MoneyScreen() {
           <Text style={{ color: colors.text }}>Retry loading transactions</Text>
         </Pressable> : <>
           <View style={[styles.summary, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <Text style={[styles.heading, { color: colors.text }]}>Net {formatBaht(net)}</Text>
+            <Text accessibilityLabel={`Net for this period, income minus expenses, ${formatBaht(net)}`}
+              style={[styles.heading, { color: colors.text }]}>Net {formatBaht(net)}</Text>
             <View style={styles.row}>
               <Text style={{ color: colors.text }}>Income {formatBaht(income)}</Text>
               <Text style={{ color: colors.text }}>Spent {formatBaht(spent)}</Text>
             </View>
-            <Text style={{ color: colors.muted }}>
-              {largest ? `Largest expense category · ${largest[0]} · ${formatBaht(largest[1])}` : 'No spending yet'}
-            </Text>
+          </View>
+          <View accessibilityLabel="Spending by category">
+            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Spending by category</Text>
+            {spendingByCategory.length === 0 ? <Text style={{ color: colors.muted }}>No spending yet</Text>
+              : spendingByCategory.map(([category, satang]) => <Pressable key={category} accessibilityRole="button"
+                accessibilityLabel={`${category}, ${formatBaht(satang)}`} accessibilityHint="Shows expenses in this period"
+                onPress={() => setSelectedCategory(category)} style={[styles.entry, styles.category, { borderColor: colors.border }]}>
+                <View style={styles.row}>
+                  <Text style={[styles.entryLabel, { color: colors.text }]}>{category}</Text>
+                  <Text style={[styles.heading, { color: colors.text }]}>{formatBaht(satang)}</Text>
+                </View>
+                <View accessible={false} style={[styles.bar, { backgroundColor: colors.currentDay }]}>
+                  <View style={[styles.bar, { backgroundColor: colors.text, width: `${satang / spent * 100}%` }]} />
+                </View>
+              </Pressable>)}
           </View>
           <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Transactions</Text>
           {entries.length === 0 ? <Text style={{ color: colors.muted }}>No transactions this period.</Text>
-            : entries.map((entry) => <View key={entry.id} style={[styles.row, styles.entry, { borderColor: colors.border }]}>
-              <View style={styles.entryLabel}>
-                <Text style={{ color: colors.text }}>{entry.category}</Text>
-                <Text style={{ color: colors.muted }}>
-                  {period === 'Day' ? transactionTypes[entry.kind] : `${entry.dateKey} · ${transactionTypes[entry.kind]}`}
-                </Text>
-              </View>
-              <Text style={[styles.heading, { color: colors.text }]}>
-                {entry.kind === 'income' ? `+${formatBaht(entry.satang)}` : formatBaht(-entry.satang)}
-              </Text>
-            </View>)}
+            : <TransactionList entries={entries} colors={colors} showDate={period !== 'Day'} />}
         </>}
     </>}
+    {selectedCategory !== null && <Modal presentationStyle="pageSheet" onRequestClose={closeCategory}>
+      <ScrollView accessibilityLabel={`${selectedCategory} transactions`} style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen}>
+        <View style={styles.row}>
+          <Text accessibilityRole="header" style={[styles.title, styles.entryLabel, { color: colors.text }]}>{selectedCategory}</Text>
+          <Pressable accessibilityRole="button" style={styles.action} onPress={closeCategory}>
+            <Text style={{ color: colors.text }}>Back to Money</Text>
+          </Pressable>
+        </View>
+        <Text style={{ color: colors.muted }}>{periodLabel}</Text>
+        {loadedKey !== key ? <Text style={{ color: colors.muted }}>Loading transactions…</Text>
+          : loadError ? <Pressable accessibilityRole="button" style={styles.action} onPress={() => setRefresh((value) => value + 1)}>
+            <Text style={{ color: colors.text }}>Retry loading transactions</Text>
+          </Pressable> : categoryEntries.length === 0 ? <Text style={{ color: colors.muted }}>No expenses in this category for this period.</Text>
+            : <TransactionList entries={categoryEntries} colors={colors} showDate />}
+      </ScrollView>
+    </Modal>}
   </ScrollView>;
+}
+
+function TransactionList({ entries, colors, showDate }: { entries: Transaction[]; colors: Colors; showDate: boolean }) {
+  return entries.map((entry) => <View key={entry.id} style={[styles.row, styles.entry, { borderColor: colors.border }]}>
+    <View style={styles.entryLabel}>
+      <Text style={{ color: colors.text }}>{entry.category}</Text>
+      <Text style={{ color: colors.muted }}>
+        {showDate ? `${entry.dateKey} · ${transactionTypes[entry.kind]}` : transactionTypes[entry.kind]}
+      </Text>
+    </View>
+    <Text style={[styles.heading, { color: colors.text }]}>
+      {entry.kind === 'income' ? `+${formatBaht(entry.satang)}` : formatBaht(-entry.satang)}
+    </Text>
+  </View>);
 }
 
 const styles = StyleSheet.create({
@@ -179,4 +215,6 @@ const styles = StyleSheet.create({
   input: { minHeight: 44, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10 },
   entry: { minHeight: 44, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   entryLabel: { flexShrink: 1, gap: 3 },
+  category: { gap: 6 },
+  bar: { borderRadius: 4, height: 5 },
 });

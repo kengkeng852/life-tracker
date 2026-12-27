@@ -33,16 +33,16 @@ test('totals whole satang and uses a stable category tie order', () => {
     { category: 'Food', satang: 6000, kind: 'expense' },
     { category: 'Food', satang: 2705, kind: 'expense' },
   ];
-  const expected = { spent: 17410, income: 0, net: -17410, largest: ['Food', 8705] };
+  const expected = { spent: 17410, income: 0, net: -17410, spendingByCategory: [['Food', 8705], ['Travel', 8705]] };
   assert.deepEqual(summarizeMoney(entries), expected);
   assert.deepEqual(summarizeMoney([...entries].reverse()), expected);
-  assert.deepEqual(summarizeMoney([]), { spent: 0, income: 0, net: 0, largest: undefined });
+  assert.deepEqual(summarizeMoney([]), { spent: 0, income: 0, net: 0, spendingByCategory: [] });
   assert.equal(formatBaht(-8705), `−฿${(87.05).toLocaleString()}`);
 });
 
 test('counts income toward net without adding it to any spending category', () => {
   const income = { category: 'Travel', satang: 10000, kind: 'income' };
   const entries = [income, { category: 'Travel', satang: 1000, kind: 'expense' }, { category: 'Food', satang: 2000, kind: 'expense' }];
-  assert.deepEqual(summarizeMoney([income]), { spent: 0, income: 10000, net: 10000, largest: undefined });
-  assert.deepEqual(summarizeMoney(entries), { spent: 3000, income: 10000, net: 7000, largest: ['Food', 2000] });
+  assert.deepEqual(summarizeMoney([income]), { spent: 0, income: 10000, net: 10000, spendingByCategory: [] });
+  assert.deepEqual(summarizeMoney(entries), { spent: 3000, income: 10000, net: 7000, spendingByCategory: [['Food', 2000], ['Travel', 1000]] });
 });

@@ -1,4 +1,4 @@
-import { fireEvent, screen, userEvent } from '@testing-library/react-native';
+import { fireEvent, screen, userEvent, within } from '@testing-library/react-native';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { renderRouter, testRouter } from 'expo-router/testing-library';
@@ -475,7 +475,7 @@ test('saves a categorized Money expense and rejects extra decimal places', async
   await press('Save expense');
   expect(await screen.findByText('−฿87.05')).toBeOnTheScreen();
   expect(screen.getByText('Net −฿87.05')).toBeOnTheScreen();
-  expect(screen.getByText('Food')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Food, ฿87.05' })).toBeOnTheScreen();
   expect(mockMoneyEntries.get('transaction-1')).toMatchObject({ kind: 'expense', satang: 8705 });
 });
 
@@ -491,11 +491,11 @@ test('shows Money spending and the largest category for the selected day, week, 
   await press('Money');
   expect(screen.getByRole('button', { name: 'Week' })).toBeSelected();
   expect(await screen.findByText('Spent ฿30.5')).toBeOnTheScreen();
-  expect(screen.getByText('Largest expense category · Travel · ฿20')).toBeOnTheScreen();
+  expect(within(screen.getByLabelText('Spending by category')).getAllByRole('button')[0]).toBe(screen.getByRole('button', { name: 'Travel, ฿20' }));
   await press('Earlier');
   expect(screen.getByText('2026-12-28 – 2027-01-03')).toBeOnTheScreen();
   expect(await screen.findByText('Spent ฿92.05')).toBeOnTheScreen();
-  expect(screen.getByText('Largest expense category · Food · ฿92.05')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Food, ฿92.05' })).toBeOnTheScreen();
   expect(screen.queryByText('Travel')).toBeNull();
   await press('Later');
   await press('Day');
@@ -537,10 +537,53 @@ test('records Money income separately and updates net without adding spending', 
   expect(await screen.findByText('Net ฿80.5')).toBeOnTheScreen();
   expect(screen.getByText('Income ฿100.75')).toBeOnTheScreen();
   expect(screen.getByText('Spent ฿20.25')).toBeOnTheScreen();
-  expect(screen.getByText('Largest expense category · Food · ฿20.25')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Food, ฿20.25' })).toBeOnTheScreen();
   expect(screen.getByText('Expense')).toBeOnTheScreen();
   expect(mockMoneyEntries.size).toBe(2);
   expect(mockMoneyEntries.get('transaction-1')).toMatchObject({ kind: 'income', satang: 10075 });
+});
+
+test('reconciles Money spending and opens only the selected category expenses for the period', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 11, 12) });
+  const entries: Transaction[] = [
+    { id: 'travel', dateKey: '2027-01-06', kind: 'expense', category: 'Travel', satang: 5000 },
+    { id: 'food-1', dateKey: '2027-01-10', kind: 'expense', category: 'Food', satang: 12000 },
+    { id: 'food-2', dateKey: '2027-01-04', kind: 'expense', category: 'Food', satang: 8000 },
+    { id: 'food-income', dateKey: '2027-01-08', kind: 'income', category: 'Food', satang: 100000 },
+    { id: 'next-week', dateKey: '2027-01-11', kind: 'expense', category: 'Food', satang: 9900 },
+  ];
+  for (const entry of entries) mockMoneyEntries.set(entry.id, entry);
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  await press('Earlier');
+
+  expect(await screen.findByText('Net ฿750')).toBeOnTheScreen();
+  expect(screen.getByText('Income ฿1,000')).toBeOnTheScreen();
+  expect(screen.getByText('Spent ฿250')).toBeOnTheScreen();
+  const categories = within(screen.getByLabelText('Spending by category'));
+  const food = categories.getByRole('button', { name: 'Food, ฿200' });
+  const travel = categories.getByRole('button', { name: 'Travel, ฿50' });
+  expect(categories.getAllByRole('button')).toEqual([food, travel]);
+  await user.press(food);
+
+  const details = within(screen.getByLabelText('Food transactions'));
+  expect(details.getByRole('header', { name: 'Food' })).toBeOnTheScreen();
+  expect(details.getByText('2027-01-04 – 2027-01-10')).toBeOnTheScreen();
+  expect(details.getByText('2027-01-10 · Expense')).toBeOnTheScreen();
+  expect(details.getByText('2027-01-04 · Expense')).toBeOnTheScreen();
+  expect(details.getByText('−฿120')).toBeOnTheScreen();
+  expect(details.getByText('−฿80')).toBeOnTheScreen();
+  expect(details.queryByText('Travel')).toBeNull();
+  expect(details.queryByText('2027-01-08 · Income')).toBeNull();
+  expect(details.queryByText('2027-01-11 · Expense')).toBeNull();
+
+  await user.press(details.getByRole('button', { name: 'Back to Money' }));
+  expect(screen.queryByLabelText('Food transactions')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Week' })).toBeSelected();
+  expect(screen.getByText('2027-01-04 – 2027-01-10')).toBeOnTheScreen();
+  expect(screen.getByText('Net ฿750')).toBeOnTheScreen();
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {
