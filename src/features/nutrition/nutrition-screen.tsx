@@ -8,7 +8,6 @@ import { localNutrition } from '../../storage/local-nutrition';
 import { localCheckIns } from '../../storage/localCheckIns';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
-import { liftingId } from '../habits/lifting';
 import {
   formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, recipeNutrients, sumNutrients, weighIngredient,
   type Meal, type MealEntry, type RecipePart, type SavedIngredient,
@@ -73,14 +72,14 @@ export function NutritionScreen() {
     let current = true;
     Promise.all([
       localNutrition.listMeals(dateKey), localNutrition.listFavorites(), localNutrition.listIngredients(), localNutrition.readTargets(),
-      localNutrition.listPlans(dateKey), localCheckIns.load(),
-    ]).then(([logs, saved, pantry, savedTargets, plans, checkInState]) => {
+      localNutrition.listPlans(dateKey), localCheckIns.completedLifting(dateKey),
+    ]).then(([logs, saved, pantry, savedTargets, plans, completed]) => {
       if (!current) return;
       setMeals(logs);
       setFavorites(saved);
       setIngredients(pantry);
       setTargets(savedTargets);
-      setWorkout(checkInState.checkIns.get(dateKey)?.has(liftingId) ? 'completed' : plans.length ? 'planned' : null);
+      setWorkout(completed.has(dateKey) ? 'completed' : plans.length ? 'planned' : null);
       setLoadError(false);
     }).catch(() => {
       if (!current) return;

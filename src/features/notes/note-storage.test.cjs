@@ -6,6 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
 const { createNoteStorage } = require('../../storage/note-storage.ts');
+const { captureDateLabel, captureSections } = require('./note-history.ts');
 
 function noteDatabase(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kengy-notes-'));
@@ -57,9 +58,18 @@ test('reopens notes in capture order with stable dates after edits and a retried
   await notes.update(first.id, 'A revised thought\0with a continuation\nความคิด', null);
 
   const reopened = createNoteStorage(open);
-  assert.deepEqual((await reopened.list()).map((row) => ({ ...row })), [third, second, {
+  const history = await reopened.list();
+  const revisedFirst = {
     ...first, text: 'A revised thought\0with a continuation\nความคิด',
-  }]);
+  };
+  assert.deepEqual(history, [third, second, revisedFirst]);
+  assert.deepEqual(captureSections(history), [
+    { key: '2027-01-01', data: [third, second] },
+    { key: '2026-12-31', data: [revisedFirst] },
+  ]);
+  assert.equal(captureDateLabel('2027-01-01'), new Date(2027, 0, 1, 12).toLocaleDateString(undefined, {
+    weekday: 'long', month: 'short', day: 'numeric', year: 'numeric',
+  }));
 });
 
 test('migrates older notes to Unfiled and enforces stable folder names and assignments after reopening', async (t) => {

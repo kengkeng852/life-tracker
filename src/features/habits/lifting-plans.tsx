@@ -7,7 +7,7 @@ import { localNutrition } from '../../storage/local-nutrition';
 import { localCheckIns } from '../../storage/localCheckIns';
 import type { LiftingPlan } from '../../storage/nutrition-storage';
 import { palettes } from '../../theme/palette';
-import { liftingId, type liftingWeek } from './lifting';
+import type { liftingWeek } from './lifting';
 
 type Session = ReturnType<typeof liftingWeek>['sessions'][number];
 
@@ -65,11 +65,11 @@ export function LiftingPlans({ sessions, renderCompletion, colors }: {
       if (source && dateKey !== source.dateKey && (await localNutrition.listPlans(dateKey)).some(({ id }) => id === source.id)) return;
       const actualToday = localDateKey(new Date());
       if (!parseLocalDate(dateKey) || dateKey < actualToday) throw new RangeError('Enter today or a future date in YYYY-MM-DD format.');
-      const { checkIns } = await localCheckIns.load();
-      if (source && (source.dateKey < actualToday || checkIns.get(source.dateKey)?.has(liftingId))) {
+      const completed = await localCheckIns.completedLifting(dateKey, source?.dateKey);
+      if (source && (source.dateKey < actualToday || completed.has(source.dateKey))) {
         throw new RangeError('Only current or future uncompleted lifting plans can be moved.');
       }
-      if (checkIns.get(dateKey)?.has(liftingId)) throw new RangeError('Lifting is already completed for that date.');
+      if (completed.has(dateKey)) throw new RangeError('Lifting is already completed for that date.');
       if (source) return localNutrition.savePlan(source.id, dateKey);
       if (pending.current?.dateKey !== dateKey) pending.current = { dateKey, id: await localNutrition.newId() };
       await localNutrition.savePlan(pending.current.id, dateKey);

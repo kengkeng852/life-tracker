@@ -76,6 +76,40 @@ test('yesterday and today survive reopening SQLite, and undo removes only one re
   ]));
 });
 
+test('reads the lifting dates needed for Nutrition and plan moves without reading the full library', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const session = await reopen(openDatabase);
+  const older = new Date(2021, 11, 31, 12);
+  await session.setLifting(older, true, today);
+  await session.setLifting(yesterday, true, today);
+  await session.toggle(yesterday, stretch, today);
+  await session.toggle(today, meditate, today);
+
+  const queries = [];
+  const storage = createCheckInStorage(async () => {
+    const db = openDatabase();
+    return {
+      ...db,
+      async getAllAsync(sql, ...params) {
+        const rows = await db.getAllAsync(sql, ...params);
+        queries.push(rows.length);
+        return rows;
+      },
+    };
+  });
+  assert.deepEqual(await storage.completedLifting('2027-01-01'), new Set());
+  assert.deepEqual(await storage.completedLifting('2027-01-01', '2026-12-31'), new Set(['2026-12-31']));
+  assert.deepEqual(await storage.completedLifting('2026-12-31', '2021-12-31'), new Set(['2021-12-31', '2026-12-31']));
+  assert.deepEqual(queries, [1, 0, 1, 2]); // Schema version, then only matching dates.
+  assert.deepEqual((await storage.load()).checkIns, new Map([
+    ['2021-12-31', new Set(['lifting'])],
+    ['2026-12-31', new Set(['lifting', 'stretch'])],
+    ['2027-01-01', new Set(['meditate'])],
+  ]));
+  await storage.save({ habitId: 'lifting', dateKey: '2026-12-31', done: false });
+  assert.deepEqual(await storage.completedLifting('2026-12-31'), new Set());
+});
+
 test('weekly review recalculates after a saved past correction without changing other totals', async (t) => {
   const openDatabase = databaseFixture(t);
   const session = await reopen(openDatabase);

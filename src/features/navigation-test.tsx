@@ -109,6 +109,9 @@ jest.mock('../storage/localCheckIns', () => ({
       habits: jest.requireActual('../features/habits/checkIns').presetHabits,
       checkIns: mockSavedCheckIns,
     })),
+    completedLifting: jest.fn(async (dateKey: string, sourceDateKey = dateKey) => new Set(
+      [dateKey, sourceDateKey].filter((key) => mockSavedCheckIns.get(key)?.has('lifting')),
+    )),
     save: jest.fn(async ({ dateKey, habitId, done }) => {
       mockSavedCheckIns = jest.requireActual('../features/habits/checkIns').setCheckIn(mockSavedCheckIns, dateKey, habitId, done);
     }),

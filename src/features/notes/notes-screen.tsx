@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
-import { parseLocalDate } from '../../dates/local-date';
 import { localNotes } from '../../storage/local-notes';
 import { palettes } from '../../theme/palette';
 import { EditorAction } from './editor-action';
@@ -9,25 +8,10 @@ import { FolderEditor } from './folder-editor';
 import { folderLabel, FolderOptions, type FolderFilter } from './folder-options';
 import type { Note, NoteFolder } from './note';
 import { NoteEditor } from './note-editor';
+import { captureDateLabel, captureSections } from './note-history';
 
 type Library = { notes: Note[]; folders: NoteFolder[] };
 type Panel = { kind: 'note'; note: Note | null } | { kind: 'filter' } | { kind: 'newFolder' };
-
-function captureDateLabel(dateKey: string) {
-  return parseLocalDate(dateKey)?.toLocaleDateString(undefined, {
-    weekday: 'long', month: 'short', day: 'numeric', year: 'numeric',
-  }) ?? dateKey;
-}
-
-function captureSections(notes: Note[]) {
-  const days = new Map<string, Note[]>();
-  for (const note of notes) {
-    const day = days.get(note.dateKey);
-    if (day) day.push(note);
-    else days.set(note.dateKey, [note]);
-  }
-  return [...days].map(([key, data]) => ({ key, title: captureDateLabel(key), data }));
-}
 
 export function NotesScreen() {
   const colors = useColorScheme() === 'dark' ? palettes.graphite : palettes.ink;
@@ -104,7 +88,7 @@ export function NotesScreen() {
             search ? 'No matching notes' : !library.notes.length ? 'No notes yet' : filter === null ? 'No unfiled notes' : 'No notes in this folder'
           }</Text>}
           renderSectionHeader={({ section }) => (
-            <Text accessibilityRole="header" style={[styles.date, { color: colors.muted }]}>{section.title}</Text>
+            <Text accessibilityRole="header" style={[styles.date, { color: colors.muted }]}>{captureDateLabel(section.key)}</Text>
           )}
           renderItem={({ item }) => {
             const title = item.text.split(/\r?\n/, 1)[0].slice(0, 120);
