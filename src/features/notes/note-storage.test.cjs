@@ -96,3 +96,22 @@ test('migrates older notes to Unfiled and enforces stable folder names and assig
   const db = await reopened.prepareDatabase();
   assert.deepEqual((await db.getAllAsync('SELECT id FROM planner_tasks')).map(({ id }) => id), ['legacy']);
 });
+
+test('retries a scoped note deletion and keeps the same-day note and folder after reopening', async (t) => {
+  const { open, failNextWrite } = noteDatabase(t);
+  const notes = createNoteStorage(open);
+  const folderId = 'same\0folder';
+  const target = { id: 'remove\0this', text: 'Remove', dateKey: '2027-01-01', createdAt: 1798847400000, folderId };
+  const companion = { ...target, id: 'remove\0other', text: 'Keep' };
+  await notes.createFolder(folderId, 'Keep this folder');
+  await notes.create(target);
+  await notes.create(companion);
+
+  failNextWrite();
+  await assert.rejects(notes.remove(target.id), /failed after writing/);
+  await notes.remove(target.id);
+
+  const reopened = createNoteStorage(open);
+  assert.deepEqual(await reopened.list(), [companion]);
+  assert.deepEqual(await reopened.listFolders(), [{ id: folderId, name: 'Keep this folder' }]);
+});

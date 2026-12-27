@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
 import { parseLocalDate } from '../../dates/local-date';
 import { localNotes } from '../../storage/local-notes';
@@ -35,6 +35,8 @@ export function NotesScreen() {
   const [revision, setRevision] = useState(0);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [filter, setFilter] = useState<FolderFilter>();
+  const [query, setQuery] = useState('');
+  const search = query.trim().toLowerCase();
   const folders = library && library !== 'error' ? library.folders : [];
   const filterName = folderLabel(folders, filter);
 
@@ -69,6 +71,10 @@ export function NotesScreen() {
           <Text style={[styles.actionLabel, { color: colors.surface }]}>New note</Text>
         </Pressable>
       </View>
+      <TextInput accessibilityLabel="Find notes" value={query} onChangeText={setQuery}
+        placeholder="Find text or date (YYYY-MM-DD)" placeholderTextColor={colors.muted}
+        autoCapitalize="none" autoCorrect={false} returnKeyType="search" clearButtonMode="while-editing"
+        style={[styles.search, { borderColor: colors.border, backgroundColor: colors.surface, color: colors.text }]} />
       <View style={styles.toolbar}>
         <Pressable accessibilityRole="button" accessibilityLabel={'Filter notes: ' + filterName}
           accessibilityState={{ expanded: panel?.kind === 'filter' }} disabled={!library || library === 'error'}
@@ -89,26 +95,29 @@ export function NotesScreen() {
         </>
       )}
       {library && library !== 'error' && (
-        <SectionList sections={captureSections(filter === undefined ? library.notes : library.notes.filter((note) => note.folderId === filter))}
+        <SectionList sections={captureSections(library.notes.filter((note) =>
+          (filter === undefined || note.folderId === filter)
+          && (!search || note.dateKey.includes(search) || note.text.toLowerCase().includes(search))))}
           keyExtractor={(note) => note.id} stickySectionHeadersEnabled={false}
-          contentContainerStyle={styles.list}
+          keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.list}
           ListEmptyComponent={<Text style={{ color: colors.muted }}>{
-            !library.notes.length ? 'No notes yet' : filter === null ? 'No unfiled notes' : 'No notes in this folder'
+            search ? 'No matching notes' : !library.notes.length ? 'No notes yet' : filter === null ? 'No unfiled notes' : 'No notes in this folder'
           }</Text>}
           renderSectionHeader={({ section }) => (
             <Text accessibilityRole="header" style={[styles.date, { color: colors.muted }]}>{section.title}</Text>
           )}
           renderItem={({ item }) => {
             const title = item.text.split(/\r?\n/, 1)[0].slice(0, 120);
+            const folder = folderLabel(folders, item.folderId);
             return (
               <Pressable accessibilityRole="button" accessibilityLabel={'Edit ' + title}
-                accessibilityHint={folderLabel(folders, item.folderId)}
+                accessibilityHint={folder}
                 onPress={() => setPanel({ kind: 'note', note: item })} style={({ pressed }) => [styles.row, {
                   borderColor: colors.border, backgroundColor: pressed ? colors.currentDay : colors.surface,
                 }]}>
                 <View style={styles.rowText}>
                   <Text numberOfLines={1} style={[styles.preview, { color: colors.text }]}>{title}</Text>
-                  <Text style={{ color: colors.muted }}>{folderLabel(folders, item.folderId)}</Text>
+                  <Text style={{ color: colors.muted }}>{folder}</Text>
                 </View>
                 <Text aria-hidden accessible={false} style={[styles.chevron, { color: colors.muted }]}>›</Text>
               </Pressable>
@@ -140,6 +149,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 16 },
   header: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 12 },
   title: { fontSize: 30, fontWeight: '700', flexShrink: 1 },
+  search: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, padding: 10, fontSize: 16, marginBottom: 8 },
   toolbar: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 8 },
   action: { minHeight: 44, minWidth: 44, alignSelf: 'flex-start', justifyContent: 'center', paddingVertical: 6 },
   newNote: { borderRadius: 24, paddingHorizontal: 16 },

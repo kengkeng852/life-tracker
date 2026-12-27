@@ -26,7 +26,7 @@ export function NoteEditor({ note, folders, defaultFolderId, colors, onClose }: 
     const now = new Date();
     return { dateKey: localDateKey(now), createdAt: now.getTime() };
   });
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [confirmation, setConfirmation] = useState<'discard' | 'delete' | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const busy = useRef(false);
@@ -35,8 +35,10 @@ export function NoteEditor({ note, folders, defaultFolderId, colors, onClose }: 
 
   function cancel() {
     if (busy.current) return;
-    if (confirmDiscard) setConfirmDiscard(false);
-    else if (text !== initialText || folderId !== initialFolderId) setConfirmDiscard(true);
+    if (confirmation) {
+      setConfirmation(null);
+      setError('');
+    } else if (text !== initialText || folderId !== initialFolderId) setConfirmation('discard');
     else onClose();
   }
 
@@ -67,17 +69,43 @@ export function NoteEditor({ note, folders, defaultFolderId, colors, onClose }: 
     }
   }
 
+  async function remove() {
+    if (!note || busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      await localNotes.remove(note.id);
+      onClose();
+    } catch {
+      setError('Couldn’t delete this note. Try again.');
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  }
+
   return (
     <Modal presentationStyle="pageSheet" onRequestClose={cancel}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={[styles.screen, { backgroundColor: colors.background }]}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-            {confirmDiscard ? 'Discard note changes?' : note ? 'Edit note' : 'New note'}
+            {confirmation === 'delete' ? 'Delete this note?' : confirmation === 'discard' ? 'Discard note changes?' : note ? 'Edit note' : 'New note'}
           </Text>
-          {confirmDiscard ? (
+          {confirmation === 'delete' ? (
+            <>
+              <Text numberOfLines={3} style={{ color: colors.muted }}>{note?.text}</Text>
+              {error && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
+              <View style={styles.actions}>
+                <EditorAction label="Cancel" onPress={cancel} colors={colors} disabled={saving} />
+                <EditorAction label={saving ? 'Deleting note…' : 'Confirm delete'} onPress={() => void remove()}
+                  colors={colors} primary disabled={saving} />
+              </View>
+            </>
+          ) : confirmation === 'discard' ? (
             <View style={styles.actions}>
-              <EditorAction label="Keep editing" onPress={() => setConfirmDiscard(false)} colors={colors} primary />
+              <EditorAction label="Keep editing" onPress={() => setConfirmation(null)} colors={colors} primary />
               <EditorAction label="Discard" onPress={onClose} colors={colors} />
             </View>
           ) : (
@@ -104,6 +132,8 @@ export function NoteEditor({ note, folders, defaultFolderId, colors, onClose }: 
               </View>
               {error && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
               <View style={styles.actions}>
+                {note && <EditorAction label="Delete note" onPress={() => { setError(''); setConfirmation('delete'); }}
+                  colors={colors} disabled={saving} />}
                 <EditorAction label="Cancel" onPress={cancel} colors={colors} disabled={saving} />
                 <EditorAction label={saving ? 'Saving note…' : 'Save note'} onPress={() => void save()}
                   colors={colors} primary disabled={saving} />

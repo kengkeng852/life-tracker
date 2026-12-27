@@ -73,6 +73,7 @@ jest.mock('../storage/local-notes', () => {
         const note = mockNoteRows.get(id);
         if (note) mockNoteRows.set(id, { ...note, text, folderId });
       }),
+      remove: jest.fn(async (id: string) => { mockNoteRows.delete(id); }),
     },
   };
 });
@@ -349,6 +350,65 @@ test('creates optional folders and filters assigned and unfiled notes independen
   expect([...mockNoteRows.values()].every((note) => note.folderId === [...mockFolderRows.keys()][0])).toBe(true);
   expect(localTasks.save).toHaveBeenCalledTimes(taskWrites);
   expect(localAppointments.save).toHaveBeenCalledTimes(eventWrites);
+});
+
+test('finds a note by capture date, moves it and deletes only that note after confirmation', async () => {
+  const target: Note = { id: 'target-note', text: 'Target thought\nMore detail', dateKey: '2026-12-29', createdAt: 1798563600000, folderId: null };
+  mockNoteRows.set(target.id, target);
+  mockNoteRows.set('same-date', { ...target, id: 'same-date', text: 'Same date' });
+  mockNoteRows.set('different-date', { ...target, id: 'different-date', text: 'Other date', dateKey: '2026-12-30' });
+  mockFolderRows.set('learning', { id: 'learning', name: 'Learning' });
+  const remove = jest.mocked(localNotes.remove);
+  remove.mockClear();
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const choose = async (name: string) => user.press(screen.getByRole('radio', { name }));
+  const field = () => screen.getByLabelText('Find notes');
+  const dateHeading = new Date(2026, 11, 29).toLocaleDateString(undefined, {
+    weekday: 'long', month: 'short', day: 'numeric', year: 'numeric',
+  });
+
+  expect(await screen.findByRole('button', { name: 'Edit Other date' })).toBeOnTheScreen();
+  await user.type(field(), 'MORE DETAIL');
+  expect(screen.getByRole('button', { name: 'Edit Target thought' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Same date' })).toBeNull();
+  await user.clear(field());
+  await user.type(field(), target.dateKey);
+  expect(screen.getByRole('button', { name: 'Edit Same date' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Other date' })).toBeNull();
+  await press('Filter notes: All notes');
+  await choose('Unfiled');
+  await press('Edit Target thought');
+  await press('Folder: Unfiled');
+  await choose('Learning');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit Same date' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Target thought' })).toBeNull();
+  expect(field()).toHaveDisplayValue(target.dateKey);
+
+  await press('Filter notes: Unfiled');
+  await choose('Learning');
+  expect(screen.getByRole('header', { name: dateHeading })).toBeOnTheScreen();
+  expect(mockNoteRows.get(target.id)).toEqual({ ...target, folderId: 'learning' });
+  await press('Edit Target thought');
+  await press('Delete note');
+  expect(screen.getByRole('header', { name: 'Delete this note?' })).toBeOnTheScreen();
+  await press('Cancel');
+  expect(screen.getByLabelText('Note')).toHaveDisplayValue(target.text);
+  expect(remove).not.toHaveBeenCalled();
+  await press('Delete note');
+  await press('Confirm delete');
+  expect(await screen.findByText('No matching notes')).toBeOnTheScreen();
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(remove).toHaveBeenCalledWith(target.id);
+
+  await press('Filter notes: Learning');
+  await choose('All notes');
+  expect(screen.getByRole('button', { name: 'Edit Same date' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Target thought' })).toBeNull();
+  await user.clear(field());
+  expect(screen.getByRole('button', { name: 'Edit Other date' })).toBeOnTheScreen();
 });
 
 test('moves a Planner event across New Year and deletes it only after confirmation', async () => {
@@ -842,7 +902,7 @@ test('leaves data and mounted Habits alone after picker cancellation, malformed 
   expect(localCheckIns.load).toHaveBeenCalledTimes(loads);
 });
 
-test('reloads previously mounted Habits, Planner, and All tasks after restoring a backup', async () => {
+test('reloads previously mounted Habits, Planner, All tasks and Notes after restoring a backup', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   await renderRouter('./src/app');
   const user = userEvent.setup();
@@ -850,6 +910,9 @@ test('reloads previously mounted Habits, Planner, and All tasks after restoring 
 
   expect(await screen.findByRole('button', { name: 'Stretch history' })).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Draw history' })).toBeNull();
+  await press('More');
+  await press('Notes');
+  expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
   await press('Planner');
   await user.press(plannerDateButton('2026-12-31'));
   expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
@@ -857,7 +920,7 @@ test('reloads previously mounted Habits, Planner, and All tasks after restoring 
   expect(screen).toHavePathname('/planner/all-tasks');
   expect(await screen.findByText('No tasks yet')).toBeOnTheScreen();
 
-  const json = JSON.stringify({ version: 1, habits: {}, planner: {} });
+  const json = JSON.stringify({ version: 2, habits: {}, planner: {}, notes: {} });
   pickBackupOnce(json);
   jest.mocked(restoreLocalBackup).mockImplementationOnce(async () => {
     jest.mocked(localCheckIns.load).mockResolvedValueOnce({
@@ -866,12 +929,14 @@ test('reloads previously mounted Habits, Planner, and All tasks after restoring 
     });
     await localTasks.save('restored-task', { title: 'Pack sketchbook', dateKey: '2026-12-31', visibility: 'always', weekdayMask: 0 }, true);
     await localAppointments.save('restored-event', { title: 'Drawing class', dateKey: '2026-12-31', time: '15:00' }, true);
+    await localNotes.createFolder('restored-folder', 'Sketching');
+    await localNotes.create({ id: 'restored-note', text: 'Ink study', dateKey: '2026-12-30', createdAt: 1798632000000, folderId: 'restored-folder' });
   });
   await press('More');
   await press('Backup');
   await press('Restore backup');
   expect(restoreLocalBackup).toHaveBeenLastCalledWith(json);
-  expect(await screen.findByText('Backup restored. Your data is ready in Habits and Planner.')).toBeOnTheScreen();
+  expect(await screen.findByText('Backup restored. Your data is ready in Habits, Planner, and Notes.')).toBeOnTheScreen();
   expect(screen).toHavePathname('/backup');
 
   await press('Habits');
@@ -884,4 +949,10 @@ test('reloads previously mounted Habits, Planner, and All tasks after restoring 
   expect(screen).toHavePathnameWithParams('/planner?date=2026-12-31');
   expect(await screen.findByRole('checkbox', { name: 'Complete Pack sketchbook' })).toBeOnTheScreen();
   expect(await screen.findByRole('button', { name: '15:00 Drawing class' })).toBeOnTheScreen();
+  await press('More');
+  await press('Notes');
+  expect(await screen.findByRole('button', { name: 'Edit Ink study' })).toBeOnTheScreen();
+  await press('Filter notes: All notes');
+  await user.press(screen.getByRole('radio', { name: 'Sketching' }));
+  expect(screen.getByRole('button', { name: 'Edit Ink study' })).toBeOnTheScreen();
 });

@@ -1,6 +1,7 @@
 import { allWeekdays, presetHabits } from '../features/habits/checkIns.ts';
 import { habitNameKey, habitNameLimit } from '../features/habits/habitChanges.ts';
 import { liftingId } from '../features/habits/lifting.ts';
+import { normalizeFolderName } from '../features/notes/note.ts';
 import { appointmentTitleLimit } from '../features/planner/appointment.ts';
 import { taskTitleLimit, taskVisibilityLabels, type TaskVisibility } from '../features/planner/task.ts';
 import type { PlannerDatabase } from './planner-database.ts';
@@ -27,6 +28,14 @@ export type BackupV1 = {
   };
 };
 
+type BackupV2 = Omit<BackupV1, 'version'> & {
+  version: 2;
+  notes: {
+    folders: { id: string; name: string; name_key: string }[];
+    notes: { id: string; text: string; date_key: string; created_at: number; folder_id: string | null }[];
+  };
+};
+
 type SnapshotDatabase = Pick<PlannerDatabase, 'getAllAsync'>;
 
 export async function readHabitBackup(db: SnapshotDatabase, hasArchived = true): Promise<BackupV1['habits']> {
@@ -46,8 +55,8 @@ export async function readHabitBackup(db: SnapshotDatabase, hasArchived = true):
   return { habits: JSON.parse(row.habits), schedules: JSON.parse(row.schedules), checkIns: JSON.parse(row.checkIns) };
 }
 
-async function readPlannerBackup(db: SnapshotDatabase): Promise<BackupV1['planner']> {
-  const [row] = await db.getAllAsync<{ tasks: string; taskOccurrences: string; appointments: string }>(`
+async function readPlannerAndNotesBackup(db: SnapshotDatabase): Promise<Pick<BackupV2, 'planner' | 'notes'>> {
+  const [row] = await db.getAllAsync<{ tasks: string; taskOccurrences: string; appointments: string; folders: string; notes: string }>(`
     SELECT
       (SELECT json_group_array(json_object(
         'id', id, 'title', title, 'date_key', date_key, 'completed', completed,
@@ -58,12 +67,21 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<BackupV1['planne
       ) ORDER BY task_id, date_key) FROM planner_task_occurrences) AS taskOccurrences,
       (SELECT json_group_array(json_object(
         'id', id, 'title', title, 'date_key', date_key, 'time', time
-      ) ORDER BY id) FROM planner_appointments) AS appointments
+      ) ORDER BY id) FROM planner_appointments) AS appointments,
+      (SELECT json_group_array(json_object(
+        'id', id, 'name', name, 'name_key', name_key
+      ) ORDER BY id) FROM note_folders) AS folders,
+      (SELECT json_group_array(json_object(
+        'id', id, 'text', text, 'date_key', date_key, 'created_at', created_at, 'folder_id', folder_id
+      ) ORDER BY id) FROM notes) AS notes
   `);
   return {
-    tasks: JSON.parse(row.tasks),
-    taskOccurrences: JSON.parse(row.taskOccurrences),
-    appointments: JSON.parse(row.appointments),
+    planner: {
+      tasks: JSON.parse(row.tasks),
+      taskOccurrences: JSON.parse(row.taskOccurrences),
+      appointments: JSON.parse(row.appointments),
+    },
+    notes: { folders: JSON.parse(row.folders), notes: JSON.parse(row.notes) },
   };
 }
 
@@ -79,12 +97,17 @@ export async function exportBackup(
   habits: { readBackup: () => Promise<BackupV1['habits']> },
   tasks: { prepareDatabase: () => Promise<SnapshotDatabase> },
   appointments: { prepareDatabase: () => Promise<SnapshotDatabase> },
+  notes: { prepareDatabase: () => Promise<SnapshotDatabase> },
 ): Promise<string> {
   const habitSnapshot = await habits.readBackup();
   const plannerDb = await tasks.prepareDatabase();
   await appointments.prepareDatabase();
-  const plannerSnapshot = await readPlannerBackup(plannerDb);
-  const backup: BackupV1 = { version: 1, habits: habitSnapshot, planner: plannerSnapshot };
+  const notesDb = await notes.prepareDatabase();
+  if (notesDb !== plannerDb && await databasePath(notesDb) !== await databasePath(plannerDb)) {
+    throw new Error('Notes and Planner must share a database.');
+  }
+  const plannerSnapshot = await readPlannerAndNotesBackup(plannerDb);
+  const backup: BackupV2 = { version: 2, habits: habitSnapshot, ...plannerSnapshot };
   return JSON.stringify(backup);
 }
 
@@ -130,14 +153,24 @@ function addKey(keys: Set<string>, table: string, ...fields: string[]) {
   keys.add(key);
 }
 
-function parseBackup(json: string): BackupV1 {
+function isSavedFolderName(name: unknown, nameKey: unknown) {
+  if (typeof name !== 'string') return false;
+  try {
+    const normalized = normalizeFolderName(name);
+    return normalized.name === name && normalized.nameKey === nameKey;
+  } catch {
+    return false;
+  }
+}
+
+function parseBackup(json: string): BackupV2 {
   let value: unknown;
   try {
     value = JSON.parse(json);
   } catch {
     throw new InvalidBackupError('Invalid backup JSON.');
   }
-  requireBackup(isRecord(value) && value.version === 1, 'version');
+  requireBackup(isRecord(value) && (value.version === 1 || value.version === 2), 'version');
   const { habits, planner } = value;
   requireBackup(isRecord(habits) && isRecord(planner), 'storage sections');
 
@@ -198,7 +231,29 @@ function parseBackup(json: string): BackupV1 {
     addKey(appointmentKeys, 'appointment', id);
   }
 
-  return value as BackupV1;
+  if (value.version === 1) {
+    requireBackup(!Object.hasOwn(value, 'notes'), 'version 1 notes section');
+    return { ...(value as BackupV1), version: 2, notes: { folders: [], notes: [] } };
+  }
+
+  const { notes } = value;
+  requireBackup(isRecord(notes), 'notes section');
+  const folderIds = new Set<string>();
+  const folderNameKeys = new Set<string>();
+  for (const { id, name, name_key } of backupRows(notes.folders, 'note folders')) {
+    requireBackup(isId(id) && typeof name_key === 'string' && isSavedFolderName(name, name_key), 'note folder');
+    requireBackup(!folderIds.has(id) && !folderNameKeys.has(name_key), 'note folder duplicate key');
+    folderIds.add(id);
+    folderNameKeys.add(name_key);
+  }
+  const noteIds = new Set<string>();
+  for (const { id, text, date_key, created_at, folder_id } of backupRows(notes.notes, 'notes')) {
+    requireBackup(isId(id) && typeof text === 'string' && text.trim().length > 0 && isDate(date_key)
+      && Number.isSafeInteger(created_at) && (folder_id === null || (isId(folder_id) && folderIds.has(folder_id))), 'note');
+    addKey(noteIds, 'note', id);
+  }
+
+  return value as BackupV2;
 }
 
 async function assertEmptyTables(db: SnapshotDatabase, schema: 'main' | 'restore_planner', tables: readonly string[]) {
@@ -228,7 +283,8 @@ export async function assertPristineHabitsBeforeMigration(db: SnapshotDatabase) 
   else await assertPristineHabits(db, user_version >= 2);
 }
 
-const plannerTables = ['planner_tasks', 'planner_task_occurrences', 'planner_appointments'];
+const noteTables = ['note_folders', 'notes'];
+const plannerTables = ['planner_tasks', 'planner_task_occurrences', 'planner_appointments', ...noteTables];
 
 async function databasePath(db: SnapshotDatabase) {
   const databases = await db.getAllAsync<{ name: string; file: string }>('PRAGMA database_list');
@@ -242,6 +298,7 @@ export async function restoreBackup(
   habits: { withRestoreDatabase: (work: (db: RestoreDatabase) => Promise<void>) => Promise<void> },
   tasks: PlannerSource,
   appointments: PlannerSource,
+  notes: PlannerSource,
 ): Promise<void> {
   const backup = parseBackup(json);
   await habits.withRestoreDatabase(async (db) => {
@@ -251,6 +308,8 @@ export async function restoreBackup(
     if (plannerPath === mainPath || plannerPath !== await databasePath(await appointments.prepareDatabase())) {
       throw new Error('Restore requires one separate database for Planner.');
     }
+    const notesDb = await notes.prepareDatabase((noteDb) => assertEmptyTables(noteDb, 'main', noteTables));
+    if (plannerPath !== await databasePath(notesDb)) throw new Error('Notes and Planner must share a database.');
 
     // SQLite commits both rollback journals together when the main database is file-backed.
     await db.runAsync('ATTACH DATABASE ? AS restore_planner', plannerPath);
@@ -279,7 +338,7 @@ export async function restoreBackup(
   });
 }
 
-async function writeBackup(db: RestoreDatabase, { habits, planner }: BackupV1) {
+async function writeBackup(db: RestoreDatabase, { habits, planner, notes }: BackupV2) {
   await db.execAsync('DELETE FROM main.habit_schedules; DELETE FROM main.habits;');
   // JSON escapes embedded NULs so the iOS native string binder passes all bytes to SQLite.
   await db.runAsync(`
@@ -313,4 +372,14 @@ async function writeBackup(db: RestoreDatabase, { habits, planner }: BackupV1) {
     SELECT value ->> '$.id', value ->> '$.title', value ->> '$.date_key', value ->> '$.time'
     FROM json_each(?)
   `, JSON.stringify(planner.appointments));
+  await db.runAsync(`
+    INSERT INTO restore_planner.note_folders (id, name, name_key)
+    SELECT value ->> '$.id', value ->> '$.name', value ->> '$.name_key'
+    FROM json_each(?)
+  `, JSON.stringify(notes.folders));
+  await db.runAsync(`
+    INSERT INTO restore_planner.notes (id, text, date_key, created_at, folder_id)
+    SELECT value ->> '$.id', value ->> '$.text', value ->> '$.date_key', value ->> '$.created_at', value ->> '$.folder_id'
+    FROM json_each(?)
+  `, JSON.stringify(notes.notes));
 }
