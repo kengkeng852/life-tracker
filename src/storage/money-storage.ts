@@ -33,18 +33,28 @@ export function createMoneyStorage(open: () => Promise<PlannerDatabase>) {
     prepareDatabase: database,
     async newId() { return newPlannerId(await database()); },
     async list(start: string, end = start): Promise<Transaction[]> {
-      const rows = await (await database()).getAllAsync<Omit<Transaction, 'category'> & { categoryJson: string }>(`
-        SELECT id, date_key AS dateKey, json_quote(category) AS categoryJson, satang, kind
+      const rows = await (await database()).getAllAsync<Omit<Transaction, 'id' | 'category'> & { idJson: string; categoryJson: string }>(`
+        SELECT json_quote(id) AS idJson, date_key AS dateKey, json_quote(category) AS categoryJson, satang, kind
         FROM money_entries WHERE date_key BETWEEN ? AND ? ORDER BY date_key DESC, rowid DESC
       `, start, end);
-      return rows.map(({ categoryJson, ...row }) => ({ ...row, category: JSON.parse(categoryJson) as string }));
+      return rows.map(({ idJson, categoryJson, ...row }) => ({ ...row, id: JSON.parse(idJson), category: JSON.parse(categoryJson) }));
     },
     async add(entry: Transaction) {
       const { id, dateKey, category, satang, kind } = validateTransaction(entry);
       await (await database()).runAsync(`
-        INSERT INTO money_entries (id, date_key, category, satang, kind) VALUES (?, ?, ? ->> '$', ?, ?)
+        INSERT INTO money_entries (id, date_key, category, satang, kind) VALUES (? ->> '$', ?, ? ->> '$', ?, ?)
         ON CONFLICT (id) DO NOTHING
-      `, id, dateKey, JSON.stringify(category), satang, kind);
+      `, JSON.stringify(id), dateKey, JSON.stringify(category), satang, kind);
+    },
+    async update(entry: Transaction) {
+      const { id, dateKey, category, satang, kind } = validateTransaction(entry);
+      const { changes } = await (await database()).runAsync(`
+        UPDATE money_entries SET date_key = ?, category = ? ->> '$', satang = ?, kind = ? WHERE id = ? ->> '$'
+      `, dateKey, JSON.stringify(category), satang, kind, JSON.stringify(id));
+      if (changes === 0) throw new RangeError('This transaction is no longer available.');
+    },
+    async remove(id: string) {
+      await (await database()).runAsync("DELETE FROM money_entries WHERE id = ? ->> '$'", JSON.stringify(id));
     },
   };
 }

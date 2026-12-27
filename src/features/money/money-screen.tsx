@@ -8,9 +8,9 @@ import { localMoney } from '../../storage/local-money';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
 import { moneyPeriod, periodOptions, summarizeMoney, type Period } from './money-period';
-import { formatBaht, parseBaht, validateTransaction, type Transaction, type TransactionKind } from './transaction';
+import { formatBaht, moneyCategoryLimit, parseBaht, validateTransaction, type Transaction, type TransactionKind } from './transaction';
 
-type Draft = { amount: string; category: string; dateKey: string; kind: TransactionKind };
+type Draft = { amount: string; category: string; dateKey: string; kind: TransactionKind; original?: Transaction };
 type Colors = typeof palettes.ink | typeof palettes.graphite;
 
 const transactionTypes = { expense: 'Expense', income: 'Income' } as const;
@@ -24,6 +24,7 @@ export function MoneyScreen() {
   const { start, end, earlier, later } = moneyPeriod(date, period);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [entries, setEntries] = useState<Transaction[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
   const [error, setError] = useState('');
@@ -59,22 +60,57 @@ export function MoneyScreen() {
     setDraft({ kind, amount: '', category: '', dateKey: date });
   }
 
+  function editTransaction(entry: Transaction) {
+    setError('');
+    setDraft({ original: entry, kind: entry.kind, dateKey: entry.dateKey, category: entry.category, amount: (entry.satang / 100).toFixed(2) });
+  }
+
+  function closeEditor() {
+    pending.current = null;
+    setError('');
+    setConfirmDelete(false);
+    setDraft(null);
+  }
+
   async function saveTransaction(current: Draft) {
     if (inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
     setError('');
     try {
-      const payload = validateTransaction({ id: '', kind: current.kind, category: current.category, dateKey: current.dateKey.trim(), satang: parseBaht(current.amount) });
-      const request = JSON.stringify(payload);
-      if (pending.current?.key !== request) pending.current = { id: await localMoney.newId(), key: request };
-      await localMoney.add({ ...payload, id: pending.current.id });
-      pending.current = null;
+      const payload = validateTransaction({ id: current.original?.id ?? '', kind: current.kind, category: current.category, dateKey: current.dateKey.trim(), satang: parseBaht(current.amount) });
+      if (current.original) {
+        await localMoney.update(payload);
+      } else {
+        const request = JSON.stringify(payload);
+        if (pending.current?.key !== request) pending.current = { id: await localMoney.newId(), key: request };
+        await localMoney.add({ ...payload, id: pending.current.id });
+      }
+      closeEditor();
+      setSelectedCategory(null);
       setSelectedDate(payload.dateKey === today ? null : payload.dateKey);
-      setDraft(null);
       setRefresh((value) => value + 1);
     } catch (failure) {
       setError(failure instanceof RangeError ? failure.message : `Could not save ${current.kind}. Try again.`);
+      if (current.original) setRefresh((value) => value + 1);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+
+  async function deleteTransaction(original: Transaction) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      await localMoney.remove(original.id);
+      closeEditor();
+      setRefresh((value) => value + 1);
+    } catch {
+      setError(`Could not delete ${original.kind}. Try again.`);
+      setRefresh((value) => value + 1);
     } finally {
       inFlight.current = false;
       setSaving(false);
@@ -98,12 +134,25 @@ export function MoneyScreen() {
         </Pressable>
       </View>}
     </View>
-    {draft ? <>
-      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{`New ${draft.kind}`}</Text>
+    {confirmDelete && draft?.original ? <>
+      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{`Delete this ${draft.kind}?`}</Text>
+      <Text style={{ color: colors.text }}>{`${draft.original.category} · ${draft.original.dateKey} · ${formatBaht(draft.original.satang)}`}</Text>
+      {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
+      <View style={styles.row}>
+        <Pressable accessibilityRole="button" disabled={saving} style={styles.action} onPress={() => { setConfirmDelete(false); setError(''); }}>
+          <Text style={{ color: colors.text }}>Cancel deletion</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" disabled={saving} style={[styles.action, { backgroundColor: colors.text }]}
+          onPress={() => { if (draft.original) void deleteTransaction(draft.original); }}>
+          <Text style={{ color: colors.background }}>Confirm delete</Text>
+        </Pressable>
+      </View>
+    </> : draft ? <>
+      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{`${draft.original ? 'Edit' : 'New'} ${draft.kind}`}</Text>
       {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
       {([
         { field: 'amount', label: 'Amount (THB)', keyboardType: 'decimal-pad', length: 16 },
-        { field: 'category', label: 'Category', keyboardType: 'default', length: 64 },
+        { field: 'category', label: 'Category', keyboardType: 'default', length: moneyCategoryLimit },
         { field: 'dateKey', label: 'Date (YYYY-MM-DD)', keyboardType: 'default', length: 10 },
       ] as const).map(({ field, label, keyboardType, length }) => <View key={field} style={styles.field}>
         <Text style={{ color: colors.text }}>{label}</Text>
@@ -112,9 +161,13 @@ export function MoneyScreen() {
           style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
       </View>)}
       <View style={styles.row}>
-        <Pressable accessibilityRole="button" disabled={saving} style={styles.action} onPress={() => { setDraft(null); setError(''); }}>
+        <Pressable accessibilityRole="button" disabled={saving} style={styles.action} onPress={closeEditor}>
           <Text style={{ color: colors.text }}>Cancel</Text>
         </Pressable>
+        {draft.original && <Pressable accessibilityRole="button" disabled={saving} style={styles.action}
+          onPress={() => { setError(''); setConfirmDelete(true); }}>
+          <Text style={{ color: colors.text }}>{`Delete ${draft.kind}`}</Text>
+        </Pressable>}
         <Pressable accessibilityRole="button" disabled={saving} style={[styles.action, { backgroundColor: colors.text }]} onPress={() => void saveTransaction(draft)}>
           <Text style={{ color: colors.background }}>{`Save ${draft.kind}`}</Text>
         </Pressable>
@@ -166,10 +219,10 @@ export function MoneyScreen() {
           </View>
           <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Transactions</Text>
           {entries.length === 0 ? <Text style={{ color: colors.muted }}>No transactions this period.</Text>
-            : <TransactionList entries={entries} colors={colors} showDate={period !== 'Day'} />}
+            : <TransactionList entries={entries} colors={colors} showDate={period !== 'Day'} onEdit={editTransaction} />}
         </>}
     </>}
-    {selectedCategory !== null && <Modal presentationStyle="pageSheet" onRequestClose={closeCategory}>
+    {selectedCategory !== null && !draft && <Modal presentationStyle="pageSheet" onRequestClose={closeCategory}>
       <ScrollView accessibilityLabel={`${selectedCategory} transactions`} style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen}>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={[styles.title, styles.entryLabel, { color: colors.text }]}>{selectedCategory}</Text>
@@ -182,14 +235,18 @@ export function MoneyScreen() {
           : loadError ? <Pressable accessibilityRole="button" style={styles.action} onPress={() => setRefresh((value) => value + 1)}>
             <Text style={{ color: colors.text }}>Retry loading transactions</Text>
           </Pressable> : categoryEntries.length === 0 ? <Text style={{ color: colors.muted }}>No expenses in this category for this period.</Text>
-            : <TransactionList entries={categoryEntries} colors={colors} showDate />}
+            : <TransactionList entries={categoryEntries} colors={colors} showDate onEdit={editTransaction} />}
       </ScrollView>
     </Modal>}
   </ScrollView>;
 }
 
-function TransactionList({ entries, colors, showDate }: { entries: Transaction[]; colors: Colors; showDate: boolean }) {
-  return entries.map((entry) => <View key={entry.id} style={[styles.row, styles.entry, { borderColor: colors.border }]}>
+function TransactionList({ entries, colors, showDate, onEdit }: {
+  entries: Transaction[]; colors: Colors; showDate: boolean; onEdit: (entry: Transaction) => void;
+}) {
+  return entries.map((entry) => <Pressable key={entry.id} accessibilityRole="button" onPress={() => onEdit(entry)}
+    accessibilityLabel={`Edit ${entry.kind}, ${entry.category}, ${formatBaht(entry.satang)}, ${entry.dateKey}`}
+    style={[styles.row, styles.entry, { borderColor: colors.border }]}>
     <View style={styles.entryLabel}>
       <Text style={{ color: colors.text }}>{entry.category}</Text>
       <Text style={{ color: colors.muted }}>
@@ -199,7 +256,7 @@ function TransactionList({ entries, colors, showDate }: { entries: Transaction[]
     <Text style={[styles.heading, { color: colors.text }]}>
       {entry.kind === 'income' ? `+${formatBaht(entry.satang)}` : formatBaht(-entry.satang)}
     </Text>
-  </View>);
+  </Pressable>);
 }
 
 const styles = StyleSheet.create({

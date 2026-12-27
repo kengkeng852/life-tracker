@@ -6,6 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
 const { parseBaht } = require('./transaction.ts');
+const { summarizeMoney } = require('./money-period.ts');
 const { createMoneyStorage } = require('../../storage/money-storage.ts');
 
 function moneyDatabaseFixture(t, beforeExec = () => {}) {
@@ -75,4 +76,33 @@ test('migrates and reopens the expense-only database after a failed migration an
   await first.add(income);
   await first.add(income);
   assert.deepEqual(await createMoneyStorage(open).list('2026-12-31', '2027-01-01'), [income, legacyExpense]);
+});
+
+test('moves and recategorizes a single entry, then deletes by ID without allowing a stale edit to restore it', async (t) => {
+  const open = moneyDatabaseFixture(t);
+  const store = createMoneyStorage(open);
+  const first = '2027-01-04';
+  const second = '2027-01-11';
+  const expense = { id: 'food\0entry', dateKey: first, category: 'Food', satang: 8000, kind: 'expense' };
+  const income = { id: 'income', dateKey: first, category: 'Salary', satang: 100000, kind: 'income' };
+  const otherExpense = { id: 'other-food', dateKey: first, category: 'Food', satang: 12000, kind: 'expense' };
+  for (const entry of [expense, income, otherExpense]) await store.add(entry);
+  const moved = { ...expense, dateKey: second, category: 'Travel' };
+  await store.update(moved);
+  await store.update(moved);
+
+  const reopened = createMoneyStorage(open);
+  const firstWeek = await reopened.list(first, '2027-01-10');
+  const secondWeek = await reopened.list(second, '2027-01-17');
+  assert.deepEqual(firstWeek, [otherExpense, income]);
+  assert.deepEqual(secondWeek, [moved]);
+  assert.deepEqual(summarizeMoney(firstWeek), { spent: 12000, income: 100000, net: 88000, spendingByCategory: [['Food', 12000]] });
+  assert.deepEqual(summarizeMoney(secondWeek), { spent: 8000, income: 0, net: -8000, spendingByCategory: [['Travel', 8000]] });
+
+  await reopened.remove(moved.id);
+  await reopened.remove(moved.id);
+  await assert.rejects(store.update(moved), /no longer available/);
+  const afterDelete = createMoneyStorage(open);
+  assert.deepEqual(await afterDelete.list(second, '2027-01-17'), []);
+  assert.deepEqual(await afterDelete.list(first, '2027-01-10'), firstWeek);
 });

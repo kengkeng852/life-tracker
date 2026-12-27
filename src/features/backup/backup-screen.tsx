@@ -69,7 +69,7 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
         }
         await restoreLocalBackup(json);
         onRestored();
-        setFeedback({ text: 'Backup restored. Your data is ready in Habits, Planner, and Notes.' });
+        setFeedback({ text: 'Backup restored. Your data is ready in Kengy.' });
       }
     } catch (error) {
       let text = next === 'export'
@@ -110,7 +110,7 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
         <>
           <View style={styles.section}>
             <Text style={[styles.body, { color: colors.muted }]}>
-              Export Habits, Planner, and Notes data as a JSON file. Choose Save to Files in the share sheet.
+              Export Habits, Planner, Nutrition, Money, and Notes data as a JSON file. Choose Save to Files in the share sheet.
             </Text>
             {action('Export backup', 'Preparing backup…', 'export')}
           </View>
