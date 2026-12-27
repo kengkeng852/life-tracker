@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const { canStartMoreSwipe, isMoreSwipe } = require('./more-swipe.ts');
 
 test('reserves the outside edge for Back and enables More only on main screens', () => {
-  for (const path of ['/', '/planner', '/nutrition']) {
+  for (const path of ['/', '/planner', '/nutrition', '/money']) {
     assert.equal(canStartMoreSwipe(path, 0), false);
     assert.equal(canStartMoreSwipe(path, 22), false);
     assert.equal(canStartMoreSwipe(path, 23), true);

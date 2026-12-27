@@ -78,6 +78,7 @@ export default function RootLayout() {
               <Tabs.Screen name="index" options={{ title: 'Habits', tabBarAccessibilityLabel: 'Habits' }} />
               <Tabs.Screen name="planner" options={{ title: 'Planner', tabBarAccessibilityLabel: 'Planner' }} />
               <Tabs.Screen name="nutrition" options={{ title: 'Nutrition', tabBarAccessibilityLabel: 'Nutrition' }} />
+              <Tabs.Screen name="money" options={{ title: 'Money', tabBarAccessibilityLabel: 'Money' }} />
               <Tabs.Screen name="notes" options={{ title: 'Notes', href: null }} />
               <Tabs.Screen name="backup" options={{ title: 'Backup', href: null }} />
             </Tabs>
@@ -92,7 +93,7 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   safeArea: { flex: 1 },
   tabBar: { flexDirection: 'row' },
-  mainTabs: { flex: 3 },
+  mainTabs: { flex: 4 },
   moreTab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth },
   hiddenIcon: { display: 'none' },
   tabLabel: { fontSize: 15, textAlign: 'center' },
