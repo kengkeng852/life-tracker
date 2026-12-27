@@ -15,7 +15,7 @@ import { localNotes } from '../storage/local-notes';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
 import type { Note, NoteFolder } from './notes/note';
-import type { Meal, MealEntry } from './nutrition/meal';
+import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
@@ -25,6 +25,7 @@ const mockNoteRows = new Map<string, Note>();
 const mockFolderRows = new Map<string, NoteFolder>();
 const mockMealRows = new Map<string, MealEntry & { dateKey: string }>();
 const mockMealFavorites = new Map<string, MealEntry>();
+const mockIngredients = new Map<string, SavedIngredient>();
 
 beforeEach(() => {
   mockAppointmentRows.clear();
@@ -33,6 +34,7 @@ beforeEach(() => {
   mockFolderRows.clear();
   mockMealRows.clear();
   mockMealFavorites.clear();
+  mockIngredients.clear();
 });
 
 jest.mock('../storage/local-nutrition', () => {
@@ -40,6 +42,8 @@ jest.mock('../storage/local-nutrition', () => {
   return { localNutrition: {
     listMeals: jest.fn(async (dateKey: string) => [...mockMealRows.values()].filter((row) => row.dateKey === dateKey)),
     listFavorites: jest.fn(async () => [...mockMealFavorites.values()]),
+    listIngredients: jest.fn(async () => [...mockIngredients.values()]),
+    saveIngredient: jest.fn(async (id: string, ingredient: Ingredient) => { mockIngredients.set(id, { ...ingredient, id }); }),
     newId: jest.fn(async () => String(++sequence)),
     log: jest.fn(async (id: string, dateKey: string, meal: Meal, favorite: boolean) => {
       mockMealRows.set(id, { ...meal, id, dateKey });
@@ -223,6 +227,25 @@ test('logs known nutrients and repeats a favorite with one tap in the picker', a
   await press('Add Krapao');
   expect(await screen.findAllByText('Krapao')).toHaveLength(2);
   expect([...mockMealRows.values()].map(({ nutrients }) => nutrients)).toEqual([[670.25, 38.3, 80, 22], [670.25, 38.3, 80, 22]]);
+});
+
+test('creates a private ingredient with nutrient amounts for a positive reference weight', async () => {
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Log food');
+  await press('Create ingredient');
+  for (const [label, value] of [['Ingredient name', 'Nut butter'], ['Energy (kcal)', '190.5'], ['Protein (g)', '7.25'],
+    ['Carbs (g)', '7'], ['Fat (g)', '16'], ['Reference weight (g)', '0']]) {
+    await fireEvent.changeText(screen.getByLabelText(label), value);
+  }
+  await press('Save ingredient');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a reference weight greater than zero.');
+  expect(mockIngredients.size).toBe(0);
+  await fireEvent.changeText(screen.getByLabelText('Reference weight (g)'), '32.5');
+  await press('Save ingredient');
+  expect(await screen.findByText(/Nut butter · .* g reference/)).toBeOnTheScreen();
+  expect(mockMealRows.size).toBe(0);
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {

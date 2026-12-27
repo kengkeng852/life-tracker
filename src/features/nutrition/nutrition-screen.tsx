@@ -6,9 +6,9 @@ import { useToday } from '../../dates/use-today';
 import { localNutrition } from '../../storage/local-nutrition';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
-import { formatNutrient, normalizeMeal, nutrientLabels, readNutrients, type Meal, type MealEntry } from './meal';
+import { formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, type Meal, type MealEntry, type SavedIngredient } from './meal';
 
-type Editor = 'favorites' | 'known';
+type Editor = 'favorites' | 'known' | 'ingredient';
 
 function Action({ label, onPress, primary = false, disabled, colors }: {
   label: string;
@@ -31,10 +31,12 @@ export function NutritionScreen() {
   const [refresh, setRefresh] = useState(0);
   const [meals, setMeals] = useState<MealEntry[]>([]);
   const [favorites, setFavorites] = useState<MealEntry[]>([]);
+  const [ingredients, setIngredients] = useState<SavedIngredient[]>([]);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [name, setName] = useState('');
   const [amounts, setAmounts] = useState(['', '', '', '']);
   const [favorite, setFavorite] = useState(false);
+  const [reference, setReference] = useState('100');
   const [error, setError] = useState('');
   const [loadedRequest, setLoadedRequest] = useState('');
   const [saving, setSaving] = useState(false);
@@ -46,10 +48,11 @@ export function NutritionScreen() {
 
   useEffect(() => {
     let current = true;
-    Promise.all([localNutrition.listMeals(dateKey), localNutrition.listFavorites()]).then(([logs, saved]) => {
+    Promise.all([localNutrition.listMeals(dateKey), localNutrition.listFavorites(), localNutrition.listIngredients()]).then(([logs, saved, pantry]) => {
       if (!current) return;
       setMeals(logs);
       setFavorites(saved);
+      setIngredients(pantry);
     }).catch(() => {
       if (current) setError('Could not load meals.');
     }).finally(() => {
@@ -68,26 +71,52 @@ export function NutritionScreen() {
     setEditor('favorites');
   }
 
-  async function log(value: Meal, saveFavorite: boolean) {
+  async function submit(write: () => Promise<void>, next: Editor | null, failureText: string) {
     if (inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
     setError('');
     try {
-      const meal = normalizeMeal(value);
-      const day = captureDate;
-      const key = JSON.stringify([day, meal, saveFavorite]);
-      if (pending.current?.key !== key) pending.current = { key, id: await localNutrition.newId() };
-      await localNutrition.log(pending.current.id, day, meal, saveFavorite);
+      await write();
       pending.current = null;
-      setEditor(null);
+      setEditor(next);
       setRefresh((count) => count + 1);
     } catch (failure) {
-      setError(failure instanceof RangeError ? failure.message : 'Could not save meal. Try again.');
+      setError(failure instanceof RangeError ? failure.message : failureText);
     } finally {
       inFlight.current = false;
       setSaving(false);
     }
+  }
+
+  async function idFor(key: string) {
+    if (pending.current?.key !== key) pending.current = { key, id: await localNutrition.newId() };
+    return pending.current.id;
+  }
+
+  function log(value: Meal, saveFavorite: boolean) {
+    return submit(async () => {
+      const meal = normalizeMeal(value);
+      const id = await idFor(JSON.stringify([captureDate, meal, saveFavorite]));
+      await localNutrition.log(id, captureDate, meal, saveFavorite);
+    }, null, 'Could not save meal. Try again.');
+  }
+
+  function saveIngredient() {
+    return submit(async () => {
+      const ingredient = normalizeIngredient({ name, nutrients: readNutrients(amounts), referenceGrams: readDecimal(reference) });
+      const id = await idFor(JSON.stringify(['ingredient', ingredient]));
+      await localNutrition.saveIngredient(id, ingredient);
+    }, 'favorites', 'Could not save ingredient. Try again.');
+  }
+
+  function openFoodForm(form: 'known' | 'ingredient') {
+    setName('');
+    setAmounts(['', '', '', '']);
+    setReference('100');
+    setFavorite(false);
+    setError('');
+    setEditor(form);
   }
 
   const actionProps = { colors, disabled: saving };
@@ -115,24 +144,37 @@ export function NutritionScreen() {
         <Text style={[styles.favoriteName, { color: colors.text }]}>{meal.name}</Text>
         <Action {...actionProps} label={`Add ${meal.name}`} onPress={() => { void log(meal, false); }} />
       </View>)}
-      <Action {...actionProps} label="Enter known totals" primary onPress={() => { setError(''); setEditor('known'); }} />
+      <Action {...actionProps} label="Enter known totals" primary onPress={() => openFoodForm('known')} />
+      <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Ingredients</Text>
+      {ingredients.map((item) => <Text key={item.id} style={{ color: colors.text }}>
+        {item.name} · {formatNutrient(item.referenceGrams)} g reference
+      </Text>)}
+      <Action {...actionProps} label="Create ingredient" onPress={() => openFoodForm('ingredient')} />
     </>}
-    {editor === 'known' && <>
-      <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Known totals</Text>
-      <Text style={{ color: colors.text }}>Meal name</Text>
-      <TextInput accessibilityLabel="Meal name" value={name} onChangeText={setName} maxLength={64} editable={!saving}
+    {(editor === 'known' || editor === 'ingredient') && <>
+      <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>{editor === 'known' ? 'Known totals' : 'New ingredient'}</Text>
+      <Text style={{ color: colors.text }}>{editor === 'known' ? 'Meal name' : 'Ingredient name'}</Text>
+      <TextInput accessibilityLabel={editor === 'known' ? 'Meal name' : 'Ingredient name'} value={name} onChangeText={setName} maxLength={64} editable={!saving}
         style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+      {editor === 'ingredient' && <View style={styles.field}>
+        <Text style={{ color: colors.text }}>Reference weight (g)</Text>
+        <TextInput accessibilityLabel="Reference weight (g)" value={reference} onChangeText={setReference} keyboardType="decimal-pad" editable={!saving}
+          style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+        <Text style={{ color: colors.muted }}>Enter nutrients for that weight.</Text>
+      </View>}
       {nutrientLabels.map((label, index) => <View key={label} style={styles.field}>
         <Text style={{ color: colors.text }}>{label}</Text>
         <TextInput accessibilityLabel={label} value={amounts[index]} keyboardType="decimal-pad" editable={!saving}
           onChangeText={(value) => setAmounts((previous) => previous.map((amount, position) => position === index ? value : amount))}
           style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
       </View>)}
-      <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: favorite }} disabled={saving}
+      {editor === 'known' ? <>
+        <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: favorite }} disabled={saving}
         onPress={() => setFavorite((saved) => !saved)} style={styles.toggle}>
         <Text style={{ color: colors.text }}>{favorite ? '☑' : '☐'} Save as favorite</Text>
-      </Pressable>
-      <Action {...actionProps} label="Log meal" primary onPress={() => { void log({ name, nutrients: readNutrients(amounts) }, favorite); }} />
+        </Pressable>
+        <Action {...actionProps} label="Log meal" primary onPress={() => { void log({ name, nutrients: readNutrients(amounts) }, favorite); }} />
+      </> : <Action {...actionProps} label="Save ingredient" primary onPress={() => { void saveIngredient(); }} />}
     </>}
     {editor !== null && <Action {...actionProps} label="Cancel" onPress={() => { setError(''); setEditor(null); }} />}
   </ScrollView>;

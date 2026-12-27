@@ -6,7 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
 const { createNutritionStorage } = require('../../storage/nutrition-storage.ts');
-const { readNutrients } = require('./meal.ts');
+const { readNutrients, weighIngredient } = require('./meal.ts');
 
 function databaseFixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kengy-nutrition-'));
@@ -56,4 +56,21 @@ test('logs known totals and repeats an exact favorite after retry and reopen', a
   assert.deepEqual(await reopened.listMeals(nextDay), [{ id: 'repeat', ...meal }]);
   assert.deepEqual(await reopened.listMeals(day), [{ id: 'single', name: 'Tea', nutrients: [0, 0, 0, 0] }, favorite]);
   assert.deepEqual(await reopened.listFavorites(), [favorite]);
+});
+
+test('reopens a personal ingredient and scales each nutrient against its reference weight', async (t) => {
+  const { open, failNextWrite } = databaseFixture(t);
+  const storage = createNutritionStorage(open);
+  const ingredient = { name: 'Nut butter', referenceGrams: 32.5, nutrients: [190.5, 7.25, 7, 16] };
+  await assert.rejects(storage.saveIngredient('invalid', { ...ingredient, referenceGrams: 0 }), /reference weight/);
+  failNextWrite();
+  await assert.rejects(storage.saveIngredient('butter', ingredient), /failed after writing/);
+  await storage.saveIngredient('butter', ingredient);
+  await assert.rejects(storage.saveIngredient('duplicate', { ...ingredient, name: ' NUT BUTTER ' }), /already exists/);
+  const reopened = createNutritionStorage(open);
+  assert.deepEqual(await reopened.listIngredients(), [{ id: 'butter', ...ingredient }]);
+  const [saved] = await reopened.listIngredients();
+  assert.deepEqual(weighIngredient(saved, 16.25), [95.25, 3.625, 3.5, 8]);
+  assert.throws(() => weighIngredient(saved, 0), /amount greater than zero/);
+  assert.deepEqual(await reopened.listMeals('2026-12-31'), []);
 });

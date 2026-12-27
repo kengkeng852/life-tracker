@@ -1,5 +1,5 @@
 import { parseLocalDate } from '../dates/local-date.ts';
-import { normalizeMeal, type Meal, type MealEntry } from '../features/nutrition/meal.ts';
+import { normalizeIngredient, normalizeMeal, type Ingredient, type Meal, type MealEntry, type SavedIngredient } from '../features/nutrition/meal.ts';
 import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './planner-database.ts';
 
 type StoredMeal = { id: string; meal: string };
@@ -14,6 +14,11 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
       id TEXT PRIMARY KEY NOT NULL,
       name_key TEXT NOT NULL UNIQUE,
       meal TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS food_ingredients (
+      id TEXT PRIMARY KEY NOT NULL,
+      name_key TEXT NOT NULL UNIQUE,
+      ingredient TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS meal_logs (
       id TEXT PRIMARY KEY NOT NULL,
@@ -39,6 +44,24 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
     async listFavorites() {
       return readMeals(await (await database()).getAllAsync<StoredMeal>(
         'SELECT id, meal FROM meal_favorites ORDER BY name_key'));
+    },
+    async listIngredients(): Promise<SavedIngredient[]> {
+      const rows = await (await database()).getAllAsync<{ id: string; ingredient: string }>(
+        'SELECT id, ingredient FROM food_ingredients ORDER BY name_key');
+      return rows.map(({ id, ingredient }) => ({ ...(JSON.parse(ingredient) as Ingredient), id }));
+    },
+    async saveIngredient(id: string, ingredient: Ingredient) {
+      const values = normalizeIngredient(ingredient);
+      const db = await database();
+      const nameKey = JSON.stringify(values.name.normalize('NFC').toLowerCase());
+      const { changes } = await db.runAsync(`
+        INSERT INTO food_ingredients (id, name_key, ingredient)
+        SELECT ?, ? ->> '$', ? WHERE NOT EXISTS (SELECT 1 FROM food_ingredients WHERE name_key = ? ->> '$' AND id <> ?)
+        ON CONFLICT (id) DO NOTHING
+      `, id, nameKey, JSON.stringify(values), nameKey, id);
+      if (changes === 0 && !(await db.getAllAsync('SELECT 1 FROM food_ingredients WHERE id = ?', id)).length) {
+        throw new RangeError('An ingredient with that name already exists.');
+      }
     },
     async log(id: string, dateKey: string, meal: Meal, favorite: boolean) {
       if (!parseLocalDate(dateKey)) throw new RangeError('Choose a valid meal date.');
