@@ -59,6 +59,7 @@ export function NutritionScreen() {
   const [dateInput, setDateInput] = useState('');
   const [targetDraft, setTargetDraft] = useState({ rest: [''], workout: [''] });
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState(false);
   const [loadedRequest, setLoadedRequest] = useState('');
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
@@ -74,18 +75,19 @@ export function NutritionScreen() {
       localNutrition.listMeals(dateKey), localNutrition.listFavorites(), localNutrition.listIngredients(), localNutrition.readTargets(),
       localNutrition.listPlans(dateKey), localCheckIns.load(),
     ]).then(([logs, saved, pantry, savedTargets, plans, checkInState]) => {
-        if (!current) return;
-        setMeals(logs);
-        setFavorites(saved);
-        setIngredients(pantry);
-        setTargets(savedTargets);
-        setWorkout(checkInState.checkIns.get(dateKey)?.has(liftingId) ? 'completed' : plans.length ? 'planned' : null);
+      if (!current) return;
+      setMeals(logs);
+      setFavorites(saved);
+      setIngredients(pantry);
+      setTargets(savedTargets);
+      setWorkout(checkInState.checkIns.get(dateKey)?.has(liftingId) ? 'completed' : plans.length ? 'planned' : null);
+      setLoadError(false);
     }).catch(() => {
       if (!current) return;
       setMeals([]);
       setFavorites([]);
       setIngredients([]);
-      setError('Could not load Nutrition.');
+      setLoadError(true);
     }).finally(() => {
       if (current) setLoadedRequest(request);
     });
@@ -227,6 +229,10 @@ export function NutritionScreen() {
       {editor === null && <Action {...actionProps} disabled={loading} label="Targets" onPress={openTargets} />}
     </View>
     {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
+    {loadError && <View style={styles.heading}>
+      <Text accessibilityRole="alert" style={{ color: colors.text }}>Could not load Nutrition.</Text>
+      <Action {...actionProps} disabled={loading || saving} label="Retry loading Nutrition" onPress={() => setRefresh((value) => value + 1)} />
+    </View>}
     {editor === null && <>
       <View style={styles.heading}>
         <Action {...actionProps} label="Previous day" onPress={() => moveDay(-1)} />
@@ -237,12 +243,12 @@ export function NutritionScreen() {
         }} />
         <Action {...actionProps} disabled={dateKey >= todayKey} label="Next day" onPress={() => moveDay(1)} />
       </View>
-      {!loading && error === '' && <NutritionSummary colors={colors} eaten={sumNutrients(meals.map((meal) => meal.nutrients))} targets={targets} workout={workout} />}
+      {!loading && !loadError && <NutritionSummary colors={colors} eaten={sumNutrients(meals.map((meal) => meal.nutrients))} targets={targets} workout={workout} />}
       <View style={styles.heading}>
         <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Meals</Text>
-        <Action {...actionProps} disabled={loading || dateKey > todayKey} label="Log food" primary onPress={startLog} />
+        <Action {...actionProps} disabled={loading || loadError || dateKey > todayKey} label="Log food" primary onPress={startLog} />
       </View>
-      {loading ? <Text style={{ color: colors.muted }}>Loading meals…</Text>
+      {loading || loadError ? <Text style={{ color: colors.muted }}>{loading ? 'Loading meals…' : 'Meals unavailable.'}</Text>
         : meals.length === 0 ? <Text style={{ color: colors.muted }}>No meals logged for this day.</Text>
         : meals.map((meal) => <Pressable key={meal.id} accessibilityRole="button" accessibilityLabel={`Meal details, ${meal.name}`}
           style={[styles.row, { borderColor: colors.border }]} onPress={() => {

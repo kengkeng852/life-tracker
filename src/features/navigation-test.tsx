@@ -12,6 +12,7 @@ import { RestoreRequiresCleanInstallationError } from '../storage/backup';
 import { localAppointments } from '../storage/local-appointments';
 import { exportLocalBackup, restoreLocalBackup } from '../storage/local-backup';
 import { localNotes } from '../storage/local-notes';
+import { localNutrition } from '../storage/local-nutrition';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
 import type { Note, NoteFolder } from './notes/note';
@@ -377,6 +378,37 @@ test('uses the workout target only after a lifting save succeeds and restores re
   expect(screen.queryByText('Workout · Active')).toBeNull();
   expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
   expect(mockSavedCheckIns.size).toBe(0);
+});
+
+test('cannot move a lifting plan after its source was marked completed while the move form was open', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  mockLiftingPlans.set('existing', '2026-12-30');
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Lifting, 0 of 3 sessions');
+  await press('Move lifting, 2026-12-30');
+  await press('Mark done, lifting, today');
+  expect(await screen.findByRole('button', { name: 'Lifting, 1 of 3 sessions' })).toBeOnTheScreen();
+  await fireEvent.changeText(screen.getByLabelText('New lifting date'), '2026-12-31');
+  await press('Save move');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Only current or future uncompleted lifting plans can be moved.');
+  expect(mockLiftingPlans.get('existing')).toBe('2026-12-30');
+  await press('Cancel move');
+  await press('Undo, lifting, today');
+  expect(await screen.findByRole('button', { name: 'Move lifting, 2026-12-30' })).toBeOnTheScreen();
+});
+
+test('shows daily totals after a failed Nutrition read succeeds on refocus', async () => {
+  jest.mocked(localNutrition.listMeals).mockRejectedValueOnce(new Error('Read failed'));
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load Nutrition.');
+  await user.press(screen.getByRole('button', { name: 'Habits' }));
+  await user.press(screen.getByRole('button', { name: 'Nutrition' }));
+  expect(await screen.findByText('Rest · Active')).toBeOnTheScreen();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Log food' })).toBeEnabled();
 });
 
 test('finds a favorite, corrects a past meal and confirms removal without changing the favorite', async () => {
