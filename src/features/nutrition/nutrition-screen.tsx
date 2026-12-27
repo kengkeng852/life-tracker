@@ -226,7 +226,7 @@ export function NutritionScreen() {
   return <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
     <View style={styles.heading}>
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Nutrition</Text>
-      {editor === null && <Action {...actionProps} disabled={loading} label="Targets" onPress={openTargets} />}
+      {editor === null && <Action {...actionProps} disabled={loading || loadError} label="Targets" onPress={openTargets} />}
     </View>
     {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
     {loadError && <View style={styles.heading}>

@@ -404,10 +404,12 @@ test('shows daily totals after a failed Nutrition read succeeds on refocus', asy
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not load Nutrition.');
+  expect(screen.getByRole('button', { name: 'Targets' })).toBeDisabled();
   await user.press(screen.getByRole('button', { name: 'Habits' }));
   await user.press(screen.getByRole('button', { name: 'Nutrition' }));
   expect(await screen.findByText('Rest · Active')).toBeOnTheScreen();
   expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Targets' })).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Log food' })).toBeEnabled();
 });
 
