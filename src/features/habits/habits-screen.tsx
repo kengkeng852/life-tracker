@@ -11,12 +11,13 @@ import {
 import { type HabitDraft, type HabitLifecycleChange, habitScheduleStart } from './habitChanges';
 import { HabitManagement, type ManagementPanel } from './HabitManagement';
 import { liftingWeek, weeklyLiftingGoal } from './lifting';
+import type { WeekReviewRequest } from './week-review-context';
 
 const marks = { Rest: '—', Later: '·', Done: '✓', Open: '', Missed: '×' };
 const horizontalPadding = 20;
 type Day = ReturnType<typeof weekFor>[number];
 
-export default function HabitsScreen() {
+export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?: WeekReviewRequest | null } = {}) {
   const [session] = useState(() => createCheckInSession(localCheckIns));
   const storage = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getServerSnapshot);
   useEffect(() => {
@@ -26,6 +27,15 @@ export default function HabitsScreen() {
   const [historySelection, setHistorySelection] = useState<{ id: string; fromManage: boolean } | null>(null);
   const [management, setManagement] = useState<ManagementPanel | null>(null);
   const [showReview, setShowReview] = useState(false);
+  const [openedReviewRequest, setOpenedReviewRequest] = useState<WeekReviewRequest | null>(null);
+  if (reviewRequest && reviewRequest !== openedReviewRequest) {
+    setOpenedReviewRequest(reviewRequest);
+    setHistorySelection(null);
+    setShowReview(true);
+  }
+  useEffect(() => {
+    reviewRequest?.onOpened();
+  }, [reviewRequest]);
   const [showLifting, setShowLifting] = useState(false);
   const dark = useColorScheme() === 'dark';
   const colors = dark ? palettes.graphite : palettes.ink;

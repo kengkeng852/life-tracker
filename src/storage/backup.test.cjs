@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const { createAppointmentStorage } = require('./appointment-storage.ts');
 const { exportBackup, restoreBackup } = require('./backup.ts');
 const { createCheckInStorage } = require('./checkInStorage.ts');
+const { createNoteStorage } = require('./note-storage.ts');
 const { createTaskStorage } = require('./task-storage.ts');
 
 function fixture(t, directory, { truncateTextBindings = false } = {}) {
@@ -43,15 +44,16 @@ function fixture(t, directory, { truncateTextBindings = false } = {}) {
   const habits = createCheckInStorage(async () => habitsDb);
   const tasks = createTaskStorage(async () => plannerDb);
   const appointments = createAppointmentStorage(async () => plannerDb);
+  const notes = createNoteStorage(async () => plannerDb);
   function close() {
     for (const connection of connections.splice(0)) connection.close();
   }
   if (directory) directory.close.push(close);
   else t.after(close);
   return {
-    habitsDb, plannerDb, habits, tasks, appointments, close,
-    exportJson: () => exportBackup(habits, tasks, appointments),
-    restoreJson: (json) => restoreBackup(json, habits, tasks, appointments),
+    habitsDb, plannerDb, habits, tasks, appointments, notes, close,
+    exportJson: () => exportBackup(habits, tasks, appointments, notes),
+    restoreJson: (json) => restoreBackup(json, habits, tasks, appointments, notes),
   };
 }
 
@@ -81,8 +83,16 @@ const firstDay = '2027-12-31';
 const nextDay = '2028-01-01';
 const leapDay = '2028-02-29';
 const recurringTitle = 'Read "chapter two" 📚';
+const folder = { id: 'study\0folder', name: 'Café\0เรียน', name_key: 'café\0เรียน' };
+const filedNote = { id: 'note-a\0filed', text: 'ความคิด\0still here\n📚', dateKey: firstDay, createdAt: 1830268800000, folderId: folder.id };
+const unfiledNote = { id: 'note-z', text: 'One private thought', dateKey: nextDay, createdAt: 1830355200000, folderId: null };
 
-async function populateFixture({ habits, tasks, appointments, habitsDb }) {
+function versionOneBackup(backup) {
+  const { habits, planner } = JSON.parse(backup);
+  return JSON.stringify({ version: 1, habits, planner });
+}
+
+async function populateFixture({ habits, tasks, appointments, notes, habitsDb }) {
   await habits.saveHabit({ id: 'habit-z', creating: true, label: 'Café', from: firstDay, weekdayMask: 32 });
   await habits.save({ dateKey: firstDay, habitId: 'habit-z', done: true });
   await habits.saveHabit({ id: 'habit-z', creating: false, label: 'Café', from: nextDay, weekdayMask: 1 });
@@ -101,13 +111,16 @@ async function populateFixture({ habits, tasks, appointments, habitsDb }) {
   await tasks.setCompleted('task-converted', firstDay, true, true);
   await tasks.save('task-converted', { title: 'Converted to one-off', dateKey: nextDay }, false);
   await appointments.save('event-x', { title: 'Last appointment', dateKey: leapDay, time: '00:05' }, true);
+  await notes.createFolder(folder.id, folder.name);
+  await notes.create(filedNote);
+  await notes.create(unfiledNote);
 }
 
 test('exports all SQLite record types with IDs, local dates, history, and nulls', async (t) => {
   const source = fixture(t);
   await populateFixture(source);
   assert.deepEqual(JSON.parse(await source.exportJson()), {
-    version: 1,
+    version: 2,
     habits: {
       habits: [...seedHabits, { id: 'habit-z', label: 'Café', name_key: 'café', archived: 1 }],
       schedules: [seedSchedules[0],
@@ -129,15 +142,23 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
       taskOccurrences: [{ task_id: 'task-z', date_key: firstDay }, { task_id: 'task-z', date_key: leapDay }],
       appointments: [{ id: 'event-x', title: 'Last appointment', date_key: leapDay, time: '00:05' }],
     },
+    notes: {
+      folders: [folder],
+      notes: [
+        { id: filedNote.id, text: filedNote.text, date_key: firstDay, created_at: filedNote.createdAt, folder_id: folder.id },
+        { id: unfiledNote.id, text: unfiledNote.text, date_key: nextDay, created_at: unfiledNote.createdAt, folder_id: null },
+      ],
+    },
   });
 });
 
 test('initializes unused databases and exports arrays for empty tables', async (t) => {
   const { exportJson, habitsDb } = fixture(t);
   assert.deepEqual(JSON.parse(await exportJson()), {
-    version: 1,
+    version: 2,
     habits: { habits: seedHabits, schedules: seedSchedules, checkIns: [] },
     planner: { tasks: [], taskOccurrences: [], appointments: [] },
+    notes: { folders: [], notes: [] },
   });
   habitsDb.db.exec('DELETE FROM habit_schedules; DELETE FROM habits;');
   assert.deepEqual(JSON.parse(await exportJson()).habits, { habits: [], schedules: [], checkIns: [] });
@@ -212,7 +233,7 @@ test('rejects a failed snapshot and can retry the complete export', async (t) =>
 });
 
 test('restores the complete export over pristine seeds and preserves data after reopening', async (t) => {
-  const source = fixture(t);
+  const source = fixture(t, fixtureDirectory(t));
   await populateFixture(source);
   for (const id of ['stretch', 'read']) {
     await source.habits.changeHabitLifecycle({ action: 'archive', id });
@@ -221,7 +242,7 @@ test('restores the complete export over pristine seeds and preserves data after 
   await source.habits.saveHabit({ id: 'stretch', creating: true, label: 'Mobility', from: leapDay, weekdayMask: 127 });
   const backup = await source.exportJson();
   const directory = fixtureDirectory(t);
-  const target = fixture(t, directory);
+  const target = fixture(t, directory, { truncateTextBindings: true });
   assert.deepEqual((await target.habits.load()).habits.map(({ id }) => id), seedHabits.map(({ id }) => id));
   await target.restoreJson(backup);
   target.close();
@@ -232,8 +253,23 @@ test('restores the complete export over pristine seeds and preserves data after 
   assert.deepEqual(await reopened.tasks.list(firstDay), await source.tasks.list(firstDay));
   assert.deepEqual(await reopened.tasks.list(leapDay), await source.tasks.list(leapDay));
   assert.deepEqual(await reopened.appointments.list(leapDay), await source.appointments.list(leapDay));
+  assert.deepEqual(await reopened.notes.list(), [unfiledNote, filedNote]);
+  assert.deepEqual(await reopened.notes.listFolders(), [{ id: folder.id, name: folder.name }]);
+  await reopened.notes.update(filedNote.id, filedNote.text, null);
+  assert.deepEqual(await reopened.notes.list(), [unfiledNote, { ...filedNote, folderId: null }]);
 });
 
+test('restores a version 1 backup without Notes into a clean installation', async (t) => {
+  const source = fixture(t);
+  await populateFixture(source);
+  const legacy = versionOneBackup(await source.exportJson());
+  const target = fixture(t, fixtureDirectory(t));
+  await target.restoreJson(legacy);
+  const exported = await target.exportJson();
+  assert.equal(versionOneBackup(exported), legacy);
+  assert.equal(JSON.parse(exported).version, 2);
+  assert.deepEqual(JSON.parse(exported).notes, { folders: [], notes: [] });
+});
 test('restores stored calendar dates across time zones on an unopened installation', async (t) => {
   const source = fixture(t);
   await source.exportJson();
@@ -297,11 +333,26 @@ test('rejects malformed backups before opening either store', async (t) => {
   const habits = createCheckInStorage(unopened);
   const tasks = createTaskStorage(unopened);
   const appointments = createAppointmentStorage(unopened);
-  const restore = (json) => restoreBackup(json, habits, tasks, appointments);
+  const notes = createNoteStorage(unopened);
+  const restore = (json) => restoreBackup(json, habits, tasks, appointments, notes);
 
   await assert.rejects(restore('{'), /invalid backup/i);
   for (const mutate of [
-    (data) => { data.version = 2; },
+    (data) => { data.version = 3; },
+    (data) => { data.version = 1; },
+    (data) => { delete data.notes; },
+    (data) => { delete data.notes.notes; },
+    (data) => { delete data.notes.folders; },
+    (data) => { data.notes.notes[0].folder_id = 'missing'; },
+    (data) => { data.notes.notes[0].date_key = '2027-02-29'; },
+    (data) => { data.notes.notes[0].created_at = '1'; },
+    (data) => { data.notes.notes[0].created_at = 1e20; },
+    (data) => { data.notes.notes[0].text = '   '; },
+    (data) => { data.notes.notes.push(data.notes.notes[0]); },
+    (data) => { data.notes.folders.push(data.notes.folders[0]); },
+    (data) => { data.notes.folders.push({ ...data.notes.folders[0], id: 'also-here' }); },
+    (data) => { data.notes.folders[0].name_key = 'unrelated'; },
+    (data) => { Object.assign(data.notes.folders[0], { name: 'Unfiled', name_key: 'unfiled' }); },
     (data) => { delete data.planner.appointments; },
     (data) => { data.habits.habits[0].archived = '0'; },
     (data) => { data.habits.habits[0].name_key = 'lifting'; },
@@ -323,6 +374,23 @@ test('rejects malformed backups before opening either store', async (t) => {
     const data = JSON.parse(backup);
     mutate(data);
     await assert.rejects(restore(JSON.stringify(data)), /invalid backup/i);
+  }
+});
+
+test('protects an installation containing only a note or a folder from both backup versions', async (t) => {
+  const source = fixture(t);
+  const backup = await source.exportJson();
+  for (const json of [backup, versionOneBackup(backup)]) {
+    for (const populate of [
+      (notes) => notes.create(unfiledNote),
+      (notes) => notes.createFolder(folder.id, folder.name),
+    ]) {
+      const target = fixture(t, fixtureDirectory(t));
+      await populate(target.notes);
+      const before = await target.exportJson();
+      await assert.rejects(target.restoreJson(json), /clean installation/i);
+      assert.equal(await target.exportJson(), before);
+    }
   }
 });
 
@@ -357,21 +425,32 @@ test('rejects legacy targets before migrations can change occupied tables', asyn
   assert.deepEqual(readLegacyTasks(), before);
 });
 
-test('rolls back all six tables when a write fails and can retry on the same connections', async (t) => {
+test('rolls back both databases when a Planner or Notes write fails and allows retry', async (t) => {
   const source = fixture(t);
   await populateFixture(source);
   const backup = await source.exportJson();
+  for (const table of ['planner_appointments', 'notes']) {
+    const target = fixture(t, fixtureDirectory(t));
+    const before = await target.exportJson();
+    target.plannerDb.db.exec(`
+      CREATE TRIGGER fail_restore BEFORE INSERT ON ${table}
+      BEGIN SELECT raise(ABORT, 'fixture restore failed'); END;
+    `);
+    await assert.rejects(target.restoreJson(backup), /fixture restore failed/);
+    assert.equal(await target.exportJson(), before);
+    target.plannerDb.db.exec('DROP TRIGGER fail_restore');
+    await target.restoreJson(backup);
+    assert.equal(await target.exportJson(), backup);
+  }
+});
+
+test('refuses to restore when Notes and Planner use different files', async (t) => {
+  const source = fixture(t);
   const target = fixture(t, fixtureDirectory(t));
-  const before = await target.exportJson();
-  target.plannerDb.db.exec(`
-    CREATE TRIGGER fail_restore BEFORE INSERT ON planner_appointments
-    BEGIN SELECT raise(ABORT, 'fixture restore failed'); END;
-  `);
-  await assert.rejects(target.restoreJson(backup), /fixture restore failed/);
-  assert.equal(await target.exportJson(), before);
-  target.plannerDb.db.exec('DROP TRIGGER fail_restore');
-  await target.restoreJson(backup);
-  assert.equal(await target.exportJson(), backup);
+  const unrelated = fixture(t, fixtureDirectory(t));
+  const json = await source.exportJson();
+  await assert.rejects(restoreBackup(json, target.habits, target.tasks, target.appointments, unrelated.notes), /share a database/i);
+  assert.equal(await target.exportJson(), json);
 });
 
 test('refuses a WAL target because both databases must commit together', async (t) => {

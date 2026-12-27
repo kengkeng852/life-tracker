@@ -1,4 +1,4 @@
-import { screen, userEvent } from '@testing-library/react-native';
+import { fireEvent, screen, userEvent } from '@testing-library/react-native';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { renderRouter, testRouter } from 'expo-router/testing-library';
@@ -11,17 +11,23 @@ import type { TaskDraft } from '../features/planner/task';
 import { RestoreRequiresCleanInstallationError } from '../storage/backup';
 import { localAppointments } from '../storage/local-appointments';
 import { exportLocalBackup, restoreLocalBackup } from '../storage/local-backup';
+import { localNotes } from '../storage/local-notes';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
+import type { Note, NoteFolder } from './notes/note';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
 const mockAppointmentRows = new Map<string, Appointment>();
 const mockTaskRows = new Map<string, TaskDraft & { id: string; completedOn?: string | null; marks?: Set<string> }>();
+const mockNoteRows = new Map<string, Note>();
+const mockFolderRows = new Map<string, NoteFolder>();
 
 beforeEach(() => {
   mockAppointmentRows.clear();
   mockTaskRows.clear();
+  mockNoteRows.clear();
+  mockFolderRows.clear();
 });
 
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
@@ -47,6 +53,30 @@ jest.mock('../storage/localCheckIns', () => ({
   },
 }));
 
+jest.mock('../storage/local-notes', () => {
+  let sequence = 0;
+  const { normalizeFolderName, NoteFolderError } = jest.requireActual('./notes/note');
+  return {
+    localNotes: {
+      list: jest.fn(async () => [...mockNoteRows.values()].sort((a, b) => b.createdAt - a.createdAt)),
+      listFolders: jest.fn(async () => [...mockFolderRows.values()]),
+      newId: jest.fn(async () => String(++sequence)),
+      createFolder: jest.fn(async (id: string, value: string) => {
+        const { name, nameKey } = normalizeFolderName(value);
+        if ([...mockFolderRows.values()].some((row) => row.id !== id && normalizeFolderName(row.name).nameKey === nameKey)) {
+          throw new NoteFolderError('A folder with that name already exists. Choose another name.');
+        }
+        mockFolderRows.set(id, { id, name });
+      }),
+      create: jest.fn(async (note: Note) => { mockNoteRows.set(note.id, note); }),
+      update: jest.fn(async (id: string, text: string, folderId: string | null) => {
+        const note = mockNoteRows.get(id);
+        if (note) mockNoteRows.set(id, { ...note, text, folderId });
+      }),
+      remove: jest.fn(async (id: string) => { mockNoteRows.delete(id); }),
+    },
+  };
+});
 
 jest.mock('../storage/local-appointments', () => {
   let sequence = 0;
@@ -112,15 +142,17 @@ function plannerDateButton(key: string) {
   return screen.getByRole('button', { name: dateLabel });
 }
 
+function habitWeekLabel(now: Date, offset: number) {
+  const week = weekFor(now, offset);
+  const date = (day: Date) => day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return date(week[0].date) + ' to ' + date(week[6].date);
+}
+
 test('launches Habits and keeps the selected week and review when returning from Planner', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   const now = new Date();
   const tab = (name: string) => screen.getByRole('button', { name });
-  const weekLabel = (offset: number) => {
-    const week = weekFor(now, offset);
-    const date = (day: Date) => day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-    return date(week[0].date) + ' to ' + date(week[6].date);
-  };
+  const weekLabel = (offset: number) => habitWeekLabel(now, offset);
   await renderRouter('./src/app');
   const user = userEvent.setup();
   expect(screen).toHavePathname('/');
@@ -129,7 +161,7 @@ test('launches Habits and keeps the selected week and review when returning from
   expect(tab('Habits')).toBeSelected();
   expect(tab('Planner')).not.toBeSelected();
   const tabButtons = screen.getAllByRole('button').filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
-  expect(tabButtons).toHaveLength(3);
+  expect(tabButtons).toHaveLength(2);
 
   await user.press(screen.getByRole('button', { name: 'Previous week' }));
   await user.press(screen.getByRole('button', { name: 'Review week' }));
@@ -149,6 +181,234 @@ test('launches Habits and keeps the selected week and review when returning from
   expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
   expect(tab('Habits')).toBeSelected();
   expect(localCheckIns.load).toHaveBeenCalledTimes(1);
+});
+
+test('opens and dismisses More and returns to the selected week for its review', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const now = new Date();
+  expect(screen.getByLabelText(habitWeekLabel(now, 0))).toBeOnTheScreen();
+  await press('Previous week');
+  expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
+
+  expect(screen.queryByRole('button', { name: 'Backup' })).toBeNull();
+  await press('More');
+  expect(screen.getByRole('header', { name: 'More' })).toBeOnTheScreen();
+  expect(screen.queryByRole('header', { name: 'Habits' })).toBeNull();
+  await press('Close More');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+
+  await press('Planner');
+  await press('More');
+  await fireEvent.press(screen.getByTestId('more-backdrop', { includeHiddenElements: true }));
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  expect(screen).toHavePathname('/planner');
+
+  await press('More');
+  await fireEvent(screen.getByTestId('more-drawer'), 'requestClose');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  expect(screen).toHavePathname('/planner');
+
+  await press('More');
+  await fireEvent(screen.getByTestId('more-drawer-panel'), 'accessibilityEscape');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+
+  await press('More');
+  await press('Week review');
+  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
+  expect(screen).toHavePathnameWithParams('/');
+  await press('Back to habits');
+  expect(screen.queryByRole('header', { name: 'Week review' })).toBeNull();
+
+  await press('Stretch history');
+  expect(screen.getByRole('header', { name: 'Stretch history' })).toBeOnTheScreen();
+  await press('More');
+  await press('Week review');
+  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
+});
+
+test('opens Notes from More, retries a note across midnight and edits it on its original capture date', async () => {
+  const captureDate = new Date(2026, 11, 31, 23, 59);
+  jest.useFakeTimers({ now: captureDate });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const dateHeading = captureDate.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
+
+  await press('More');
+  await press('Notes');
+  expect(screen).toHavePathname('/notes');
+  expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
+
+  const beforeOpening = Date.now();
+  await press('New note');
+  const afterOpening = Date.now();
+  await user.type(screen.getByLabelText('Note'), 'Keep this thought');
+  jest.mocked(localNotes.create).mockImplementationOnce(async (note) => {
+    mockNoteRows.set(note.id, note);
+    throw new Error('Connection failed after writing');
+  });
+  await press('Save note');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Try again\./);
+  expect(screen.getByLabelText('Note')).toHaveDisplayValue('Keep this thought');
+  jest.setSystemTime(new Date(2027, 0, 1, 0, 1));
+  await press('Save note');
+
+  expect(await screen.findByRole('header', { name: dateHeading })).toBeOnTheScreen();
+  const [[firstAttempt], [retry]] = jest.mocked(localNotes.create).mock.calls.slice(-2);
+  expect(retry).toEqual(firstAttempt);
+  expect(retry.dateKey).toBe('2026-12-31');
+  expect(retry.createdAt).toBeGreaterThanOrEqual(beforeOpening);
+  expect(retry.createdAt).toBeLessThanOrEqual(afterOpening);
+  expect(mockNoteRows.size).toBe(1);
+
+  await press('Edit Keep this thought');
+  await user.clear(screen.getByLabelText('Note'));
+  await user.type(screen.getByLabelText('Note'), 'An edited thought');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit An edited thought' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: dateHeading })).toBeOnTheScreen();
+});
+
+test('keeps an unsaved note when asked and discards it only after confirmation', async () => {
+  jest.mocked(localNotes.create).mockClear();
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+
+  await press('New note');
+  await press('Save note');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a note.');
+  await user.type(screen.getByLabelText('Note'), 'A draft');
+  await press('Cancel');
+  expect(screen.getByRole('header', { name: 'Discard note changes?' })).toBeOnTheScreen();
+  await press('Keep editing');
+  expect(screen.getByLabelText('Note')).toHaveDisplayValue('A draft');
+  await press('Cancel');
+  await press('Discard');
+  expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
+  expect(localNotes.create).not.toHaveBeenCalled();
+});
+
+test('creates optional folders and filters assigned and unfiled notes independently of Planner', async () => {
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const choose = async (name: string) => user.press(screen.getByRole('radio', { name }));
+  const taskWrites = jest.mocked(localTasks.save).mock.calls.length;
+  const eventWrites = jest.mocked(localAppointments.save).mock.calls.length;
+
+  await press('New note');
+  await user.type(screen.getByLabelText('Note'), 'Loose thought');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit Loose thought' })).toBeOnTheScreen();
+
+  await press('New folder');
+  await press('Save folder');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a folder name.');
+  await user.type(screen.getByLabelText('Folder name'), 'Learning');
+  jest.mocked(localNotes.createFolder).mockRejectedValueOnce(new Error('Database unavailable'));
+  await press('Save folder');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Try again\./);
+  expect(screen.getByLabelText('Folder name')).toHaveDisplayValue('Learning');
+  await press('Save folder');
+
+  await press('New folder');
+  await user.type(screen.getByLabelText('Folder name'), 'learning');
+  await press('Save folder');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Choose another name\./);
+  expect(screen.getByLabelText('Folder name')).toHaveDisplayValue('learning');
+  await press('Cancel');
+  await screen.findByRole('button', { name: 'Edit Loose thought' });
+
+  await press('Filter notes: All notes');
+  await choose('Learning');
+  expect(screen.getByText('No notes in this folder')).toBeOnTheScreen();
+  await press('New note');
+  expect(screen.getByRole('button', { name: 'Folder: Learning' })).toBeOnTheScreen();
+  await user.type(screen.getByLabelText('Note'), 'A filed thought');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit A filed thought' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Loose thought' })).toBeNull();
+
+  await press('Filter notes: Learning');
+  await choose('Unfiled');
+  expect(screen.getByRole('button', { name: 'Edit Loose thought' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit A filed thought' })).toBeNull();
+  await press('Filter notes: Unfiled');
+  await choose('All notes');
+  expect(screen.getByRole('button', { name: 'Edit A filed thought' })).toBeOnTheScreen();
+  await press('Edit Loose thought');
+  await press('Folder: Unfiled');
+  await choose('Learning');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit Loose thought' })).toBeOnTheScreen();
+  expect([...mockNoteRows.values()].every((note) => note.folderId === [...mockFolderRows.keys()][0])).toBe(true);
+  expect(localTasks.save).toHaveBeenCalledTimes(taskWrites);
+  expect(localAppointments.save).toHaveBeenCalledTimes(eventWrites);
+});
+
+test('finds a note by capture date, moves it and deletes only that note after confirmation', async () => {
+  const target: Note = { id: 'target-note', text: 'Target thought\nMore detail', dateKey: '2026-12-29', createdAt: 1798563600000, folderId: null };
+  mockNoteRows.set(target.id, target);
+  mockNoteRows.set('same-date', { ...target, id: 'same-date', text: 'Same date' });
+  mockNoteRows.set('different-date', { ...target, id: 'different-date', text: 'Other date', dateKey: '2026-12-30' });
+  mockFolderRows.set('learning', { id: 'learning', name: 'Learning' });
+  const remove = jest.mocked(localNotes.remove);
+  remove.mockClear();
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const choose = async (name: string) => user.press(screen.getByRole('radio', { name }));
+  const field = () => screen.getByLabelText('Find notes');
+  const dateHeading = new Date(2026, 11, 29).toLocaleDateString(undefined, {
+    weekday: 'long', month: 'short', day: 'numeric', year: 'numeric',
+  });
+
+  expect(await screen.findByRole('button', { name: 'Edit Other date' })).toBeOnTheScreen();
+  await user.type(field(), 'MORE DETAIL');
+  expect(screen.getByRole('button', { name: 'Edit Target thought' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Same date' })).toBeNull();
+  await user.clear(field());
+  await user.type(field(), target.dateKey);
+  expect(screen.getByRole('button', { name: 'Edit Same date' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Other date' })).toBeNull();
+  await press('Filter notes: All notes');
+  await choose('Unfiled');
+  await press('Edit Target thought');
+  await press('Folder: Unfiled');
+  await choose('Learning');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit Same date' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Target thought' })).toBeNull();
+  expect(field()).toHaveDisplayValue(target.dateKey);
+
+  await press('Filter notes: Unfiled');
+  await choose('Learning');
+  expect(screen.getByRole('header', { name: dateHeading })).toBeOnTheScreen();
+  expect(mockNoteRows.get(target.id)).toEqual({ ...target, folderId: 'learning' });
+  await press('Edit Target thought');
+  await press('Delete note');
+  expect(screen.getByRole('header', { name: 'Delete this note?' })).toBeOnTheScreen();
+  await press('Cancel');
+  expect(screen.getByLabelText('Note')).toHaveDisplayValue(target.text);
+  expect(remove).not.toHaveBeenCalled();
+  await press('Delete note');
+  await press('Confirm delete');
+  expect(await screen.findByText('No matching notes')).toBeOnTheScreen();
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(remove).toHaveBeenCalledWith(target.id);
+
+  await press('Filter notes: Learning');
+  await choose('All notes');
+  expect(screen.getByRole('button', { name: 'Edit Same date' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Target thought' })).toBeNull();
+  await user.clear(field());
+  expect(screen.getByRole('button', { name: 'Edit Other date' })).toBeOnTheScreen();
 });
 
 test('moves a Planner event across New Year and deletes it only after confirmation', async () => {
@@ -570,6 +830,7 @@ test('exports the JSON through the share sheet and removes the temporary file wh
   await renderRouter('./src/app');
   const user = userEvent.setup();
 
+  await user.press(screen.getByRole('button', { name: 'More' }));
   await user.press(screen.getByRole('button', { name: 'Backup' }));
   expect(screen).toHavePathname('/backup');
   expect(screen.getByText(/Choose Save to Files/)).toBeOnTheScreen();
@@ -612,6 +873,7 @@ test('leaves data and mounted Habits alone after picker cancellation, malformed 
   restore.mockClear();
 
   await press('Review week');
+  await press('More');
   await press('Backup');
   jest.mocked(getDocumentAsync).mockResolvedValueOnce({ canceled: true, assets: null });
   jest.mocked(File).mockClear();
@@ -640,7 +902,7 @@ test('leaves data and mounted Habits alone after picker cancellation, malformed 
   expect(localCheckIns.load).toHaveBeenCalledTimes(loads);
 });
 
-test('reloads previously mounted Habits, Planner, and All tasks after restoring a backup', async () => {
+test('reloads previously mounted Habits, Planner, All tasks and Notes after restoring a backup', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   await renderRouter('./src/app');
   const user = userEvent.setup();
@@ -648,6 +910,9 @@ test('reloads previously mounted Habits, Planner, and All tasks after restoring 
 
   expect(await screen.findByRole('button', { name: 'Stretch history' })).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Draw history' })).toBeNull();
+  await press('More');
+  await press('Notes');
+  expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
   await press('Planner');
   await user.press(plannerDateButton('2026-12-31'));
   expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
@@ -655,7 +920,7 @@ test('reloads previously mounted Habits, Planner, and All tasks after restoring 
   expect(screen).toHavePathname('/planner/all-tasks');
   expect(await screen.findByText('No tasks yet')).toBeOnTheScreen();
 
-  const json = JSON.stringify({ version: 1, habits: {}, planner: {} });
+  const json = JSON.stringify({ version: 2, habits: {}, planner: {}, notes: {} });
   pickBackupOnce(json);
   jest.mocked(restoreLocalBackup).mockImplementationOnce(async () => {
     jest.mocked(localCheckIns.load).mockResolvedValueOnce({
@@ -664,11 +929,14 @@ test('reloads previously mounted Habits, Planner, and All tasks after restoring 
     });
     await localTasks.save('restored-task', { title: 'Pack sketchbook', dateKey: '2026-12-31', visibility: 'always', weekdayMask: 0 }, true);
     await localAppointments.save('restored-event', { title: 'Drawing class', dateKey: '2026-12-31', time: '15:00' }, true);
+    await localNotes.createFolder('restored-folder', 'Sketching');
+    await localNotes.create({ id: 'restored-note', text: 'Ink study', dateKey: '2026-12-30', createdAt: 1798632000000, folderId: 'restored-folder' });
   });
+  await press('More');
   await press('Backup');
   await press('Restore backup');
   expect(restoreLocalBackup).toHaveBeenLastCalledWith(json);
-  expect(await screen.findByText('Backup restored. Your data is ready in Habits and Planner.')).toBeOnTheScreen();
+  expect(await screen.findByText('Backup restored. Your data is ready in Habits, Planner, and Notes.')).toBeOnTheScreen();
   expect(screen).toHavePathname('/backup');
 
   await press('Habits');
@@ -681,4 +949,10 @@ test('reloads previously mounted Habits, Planner, and All tasks after restoring 
   expect(screen).toHavePathnameWithParams('/planner?date=2026-12-31');
   expect(await screen.findByRole('checkbox', { name: 'Complete Pack sketchbook' })).toBeOnTheScreen();
   expect(await screen.findByRole('button', { name: '15:00 Drawing class' })).toBeOnTheScreen();
+  await press('More');
+  await press('Notes');
+  expect(await screen.findByRole('button', { name: 'Edit Ink study' })).toBeOnTheScreen();
+  await press('Filter notes: All notes');
+  await user.press(screen.getByRole('radio', { name: 'Sketching' }));
+  expect(screen.getByRole('button', { name: 'Edit Ink study' })).toBeOnTheScreen();
 });
