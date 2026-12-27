@@ -5,7 +5,7 @@ const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
-const { createNutritionStorage } = require('../../storage/nutrition-storage.ts');
+const { createNutritionStorage, NutritionNameConflictError } = require('../../storage/nutrition-storage.ts');
 const { readNutrients, weighIngredient } = require('./meal.ts');
 const { defaultTargets, targetStatus } = require('./targets.ts');
 
@@ -47,7 +47,10 @@ test('logs known totals and repeats an exact favorite after retry and reopen', a
   failNextWrite();
   await assert.rejects(storage.log('first', day, meal, true), /failed after writing/);
   await storage.log('first', day, meal, true);
-  await assert.rejects(storage.log('duplicate', day, { ...meal, name: ' KRAPAO ' }, true), /already exists/);
+  await assert.rejects(storage.log('duplicate', day, { ...meal, name: ' KRAPAO ' }, true), {
+    constructor: NutritionNameConflictError,
+    message: 'A favorite with that name already exists.',
+  });
   await storage.log('single', day, { name: 'Tea', nutrients: [0, 0, 0, 0] }, false);
 
   const reopened = createNutritionStorage(open);
@@ -67,7 +70,10 @@ test('reopens a personal ingredient and scales each nutrient against its referen
   failNextWrite();
   await assert.rejects(storage.saveIngredient('butter', ingredient), /failed after writing/);
   await storage.saveIngredient('butter', ingredient);
-  await assert.rejects(storage.saveIngredient('duplicate', { ...ingredient, name: ' NUT BUTTER ' }), /already exists/);
+  await assert.rejects(storage.saveIngredient('duplicate', { ...ingredient, name: ' NUT BUTTER ' }), {
+    constructor: NutritionNameConflictError,
+    message: 'An ingredient with that name already exists.',
+  });
   const reopened = createNutritionStorage(open);
   assert.deepEqual(await reopened.listIngredients(), [{ id: 'butter', ...ingredient }]);
   const [saved] = await reopened.listIngredients();
