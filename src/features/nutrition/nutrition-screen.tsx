@@ -17,7 +17,10 @@ import { NutritionSummary } from './nutrition-summary';
 import { defaultTargets, type NutritionTargets } from './targets';
 
 type Editor = 'favorites' | 'known' | 'ingredient' | 'recipe' | 'targets' | 'date' | 'details' | 'edit' | 'delete';
-type PendingCreate = { subject: 'meal' | 'ingredient'; next: Editor | null; write: () => Promise<void> };
+type CreateDestination =
+  | { subject: 'meal'; dateKey: string; next: null }
+  | { subject: 'ingredient'; next: 'favorites' | 'recipe' };
+type PendingCreate = CreateDestination & { write: () => Promise<void> };
 
 function Action({ label, onPress, primary = false, disabled, colors }: {
   label: string;
@@ -106,6 +109,12 @@ export function NutritionScreen() {
     setEditor('favorites');
   }
 
+  function selectCreatedMealDate(create: PendingCreate | null) {
+    if (create?.subject === 'meal') {
+      setSelectedDay(create.dateKey === localDateKey(new Date()) ? null : create.dateKey);
+    }
+  }
+
   async function submit(write: () => Promise<void>, next: Editor | null, failureText: string) {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -113,6 +122,7 @@ export function NutritionScreen() {
     setError('');
     try {
       await write();
+      selectCreatedMealDate(pending.current);
       pending.current = null;
       setRetryingCreate(false);
       setEditor(next);
@@ -131,25 +141,25 @@ export function NutritionScreen() {
     }
   }
 
-  async function create(subject: PendingCreate['subject'], next: Editor | null, persist: (id: string) => Promise<void>) {
+  async function create(destination: CreateDestination, persist: (id: string) => Promise<void>) {
     const id = await localNutrition.newId();
     const write = () => persist(id);
     // An unacknowledged create may have committed. Keep the ID and original values together for Retry.
-    pending.current = { subject, next, write };
+    pending.current = { ...destination, write };
     await write();
   }
 
   function log(value: Meal, saveFavorite: boolean) {
     return submit(async () => {
       const meal = normalizeMeal(value);
-      await create('meal', null, (id) => localNutrition.log(id, captureDate, meal, saveFavorite));
+      await create({ subject: 'meal', dateKey: captureDate, next: null }, (id) => localNutrition.log(id, captureDate, meal, saveFavorite));
     }, null, 'Could not save meal. Try again.');
   }
 
   function saveIngredient() {
     return submit(async () => {
       const ingredient = normalizeIngredient({ name, nutrients: readNutrients(amounts), referenceGrams: readDecimal(reference) });
-      await create('ingredient', ingredientReturn, async (id) => {
+      await create({ subject: 'ingredient', next: ingredientReturn }, async (id) => {
         await localNutrition.saveIngredient(id, ingredient);
         setIngredientId(id);
       });
@@ -240,6 +250,7 @@ export function NutritionScreen() {
     if (inFlight.current) return;
     setError('');
     if (pending.current) {
+      selectCreatedMealDate(pending.current);
       pending.current = null;
       setRetryingCreate(false);
       setRefresh((count) => count + 1);

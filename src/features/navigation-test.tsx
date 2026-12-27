@@ -1,4 +1,4 @@
-import { fireEvent, screen, userEvent, within } from '@testing-library/react-native';
+import { act, fireEvent, screen, userEvent, within } from '@testing-library/react-native';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { renderRouter, testRouter } from 'expo-router/testing-library';
@@ -337,6 +337,37 @@ test.each(appThemes)('retries the exact unconfirmed meal and reconciles an uncon
   expect(await screen.findAllByRole('button', { name: 'Meal details, Rice bowl' })).toHaveLength(2);
   expect(mockMealFavorites.size).toBe(1);
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test.each(['Cancel', 'Retry save'])('shows the original Nutrition day when using %s for an unconfirmed meal after midnight', async (action) => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 23, 59) });
+  const log = jest.mocked(localNutrition.log);
+  const save = log.getMockImplementation()!;
+  const priorCalls = log.mock.calls.length;
+  log.mockImplementationOnce(async (...args) => {
+    await save(...args);
+    throw new Error('Lost write acknowledgement');
+  });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Log food');
+  await press('Enter known totals');
+  for (const [label, value] of [['Meal name', 'Late dinner'], ['Energy (kcal)', '400'], ['Protein (g)', '32'], ['Carbs (g)', '40'], ['Fat (g)', '12']]) {
+    await fireEvent.changeText(screen.getByLabelText(label), value);
+  }
+  await press('Log meal');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm this meal was saved\./);
+  const original = log.mock.lastCall;
+  await act(() => { jest.advanceTimersByTime(120_000); });
+  expect(localNutrition.listMeals).toHaveBeenLastCalledWith('2026-12-31');
+  await press(action);
+  expect(await screen.findByRole('button', { name: '2026-12-30' })).toBeOnTheScreen();
+  expect(await screen.findAllByRole('button', { name: 'Meal details, Late dinner' })).toHaveLength(1);
+  expect(localNutrition.listMeals).toHaveBeenLastCalledWith('2026-12-30');
+  expect(log).toHaveBeenCalledTimes(priorCalls + (action === 'Cancel' ? 1 : 2));
+  expect(log.mock.lastCall).toEqual(original);
+  expect([...mockMealRows.values()]).toEqual([expect.objectContaining({ dateKey: '2026-12-30', name: 'Late dinner' })]);
 });
 
 test('keeps ingredient validation editable and refreshes an unconfirmed committed ingredient on Cancel', async () => {
