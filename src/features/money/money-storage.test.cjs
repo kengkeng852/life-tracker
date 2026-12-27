@@ -8,29 +8,71 @@ const { test } = require('node:test');
 const { parseBaht } = require('./transaction.ts');
 const { createMoneyStorage } = require('../../storage/money-storage.ts');
 
-test('reopens a categorized THB expense as exact satang and rejects invalid amounts', async (t) => {
+function moneyDatabaseFixture(t, beforeExec = () => {}) {
   const directory = mkdtempSync(join(tmpdir(), 'kengy-money-'));
-  let connection;
-  t.after(() => { connection?.close(); rmSync(directory, { recursive: true }); });
-  async function open() {
-    connection?.close();
-    const db = connection = new DatabaseSync(join(directory, 'planner.db'));
+  const file = join(directory, 'planner.db');
+  const connections = [];
+  t.after(() => {
+    for (const db of connections) db.close();
+    rmSync(directory, { recursive: true });
+  });
+  return async function open() {
+    const db = new DatabaseSync(file);
+    connections.push(db);
     return {
-      execAsync: async (sql) => db.exec(sql),
+      execAsync: async (sql) => {
+        beforeExec(sql);
+        db.exec(sql);
+      },
       getAllAsync: async (sql, ...args) => db.prepare(sql).all(...args),
       runAsync: async (sql, ...args) => db.prepare(sql).run(...args),
     };
-  }
+  };
+}
+
+test('reopens a categorized THB expense as exact satang and rejects invalid amounts', async (t) => {
+  const open = moneyDatabaseFixture(t);
   for (const amount of ['', '0', '-1', '10.999', '1e2', '1000000000']) {
     assert.throws(() => parseBaht(amount), /positive THB amount/);
   }
   const store = createMoneyStorage(open);
-  const expense = { id: await store.newId(), dateKey: '2026-12-31', category: 'Food', satang: parseBaht('87,05') };
+  const expense = { id: await store.newId(), dateKey: '2026-12-31', category: 'Food', satang: parseBaht('87,05'), kind: 'expense' };
   assert.equal(expense.satang, 8705);
   await store.add({ ...expense, category: ' Food ' });
   await store.add(expense);
   await assert.rejects(store.add({ ...expense, id: 'invalid', satang: 87.05 }), /valid THB amount/);
+  await assert.rejects(store.add({ ...expense, id: 'invalid', kind: 'refund' }), /Choose expense or income/);
   const reopened = createMoneyStorage(open);
   assert.deepEqual(await reopened.list(expense.dateKey), [expense]);
   assert.deepEqual(await reopened.list('2027-01-01'), []);
+});
+
+test('migrates and reopens the expense-only database after a failed migration and concurrent retry', async (t) => {
+  let attempts = 0;
+  const open = moneyDatabaseFixture(t, (sql) => {
+    if (sql.startsWith('ALTER TABLE money_entries') && ++attempts === 1) throw new Error('Migration write failed');
+  });
+  const legacy = await open();
+  await legacy.execAsync(`
+    CREATE TABLE money_entries (
+      id TEXT PRIMARY KEY NOT NULL,
+      date_key TEXT NOT NULL,
+      category TEXT NOT NULL,
+      satang INTEGER NOT NULL CHECK(satang > 0)
+    );
+    CREATE INDEX money_entries_by_date ON money_entries(date_key);
+    INSERT INTO money_entries (id, date_key, category, satang) VALUES ('food', '2026-12-31', 'Food', 8705);
+  `);
+
+  const first = createMoneyStorage(open);
+  const second = createMoneyStorage(open);
+  const legacyExpense = { id: 'food', dateKey: '2026-12-31', category: 'Food', satang: 8705, kind: 'expense' };
+  await assert.rejects(first.list('2026-12-31'), /Migration write failed/);
+  assert.deepEqual(await Promise.all([first.list('2026-12-31'), second.list('2026-12-31')]), [[legacyExpense], [legacyExpense]]);
+  assert.equal(attempts, 3);
+
+  const income = { id: 'salary', dateKey: '2027-01-01', category: 'Salary', satang: 100075, kind: 'income' };
+  await first.add(income);
+  await first.add(income);
+  assert.deepEqual(await createMoneyStorage(open).list('2026-12-31', '2027-01-01'), [income, legacyExpense]);
 });

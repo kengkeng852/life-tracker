@@ -1,6 +1,7 @@
 import { parseLocalDate } from '../../dates/local-date.ts';
 
-export type Expense = { id: string; dateKey: string; category: string; satang: number };
+export type TransactionKind = 'expense' | 'income';
+export type Transaction = { id: string; dateKey: string; category: string; satang: number; kind: TransactionKind };
 const maxSatang = 99_999_999_900;
 
 export function parseBaht(input: string) {
@@ -12,14 +13,15 @@ export function parseBaht(input: string) {
   return satang;
 }
 
-export function validateExpense(expense: Expense): Expense {
-  const category = expense.category.trim().normalize('NFC');
+export function validateTransaction(entry: Transaction): Transaction {
+  if (entry.kind !== 'expense' && entry.kind !== 'income') throw new RangeError('Choose expense or income.');
+  const category = entry.category.trim().normalize('NFC');
   if (!category || category.length > 64) throw new RangeError('Enter a category of 1 to 64 characters.');
-  if (!parseLocalDate(expense.dateKey)) throw new RangeError('Enter a date in YYYY-MM-DD format.');
-  if (!Number.isSafeInteger(expense.satang) || expense.satang <= 0 || expense.satang > maxSatang) throw new RangeError('Enter a valid THB amount.');
-  return { ...expense, category };
+  if (!parseLocalDate(entry.dateKey)) throw new RangeError('Enter a date in YYYY-MM-DD format.');
+  if (!Number.isSafeInteger(entry.satang) || entry.satang <= 0 || entry.satang > maxSatang) throw new RangeError('Enter a valid THB amount.');
+  return { ...entry, category };
 }
 
 export function formatBaht(satang: number) {
-  return `฿${(satang / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  return `${satang < 0 ? '−' : ''}฿${(Math.abs(satang) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }

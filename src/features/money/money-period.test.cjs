@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { moneyPeriod, summarizeExpenses } = require('./money-period.ts');
+const { moneyPeriod, summarizeMoney } = require('./money-period.ts');
+const { formatBaht } = require('./transaction.ts');
 
 test('uses local Monday to Sunday weeks and calendar months across years', () => {
   assert.deepEqual(moneyPeriod('2027-01-03', 'Week'), {
@@ -28,11 +29,20 @@ test('keeps period bounds and navigation within supported date keys', () => {
 
 test('totals whole satang and uses a stable category tie order', () => {
   const entries = [
-    { category: 'Travel', satang: 8705 },
-    { category: 'Food', satang: 6000 },
-    { category: 'Food', satang: 2705 },
+    { category: 'Travel', satang: 8705, kind: 'expense' },
+    { category: 'Food', satang: 6000, kind: 'expense' },
+    { category: 'Food', satang: 2705, kind: 'expense' },
   ];
-  assert.deepEqual(summarizeExpenses(entries), { spent: 17410, largest: ['Food', 8705] });
-  assert.deepEqual(summarizeExpenses([...entries].reverse()), { spent: 17410, largest: ['Food', 8705] });
-  assert.deepEqual(summarizeExpenses([]), { spent: 0, largest: undefined });
+  const expected = { spent: 17410, income: 0, net: -17410, largest: ['Food', 8705] };
+  assert.deepEqual(summarizeMoney(entries), expected);
+  assert.deepEqual(summarizeMoney([...entries].reverse()), expected);
+  assert.deepEqual(summarizeMoney([]), { spent: 0, income: 0, net: 0, largest: undefined });
+  assert.equal(formatBaht(-8705), `−฿${(87.05).toLocaleString()}`);
+});
+
+test('counts income toward net without adding it to any spending category', () => {
+  const income = { category: 'Travel', satang: 10000, kind: 'income' };
+  const entries = [income, { category: 'Travel', satang: 1000, kind: 'expense' }, { category: 'Food', satang: 2000, kind: 'expense' }];
+  assert.deepEqual(summarizeMoney([income]), { spent: 0, income: 10000, net: 10000, largest: undefined });
+  assert.deepEqual(summarizeMoney(entries), { spent: 3000, income: 10000, net: 7000, largest: ['Food', 2000] });
 });

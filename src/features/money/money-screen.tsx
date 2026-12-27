@@ -7,10 +7,12 @@ import { useToday } from '../../dates/use-today';
 import { localMoney } from '../../storage/local-money';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
-import { moneyPeriod, periodOptions, summarizeExpenses, type Period } from './money-period';
-import { formatBaht, parseBaht, validateExpense, type Expense } from './transaction';
+import { moneyPeriod, periodOptions, summarizeMoney, type Period } from './money-period';
+import { formatBaht, parseBaht, validateTransaction, type Transaction, type TransactionKind } from './transaction';
 
-type Draft = { amount: string; category: string; dateKey: string };
+type Draft = { amount: string; category: string; dateKey: string; kind: TransactionKind };
+
+const transactionTypes = { expense: 'Expense', income: 'Income' } as const;
 
 export function MoneyScreen() {
   const colors = useColorScheme() === 'dark' ? palettes.graphite : palettes.ink;
@@ -20,7 +22,7 @@ export function MoneyScreen() {
   const [period, setPeriod] = useState<Period>('Week');
   const { start, end, earlier, later } = moneyPeriod(date, period);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [entries, setEntries] = useState<Expense[]>([]);
+  const [entries, setEntries] = useState<Transaction[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState(false);
@@ -49,21 +51,19 @@ export function MoneyScreen() {
     setSelectedDate(today >= next.start && today <= next.end ? null : nextDate);
   }
 
-  function openExpense() {
+  function openTransaction(kind: TransactionKind) {
     pending.current = null;
     setError('');
-    setDraft({ amount: '', category: '', dateKey: date });
+    setDraft({ kind, amount: '', category: '', dateKey: date });
   }
 
-  const { spent, largest } = summarizeExpenses(entries);
-
-  async function saveExpense(current: Draft) {
+  async function saveTransaction(current: Draft) {
     if (inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
     setError('');
     try {
-      const payload = validateExpense({ id: '', category: current.category, dateKey: current.dateKey.trim(), satang: parseBaht(current.amount) });
+      const payload = validateTransaction({ id: '', kind: current.kind, category: current.category, dateKey: current.dateKey.trim(), satang: parseBaht(current.amount) });
       const request = JSON.stringify(payload);
       if (pending.current?.key !== request) pending.current = { id: await localMoney.newId(), key: request };
       await localMoney.add({ ...payload, id: pending.current.id });
@@ -72,22 +72,29 @@ export function MoneyScreen() {
       setDraft(null);
       setRefresh((value) => value + 1);
     } catch (failure) {
-      setError(failure instanceof RangeError ? failure.message : 'Could not save expense. Try again.');
+      setError(failure instanceof RangeError ? failure.message : `Could not save ${current.kind}. Try again.`);
     } finally {
       inFlight.current = false;
       setSaving(false);
     }
   }
 
+  const { income, spent, net, largest } = summarizeMoney(entries);
+
   return <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
     <View style={styles.row}>
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Money</Text>
-      {!draft && <Pressable accessibilityRole="button" style={[styles.action, { backgroundColor: colors.text }]} onPress={openExpense}>
-        <Text style={{ color: colors.background }}>Add expense</Text>
-      </Pressable>}
+      {!draft && <View style={styles.row}>
+        <Pressable accessibilityRole="button" style={[styles.action, { backgroundColor: colors.text }]} onPress={() => openTransaction('expense')}>
+          <Text style={{ color: colors.background }}>Add expense</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" style={[styles.action, { backgroundColor: colors.surface }]} onPress={() => openTransaction('income')}>
+          <Text style={{ color: colors.text }}>Add income</Text>
+        </Pressable>
+      </View>}
     </View>
     {draft ? <>
-      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>New expense</Text>
+      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{`New ${draft.kind}`}</Text>
       {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
       {([
         { field: 'amount', label: 'Amount (THB)', keyboardType: 'decimal-pad', length: 16 },
@@ -103,8 +110,8 @@ export function MoneyScreen() {
         <Pressable accessibilityRole="button" disabled={saving} style={styles.action} onPress={() => { setDraft(null); setError(''); }}>
           <Text style={{ color: colors.text }}>Cancel</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" disabled={saving} style={[styles.action, { backgroundColor: colors.text }]} onPress={() => void saveExpense(draft)}>
-          <Text style={{ color: colors.background }}>Save expense</Text>
+        <Pressable accessibilityRole="button" disabled={saving} style={[styles.action, { backgroundColor: colors.text }]} onPress={() => void saveTransaction(draft)}>
+          <Text style={{ color: colors.background }}>{`Save ${draft.kind}`}</Text>
         </Pressable>
       </View>
     </> : <>
@@ -132,7 +139,11 @@ export function MoneyScreen() {
           <Text style={{ color: colors.text }}>Retry loading transactions</Text>
         </Pressable> : <>
           <View style={[styles.summary, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <Text style={[styles.heading, { color: colors.text }]}>Spent {formatBaht(spent)}</Text>
+            <Text style={[styles.heading, { color: colors.text }]}>Net {formatBaht(net)}</Text>
+            <View style={styles.row}>
+              <Text style={{ color: colors.text }}>Income {formatBaht(income)}</Text>
+              <Text style={{ color: colors.text }}>Spent {formatBaht(spent)}</Text>
+            </View>
             <Text style={{ color: colors.muted }}>
               {largest ? `Largest expense category · ${largest[0]} · ${formatBaht(largest[1])}` : 'No spending yet'}
             </Text>
@@ -142,9 +153,13 @@ export function MoneyScreen() {
             : entries.map((entry) => <View key={entry.id} style={[styles.row, styles.entry, { borderColor: colors.border }]}>
               <View style={styles.entryLabel}>
                 <Text style={{ color: colors.text }}>{entry.category}</Text>
-                {period !== 'Day' && <Text style={{ color: colors.muted }}>{entry.dateKey}</Text>}
+                <Text style={{ color: colors.muted }}>
+                  {period === 'Day' ? transactionTypes[entry.kind] : `${entry.dateKey} · ${transactionTypes[entry.kind]}`}
+                </Text>
               </View>
-              <Text style={[styles.heading, { color: colors.text }]}>{formatBaht(entry.satang)}</Text>
+              <Text style={[styles.heading, { color: colors.text }]}>
+                {entry.kind === 'income' ? `+${formatBaht(entry.satang)}` : formatBaht(-entry.satang)}
+              </Text>
             </View>)}
         </>}
     </>}

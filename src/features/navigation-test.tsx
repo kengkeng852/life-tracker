@@ -18,7 +18,7 @@ import { localCheckIns } from '../storage/localCheckIns';
 import type { Note, NoteFolder } from './notes/note';
 import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
 import type { NutritionTargets } from './nutrition/targets';
-import type { Expense } from './money/transaction';
+import type { Transaction } from './money/transaction';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
@@ -32,7 +32,8 @@ const mockIngredients = new Map<string, SavedIngredient>();
 const mockLiftingPlans = new Map<string, string>();
 let mockTargets: NutritionTargets | undefined;
 let mockSavedCheckIns: CheckIns;
-const mockExpenses = new Map<string, Expense>();
+const mockMoneyEntries = new Map<string, Transaction>();
+let mockMoneySequence = 0;
 
 beforeEach(() => {
   mockAppointmentRows.clear();
@@ -45,13 +46,14 @@ beforeEach(() => {
   mockLiftingPlans.clear();
   mockTargets = undefined;
   mockSavedCheckIns = new Map();
-  mockExpenses.clear();
+  mockMoneyEntries.clear();
+  mockMoneySequence = 0;
 });
 
 jest.mock('../storage/local-money', () => ({ localMoney: {
-  list: jest.fn(async (start: string, end = start) => [...mockExpenses.values()].filter(({ dateKey }) => dateKey >= start && dateKey <= end)),
-  newId: jest.fn(async () => 'expense-id'),
-  add: jest.fn(async (expense: Expense) => { mockExpenses.set(expense.id, expense); }),
+  list: jest.fn(async (start: string, end = start) => [...mockMoneyEntries.values()].filter(({ dateKey }) => dateKey >= start && dateKey <= end)),
+  newId: jest.fn(async () => `transaction-${++mockMoneySequence}`),
+  add: jest.fn(async (entry: Transaction) => { mockMoneyEntries.set(entry.id, entry); }),
 } }));
 
 jest.mock('../storage/local-nutrition', () => {
@@ -468,20 +470,21 @@ test('saves a categorized Money expense and rejects extra decimal places', async
   await fireEvent.changeText(screen.getByLabelText('Category'), 'Food');
   await press('Save expense');
   expect(screen.getByRole('alert')).toHaveTextContent('Enter a positive THB amount with at most two decimal places.');
-  expect(mockExpenses.size).toBe(0);
+  expect(mockMoneyEntries.size).toBe(0);
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '87.05');
   await press('Save expense');
-  expect(await screen.findByText('฿87.05')).toBeOnTheScreen();
+  expect(await screen.findByText('−฿87.05')).toBeOnTheScreen();
+  expect(screen.getByText('Net −฿87.05')).toBeOnTheScreen();
   expect(screen.getByText('Food')).toBeOnTheScreen();
-  expect(mockExpenses.get('expense-id')?.satang).toBe(8705);
+  expect(mockMoneyEntries.get('transaction-1')).toMatchObject({ kind: 'expense', satang: 8705 });
 });
 
 test('shows Money spending and the largest category for the selected day, week, and month', async () => {
   jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
-  mockExpenses.set('sunday', { id: 'sunday', dateKey: '2027-01-03', category: 'Food', satang: 8705 });
-  mockExpenses.set('monday', { id: 'monday', dateKey: '2027-01-04', category: 'Travel', satang: 2000 });
-  mockExpenses.set('monday-2', { id: 'monday-2', dateKey: '2027-01-04', category: 'Food', satang: 1050 });
-  mockExpenses.set('december', { id: 'december', dateKey: '2026-12-30', category: 'Food', satang: 500 });
+  mockMoneyEntries.set('sunday', { id: 'sunday', dateKey: '2027-01-03', category: 'Food', satang: 8705, kind: 'expense' });
+  mockMoneyEntries.set('monday', { id: 'monday', dateKey: '2027-01-04', category: 'Travel', satang: 2000, kind: 'expense' });
+  mockMoneyEntries.set('monday-2', { id: 'monday-2', dateKey: '2027-01-04', category: 'Food', satang: 1050, kind: 'expense' });
+  mockMoneyEntries.set('december', { id: 'december', dateKey: '2026-12-30', category: 'Food', satang: 500, kind: 'expense' });
   await renderRouter('./src/app');
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
@@ -508,6 +511,36 @@ test('shows Money spending and the largest category for the selected day, week, 
   await press('Earlier');
   expect(screen.getByText('2026-12-01 – 2026-12-31')).toBeOnTheScreen();
   expect(await screen.findByText('Spent ฿5')).toBeOnTheScreen();
+});
+
+test('records Money income separately and updates net without adding spending', async () => {
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  await press('Day');
+  await press('Add income');
+  expect(screen.getByRole('header', { name: 'New income' })).toBeOnTheScreen();
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '100.75');
+  await fireEvent.changeText(screen.getByLabelText('Category'), 'Salary');
+  await press('Save income');
+  expect(await screen.findByText('Net ฿100.75')).toBeOnTheScreen();
+  expect(screen.getByText('Spent ฿0')).toBeOnTheScreen();
+  expect(screen.getByText('No spending yet')).toBeOnTheScreen();
+  expect(screen.getByText('+฿100.75')).toBeOnTheScreen();
+  expect(screen.getByText('Income')).toBeOnTheScreen();
+
+  await press('Add expense');
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '20.25');
+  await fireEvent.changeText(screen.getByLabelText('Category'), 'Food');
+  await press('Save expense');
+  expect(await screen.findByText('Net ฿80.5')).toBeOnTheScreen();
+  expect(screen.getByText('Income ฿100.75')).toBeOnTheScreen();
+  expect(screen.getByText('Spent ฿20.25')).toBeOnTheScreen();
+  expect(screen.getByText('Largest expense category · Food · ฿20.25')).toBeOnTheScreen();
+  expect(screen.getByText('Expense')).toBeOnTheScreen();
+  expect(mockMoneyEntries.size).toBe(2);
+  expect(mockMoneyEntries.get('transaction-1')).toMatchObject({ kind: 'income', satang: 10075 });
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {

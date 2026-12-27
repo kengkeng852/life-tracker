@@ -1,5 +1,5 @@
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date.ts';
-import type { Expense } from './transaction.ts';
+import type { Transaction } from './transaction.ts';
 
 export const periodOptions = ['Day', 'Week', 'Month'] as const;
 export type Period = typeof periodOptions[number];
@@ -28,13 +28,18 @@ export function moneyPeriod(dateKey: string, period: Period) {
   };
 }
 
-export function summarizeExpenses(entries: readonly Expense[]) {
+export function summarizeMoney(entries: readonly Transaction[]) {
   let spent = 0;
+  let income = 0;
   const categories = new Map<string, number>();
-  for (const { category, satang } of entries) {
+  for (const { category, satang, kind } of entries) {
+    if (kind === 'income') {
+      income += satang;
+      continue;
+    }
     spent += satang;
     categories.set(category, (categories.get(category) ?? 0) + satang);
   }
   const largest = [...categories].sort(([first, a], [second, b]) => b - a || (first < second ? -1 : 1))[0];
-  return { spent, largest };
+  return { spent, income, net: income - spent, largest };
 }
