@@ -77,6 +77,7 @@ export default function RootLayout() {
             }}>
               <Tabs.Screen name="index" options={{ title: 'Habits', tabBarAccessibilityLabel: 'Habits' }} />
               <Tabs.Screen name="planner" options={{ title: 'Planner', tabBarAccessibilityLabel: 'Planner' }} />
+              <Tabs.Screen name="notes" options={{ title: 'Notes', href: null }} />
               <Tabs.Screen name="backup" options={{ title: 'Backup', href: null }} />
             </Tabs>
           </SafeAreaView>

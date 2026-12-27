@@ -11,17 +11,21 @@ import type { TaskDraft } from '../features/planner/task';
 import { RestoreRequiresCleanInstallationError } from '../storage/backup';
 import { localAppointments } from '../storage/local-appointments';
 import { exportLocalBackup, restoreLocalBackup } from '../storage/local-backup';
+import { localNotes } from '../storage/local-notes';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
+import type { Note } from './notes/note';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
 const mockAppointmentRows = new Map<string, Appointment>();
 const mockTaskRows = new Map<string, TaskDraft & { id: string; completedOn?: string | null; marks?: Set<string> }>();
+const mockNoteRows = new Map<string, Note>();
 
 beforeEach(() => {
   mockAppointmentRows.clear();
   mockTaskRows.clear();
+  mockNoteRows.clear();
 });
 
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
@@ -47,6 +51,20 @@ jest.mock('../storage/localCheckIns', () => ({
   },
 }));
 
+jest.mock('../storage/local-notes', () => {
+  let sequence = 0;
+  return {
+    localNotes: {
+      list: jest.fn(async () => [...mockNoteRows.values()].sort((a, b) => b.createdAt - a.createdAt)),
+      newId: jest.fn(async () => String(++sequence)),
+      create: jest.fn(async (note: Note) => { mockNoteRows.set(note.id, note); }),
+      update: jest.fn(async (id: string, text: string) => {
+        const note = mockNoteRows.get(id);
+        if (note) mockNoteRows.set(id, { ...note, text });
+      }),
+    },
+  };
+});
 
 jest.mock('../storage/local-appointments', () => {
   let sequence = 0;
@@ -199,6 +217,69 @@ test('opens and dismisses More and returns to the selected week for its review',
   await press('Week review');
   expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
   expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
+});
+
+test('opens Notes from More, retries a note across midnight and edits it on its original capture date', async () => {
+  const captureDate = new Date(2026, 11, 31, 23, 59);
+  jest.useFakeTimers({ now: captureDate });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const dateHeading = captureDate.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
+
+  await press('More');
+  await press('Notes');
+  expect(screen).toHavePathname('/notes');
+  expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
+
+  const beforeOpening = Date.now();
+  await press('New note');
+  const afterOpening = Date.now();
+  await user.type(screen.getByLabelText('Note'), 'Keep this thought');
+  jest.mocked(localNotes.create).mockImplementationOnce(async (note) => {
+    mockNoteRows.set(note.id, note);
+    throw new Error('Connection failed after writing');
+  });
+  await press('Save note');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Try again\./);
+  expect(screen.getByLabelText('Note')).toHaveDisplayValue('Keep this thought');
+  jest.setSystemTime(new Date(2027, 0, 1, 0, 1));
+  await press('Save note');
+
+  expect(await screen.findByRole('header', { name: dateHeading })).toBeOnTheScreen();
+  const [[firstAttempt], [retry]] = jest.mocked(localNotes.create).mock.calls.slice(-2);
+  expect(retry).toEqual(firstAttempt);
+  expect(retry.dateKey).toBe('2026-12-31');
+  expect(retry.createdAt).toBeGreaterThanOrEqual(beforeOpening);
+  expect(retry.createdAt).toBeLessThanOrEqual(afterOpening);
+  expect(mockNoteRows.size).toBe(1);
+
+  await press('Edit Keep this thought');
+  await user.clear(screen.getByLabelText('Note'));
+  await user.type(screen.getByLabelText('Note'), 'An edited thought');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit An edited thought' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: dateHeading })).toBeOnTheScreen();
+});
+
+test('keeps an unsaved note when asked and discards it only after confirmation', async () => {
+  jest.mocked(localNotes.create).mockClear();
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+
+  await press('New note');
+  await press('Save note');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a note.');
+  await user.type(screen.getByLabelText('Note'), 'A draft');
+  await press('Cancel');
+  expect(screen.getByRole('header', { name: 'Discard note changes?' })).toBeOnTheScreen();
+  await press('Keep editing');
+  expect(screen.getByLabelText('Note')).toHaveDisplayValue('A draft');
+  await press('Cancel');
+  await press('Discard');
+  expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
+  expect(localNotes.create).not.toHaveBeenCalled();
 });
 
 test('moves a Planner event across New Year and deletes it only after confirmation', async () => {
