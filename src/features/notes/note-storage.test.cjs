@@ -7,7 +7,7 @@ const { test } = require('node:test');
 
 const { createNoteStorage } = require('../../storage/note-storage.ts');
 
-test('reopens notes in capture order with stable dates after edits and a retried insert', async (t) => {
+function noteDatabase(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kengy-notes-'));
   const path = join(directory, 'notes.db');
   let handle;
@@ -38,21 +38,61 @@ test('reopens notes in capture order with stable dates after edits and a retried
     };
   }
 
+  return { open, failNextWrite: () => { failAfterWrite = true; } };
+}
+
+test('reopens notes in capture order with stable dates after edits and a retried insert', async (t) => {
+  const { open, failNextWrite } = noteDatabase(t);
   const notes = createNoteStorage(open);
-  const first = { id: await notes.newId(), text: "A thought's first line\0ends here\nความคิด", dateKey: '2026-12-31', createdAt: 1798761000000 };
-  const second = { id: await notes.newId(), text: 'Second thought', dateKey: '2027-01-01', createdAt: 1798847400000 };
-  const third = { id: await notes.newId(), text: 'Later the same day', dateKey: '2027-01-01', createdAt: second.createdAt + 60_000 };
-  failAfterWrite = true;
+  const first = { id: await notes.newId(), text: "A thought's first line\0ends here\nความคิด", dateKey: '2026-12-31', createdAt: 1798761000000, folderId: null };
+  const second = { id: await notes.newId(), text: 'Second thought', dateKey: '2027-01-01', createdAt: 1798847400000, folderId: null };
+  const third = { id: await notes.newId(), text: 'Later the same day', dateKey: '2027-01-01', createdAt: second.createdAt + 60_000, folderId: null };
+  failNextWrite();
   await assert.rejects(notes.create(first), /failed after writing/);
   await notes.create(first);
   assert.equal((await notes.list())[0].text, first.text);
   await notes.create(second);
   await notes.create(third);
-  await assert.rejects(notes.update(first.id, '   '), RangeError);
-  await notes.update(first.id, 'A revised thought\0with a continuation\nความคิด');
+  await assert.rejects(notes.update(first.id, '   ', null), RangeError);
+  await notes.update(first.id, 'A revised thought\0with a continuation\nความคิด', null);
 
   const reopened = createNoteStorage(open);
   assert.deepEqual((await reopened.list()).map((row) => ({ ...row })), [third, second, {
     ...first, text: 'A revised thought\0with a continuation\nความคิด',
   }]);
+});
+
+test('migrates older notes to Unfiled and enforces stable folder names and assignments after reopening', async (t) => {
+  const { open, failNextWrite } = noteDatabase(t);
+  const legacy = await open();
+  await legacy.execAsync(`
+    PRAGMA foreign_keys = OFF;
+    CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, date_key TEXT NOT NULL, created_at INTEGER NOT NULL);
+    INSERT INTO notes VALUES ('legacy', 'Saved before folders', '2026-12-31', 1798761000000);
+    CREATE TABLE planner_tasks (id TEXT PRIMARY KEY);
+    INSERT INTO planner_tasks VALUES ('legacy');
+  `);
+  const notes = createNoteStorage(async () => {
+    const db = await open();
+    await db.execAsync('PRAGMA foreign_keys = OFF');
+    return db;
+  });
+  const [before] = await notes.list();
+  assert.equal(before.folderId, null);
+  assert.equal(before.text, 'Saved before folders');
+
+  await assert.rejects(notes.createFolder('blank', '   '), /Enter a folder name/);
+  failNextWrite();
+  await assert.rejects(notes.createFolder('study', '  Étude  '), /failed after writing/);
+  await notes.createFolder('study', '  Étude  ');
+  await assert.rejects(notes.createFolder('duplicate', 'E\u0301TUDE'), /folder with that name already exists/);
+  await assert.rejects(notes.update(before.id, before.text, 'missing'), /Note folder is unavailable/);
+  await assert.rejects(notes.create({ ...before, id: 'missing-folder-note', folderId: 'missing' }), /Note folder is unavailable/);
+  await notes.update(before.id, before.text, 'study');
+
+  const reopened = createNoteStorage(open);
+  assert.deepEqual(await reopened.listFolders(), [{ id: 'study', name: 'Étude' }]);
+  assert.deepEqual(await reopened.list(), [{ ...before, folderId: 'study' }]);
+  const db = await reopened.prepareDatabase();
+  assert.deepEqual((await db.getAllAsync('SELECT id FROM planner_tasks')).map(({ id }) => id), ['legacy']);
 });

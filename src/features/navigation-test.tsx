@@ -14,18 +14,20 @@ import { exportLocalBackup, restoreLocalBackup } from '../storage/local-backup';
 import { localNotes } from '../storage/local-notes';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
-import type { Note } from './notes/note';
+import type { Note, NoteFolder } from './notes/note';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
 const mockAppointmentRows = new Map<string, Appointment>();
 const mockTaskRows = new Map<string, TaskDraft & { id: string; completedOn?: string | null; marks?: Set<string> }>();
 const mockNoteRows = new Map<string, Note>();
+const mockFolderRows = new Map<string, NoteFolder>();
 
 beforeEach(() => {
   mockAppointmentRows.clear();
   mockTaskRows.clear();
   mockNoteRows.clear();
+  mockFolderRows.clear();
 });
 
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
@@ -53,14 +55,23 @@ jest.mock('../storage/localCheckIns', () => ({
 
 jest.mock('../storage/local-notes', () => {
   let sequence = 0;
+  const { normalizeFolderName, NoteFolderError } = jest.requireActual('./notes/note');
   return {
     localNotes: {
       list: jest.fn(async () => [...mockNoteRows.values()].sort((a, b) => b.createdAt - a.createdAt)),
+      listFolders: jest.fn(async () => [...mockFolderRows.values()]),
       newId: jest.fn(async () => String(++sequence)),
+      createFolder: jest.fn(async (id: string, value: string) => {
+        const { name, nameKey } = normalizeFolderName(value);
+        if ([...mockFolderRows.values()].some((row) => row.id !== id && normalizeFolderName(row.name).nameKey === nameKey)) {
+          throw new NoteFolderError('A folder with that name already exists. Choose another name.');
+        }
+        mockFolderRows.set(id, { id, name });
+      }),
       create: jest.fn(async (note: Note) => { mockNoteRows.set(note.id, note); }),
-      update: jest.fn(async (id: string, text: string) => {
+      update: jest.fn(async (id: string, text: string, folderId: string | null) => {
         const note = mockNoteRows.get(id);
-        if (note) mockNoteRows.set(id, { ...note, text });
+        if (note) mockNoteRows.set(id, { ...note, text, folderId });
       }),
     },
   };
@@ -280,6 +291,64 @@ test('keeps an unsaved note when asked and discards it only after confirmation',
   await press('Discard');
   expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
   expect(localNotes.create).not.toHaveBeenCalled();
+});
+
+test('creates optional folders and filters assigned and unfiled notes independently of Planner', async () => {
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const choose = async (name: string) => user.press(screen.getByRole('radio', { name }));
+  const taskWrites = jest.mocked(localTasks.save).mock.calls.length;
+  const eventWrites = jest.mocked(localAppointments.save).mock.calls.length;
+
+  await press('New note');
+  await user.type(screen.getByLabelText('Note'), 'Loose thought');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit Loose thought' })).toBeOnTheScreen();
+
+  await press('New folder');
+  await press('Save folder');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a folder name.');
+  await user.type(screen.getByLabelText('Folder name'), 'Learning');
+  jest.mocked(localNotes.createFolder).mockRejectedValueOnce(new Error('Database unavailable'));
+  await press('Save folder');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Try again\./);
+  expect(screen.getByLabelText('Folder name')).toHaveDisplayValue('Learning');
+  await press('Save folder');
+
+  await press('New folder');
+  await user.type(screen.getByLabelText('Folder name'), 'learning');
+  await press('Save folder');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Choose another name\./);
+  expect(screen.getByLabelText('Folder name')).toHaveDisplayValue('learning');
+  await press('Cancel');
+  await screen.findByRole('button', { name: 'Edit Loose thought' });
+
+  await press('Filter notes: All notes');
+  await choose('Learning');
+  expect(screen.getByText('No notes in this folder')).toBeOnTheScreen();
+  await press('New note');
+  expect(screen.getByRole('button', { name: 'Folder: Learning' })).toBeOnTheScreen();
+  await user.type(screen.getByLabelText('Note'), 'A filed thought');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit A filed thought' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit Loose thought' })).toBeNull();
+
+  await press('Filter notes: Learning');
+  await choose('Unfiled');
+  expect(screen.getByRole('button', { name: 'Edit Loose thought' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Edit A filed thought' })).toBeNull();
+  await press('Filter notes: Unfiled');
+  await choose('All notes');
+  expect(screen.getByRole('button', { name: 'Edit A filed thought' })).toBeOnTheScreen();
+  await press('Edit Loose thought');
+  await press('Folder: Unfiled');
+  await choose('Learning');
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Edit Loose thought' })).toBeOnTheScreen();
+  expect([...mockNoteRows.values()].every((note) => note.folderId === [...mockFolderRows.keys()][0])).toBe(true);
+  expect(localTasks.save).toHaveBeenCalledTimes(taskWrites);
+  expect(localAppointments.save).toHaveBeenCalledTimes(eventWrites);
 });
 
 test('moves a Planner event across New Year and deletes it only after confirmation', async () => {

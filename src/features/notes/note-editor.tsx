@@ -4,36 +4,24 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleShee
 import { localDateKey } from '../../dates/local-date';
 import { localNotes } from '../../storage/local-notes';
 import type { palettes } from '../../theme/palette';
-import { emptyNoteError, type Note } from './note';
+import { EditorAction } from './editor-action';
+import { folderLabel, FolderOptions } from './folder-options';
+import { emptyNoteError, type Note, type NoteFolder } from './note';
 
 type Props = {
   note: Note | null;
+  folders: NoteFolder[];
+  defaultFolderId: string | null;
   colors: typeof palettes.ink;
   onClose: () => void;
 };
 
-function EditorAction({ label, onPress, colors, primary = false, disabled = false }: {
-  label: string;
-  onPress: () => void;
-  colors: typeof palettes.ink;
-  primary?: boolean;
-  disabled?: boolean;
-}) {
-  return (
-    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
-      style={({ pressed }) => [styles.action, {
-        backgroundColor: primary ? colors.text : colors.surface,
-        borderColor: colors.border,
-        opacity: pressed || disabled ? 0.65 : 1,
-      }]}>
-      <Text style={[styles.actionLabel, { color: primary ? colors.surface : colors.text }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
-export function NoteEditor({ note, colors, onClose }: Props) {
+export function NoteEditor({ note, folders, defaultFolderId, colors, onClose }: Props) {
   const initialText = note?.text ?? '';
+  const initialFolderId = note ? note.folderId : defaultFolderId;
   const [text, setText] = useState(initialText);
+  const [folderId, setFolderId] = useState(initialFolderId);
+  const [choosingFolder, setChoosingFolder] = useState(false);
   const [capture] = useState(() => {
     const now = new Date();
     return { dateKey: localDateKey(now), createdAt: now.getTime() };
@@ -43,11 +31,12 @@ export function NoteEditor({ note, colors, onClose }: Props) {
   const [error, setError] = useState('');
   const busy = useRef(false);
   const draftId = useRef<string | undefined>(undefined);
+  const folderName = folderLabel(folders, folderId);
 
   function cancel() {
     if (busy.current) return;
     if (confirmDiscard) setConfirmDiscard(false);
-    else if (text !== initialText) setConfirmDiscard(true);
+    else if (text !== initialText || folderId !== initialFolderId) setConfirmDiscard(true);
     else onClose();
   }
 
@@ -64,10 +53,10 @@ export function NoteEditor({ note, colors, onClose }: Props) {
     setError('');
     try {
       if (note) {
-        await localNotes.update(note.id, normalized);
+        await localNotes.update(note.id, normalized, folderId);
       } else {
         draftId.current ??= await localNotes.newId();
-        await localNotes.create({ id: draftId.current, text: normalized, ...capture });
+        await localNotes.create({ id: draftId.current, text: normalized, folderId, ...capture });
       }
       onClose();
     } catch {
@@ -99,6 +88,20 @@ export function NoteEditor({ note, colors, onClose }: Props) {
                   onChangeText={(value) => { setText(value); setError(''); }}
                   style={[styles.input, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]} />
               </View>
+              <View style={styles.field}>
+                <Text style={{ color: colors.text }}>Folder (optional)</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel={'Folder: ' + folderName}
+                  accessibilityState={{ expanded: choosingFolder }} disabled={saving} onPress={() => setChoosingFolder((value) => !value)}
+                  style={({ pressed }) => [styles.folder, { borderColor: colors.border, backgroundColor: pressed ? colors.currentDay : colors.surface }]}>
+                  <Text style={{ color: colors.text }}>{folderName}</Text>
+                </Pressable>
+                {choosingFolder && <FolderOptions folders={folders} selected={folderId} colors={colors} disabled={saving}
+                  onSelect={(id) => {
+                    setFolderId(id ?? null);
+                    setChoosingFolder(false);
+                    setError('');
+                  }} />}
+              </View>
               {error && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
               <View style={styles.actions}>
                 <EditorAction label="Cancel" onPress={cancel} colors={colors} disabled={saving} />
@@ -120,6 +123,5 @@ const styles = StyleSheet.create({
   field: { gap: 6 },
   input: { minHeight: 144, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, padding: 12, fontSize: 16, textAlignVertical: 'top' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  action: { minHeight: 44, justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 },
-  actionLabel: { fontSize: 15, fontWeight: '600' },
+  folder: { minHeight: 44, justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, padding: 12 },
 });
