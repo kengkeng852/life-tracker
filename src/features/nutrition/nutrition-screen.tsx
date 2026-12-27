@@ -1,11 +1,14 @@
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useContext, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { localNutrition } from '../../storage/local-nutrition';
+import { localCheckIns } from '../../storage/localCheckIns';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
+import { liftingId } from '../habits/lifting';
 import {
   formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, recipeNutrients, sumNutrients, weighIngredient,
   type Meal, type MealEntry, type RecipePart, type SavedIngredient,
@@ -40,6 +43,7 @@ export function NutritionScreen() {
   const [favorites, setFavorites] = useState<MealEntry[]>([]);
   const [ingredients, setIngredients] = useState<SavedIngredient[]>([]);
   const [targets, setTargets] = useState(defaultTargets);
+  const [workout, setWorkout] = useState<'planned' | 'completed' | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [name, setName] = useState('');
   const [amounts, setAmounts] = useState(['', '', '', '']);
@@ -62,15 +66,18 @@ export function NutritionScreen() {
   const loading = request !== loadedRequest;
   const chosenIngredient = ingredients.find((ingredient) => ingredient.id === ingredientId) ?? ingredients[0];
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     let current = true;
-    Promise.all([localNutrition.listMeals(dateKey), localNutrition.listFavorites(), localNutrition.listIngredients(), localNutrition.readTargets()])
-      .then(([logs, saved, pantry, savedTargets]) => {
-      if (!current) return;
-      setMeals(logs);
-      setFavorites(saved);
-      setIngredients(pantry);
-      setTargets(savedTargets);
+    Promise.all([
+      localNutrition.listMeals(dateKey), localNutrition.listFavorites(), localNutrition.listIngredients(), localNutrition.readTargets(),
+      localNutrition.listPlans(dateKey), localCheckIns.load(),
+    ]).then(([logs, saved, pantry, savedTargets, plans, checkInState]) => {
+        if (!current) return;
+        setMeals(logs);
+        setFavorites(saved);
+        setIngredients(pantry);
+        setTargets(savedTargets);
+        setWorkout(checkInState.checkIns.get(dateKey)?.has(liftingId) ? 'completed' : plans.length ? 'planned' : null);
     }).catch(() => {
       if (!current) return;
       setMeals([]);
@@ -81,7 +88,7 @@ export function NutritionScreen() {
       if (current) setLoadedRequest(request);
     });
     return () => { current = false; };
-  }, [dateKey, request]);
+  }, [dateKey, request]));
 
   function startLog() {
     setCaptureDate(dateKey);
@@ -166,8 +173,8 @@ export function NutritionScreen() {
   }
 
   function viewDate(key: string) {
-    if (!parseLocalDate(key) || key > todayKey) {
-      setError('Enter a date on or before today in YYYY-MM-DD format.');
+    if (!parseLocalDate(key)) {
+      setError('Enter a date in YYYY-MM-DD format.');
       return;
     }
     setSelectedDay(key === todayKey ? null : key);
@@ -210,10 +217,10 @@ export function NutritionScreen() {
         }} />
         <Action {...actionProps} disabled={dateKey >= todayKey} label="Next day" onPress={() => moveDay(1)} />
       </View>
-      {!loading && error === '' && <NutritionSummary colors={colors} eaten={sumNutrients(meals.map((meal) => meal.nutrients))} target={targets.rest} />}
+      {!loading && error === '' && <NutritionSummary colors={colors} eaten={sumNutrients(meals.map((meal) => meal.nutrients))} targets={targets} workout={workout} />}
       <View style={styles.heading}>
         <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Meals</Text>
-        <Action {...actionProps} disabled={loading} label="Log food" primary onPress={startLog} />
+        <Action {...actionProps} disabled={loading || dateKey > todayKey} label="Log food" primary onPress={startLog} />
       </View>
       {loading ? <Text style={{ color: colors.muted }}>Loading meals…</Text>
         : meals.length === 0 ? <Text style={{ color: colors.muted }}>No meals logged for this day.</Text>

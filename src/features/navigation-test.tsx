@@ -27,6 +27,7 @@ const mockFolderRows = new Map<string, NoteFolder>();
 const mockMealRows = new Map<string, MealEntry & { dateKey: string }>();
 const mockMealFavorites = new Map<string, MealEntry>();
 const mockIngredients = new Map<string, SavedIngredient>();
+const mockLiftingPlans = new Map<string, string>();
 let mockTargets: NutritionTargets | undefined;
 
 beforeEach(() => {
@@ -37,6 +38,7 @@ beforeEach(() => {
   mockMealRows.clear();
   mockMealFavorites.clear();
   mockIngredients.clear();
+  mockLiftingPlans.clear();
   mockTargets = undefined;
 });
 
@@ -49,6 +51,10 @@ jest.mock('../storage/local-nutrition', () => {
     saveIngredient: jest.fn(async (id: string, ingredient: Ingredient) => { mockIngredients.set(id, { ...ingredient, id }); }),
     readTargets: jest.fn(async () => mockTargets ?? jest.requireActual('./nutrition/targets').defaultTargets),
     saveTargets: jest.fn(async (targets: NutritionTargets) => { mockTargets = targets; }),
+    listPlans: jest.fn(async (first: string, last = first) => [...mockLiftingPlans].flatMap(([id, dateKey]) =>
+      dateKey >= first && dateKey <= last ? [{ id, dateKey }] : [])),
+    savePlan: jest.fn(async (id: string, dateKey: string) => { mockLiftingPlans.set(id, dateKey); }),
+    removePlan: jest.fn(async (id: string) => { mockLiftingPlans.delete(id); }),
     newId: jest.fn(async () => String(++sequence)),
     log: jest.fn(async (id: string, dateKey: string, meal: Meal, favorite: boolean) => {
       mockMealRows.set(id, { ...meal, id, dateKey });
@@ -305,6 +311,32 @@ test('jumps across a month boundary, edits Nutrition targets and returns to Toda
   await press('Today');
   expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Next day' })).toBeDisabled();
+});
+
+test('shows a planned workout against the rest allowance and moves it to another date from Habits', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Lifting, 0 of 3 sessions');
+  await press('Plan lifting, 2026-12-30');
+  await press('Nutrition');
+  expect(await screen.findByText('Workout · Planned')).toBeOnTheScreen();
+  expect(screen.getByText('Rest · Active')).toBeOnTheScreen();
+  await press('Habits');
+  await press('Move lifting, 2026-12-30');
+  await fireEvent.changeText(screen.getByLabelText('New lifting date'), '2026-12-31');
+  await press('Save move');
+  await press('Move lifting, 2026-12-31');
+  await press('Cancel move');
+  await press('Nutrition');
+  expect(await screen.findByText('Rest · Active')).toBeOnTheScreen();
+  expect(screen.queryByText('Workout · Planned')).toBeNull();
+  await press('Today');
+  await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
+  await press('View day');
+  expect(await screen.findByText('Workout · Planned')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Log food' })).toBeDisabled();
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {

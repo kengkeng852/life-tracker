@@ -11,6 +11,7 @@ import {
 import { type HabitDraft, type HabitLifecycleChange, habitScheduleStart } from './habitChanges';
 import { HabitManagement, type ManagementPanel } from './HabitManagement';
 import { liftingWeek, weeklyLiftingGoal } from './lifting';
+import { LiftingPlans } from './lifting-plans';
 import type { WeekReviewRequest } from './week-review-context';
 
 const marks = { Rest: '—', Later: '·', Done: '✓', Open: '', Missed: '×' };
@@ -211,17 +212,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
           </Pressable>
           {currentSession && action(currentSession, true)}
         </View>
-        {showLifting && sessions.map((day) => (
-          <View key={day.key} style={[styles.liftingRow, styles.divider, { borderColor: colors.border }]}>
-            <View>
-              <Text style={{ color: colors.text }}>
-                {day.date.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}
-              </Text>
-              <Text style={{ color: colors.muted }}>{day.status}</Text>
-            </View>
-            {!day.future && action(day)}
-          </View>
-        ))}
+        {showLifting && <LiftingPlans sessions={sessions} colors={colors} renderCompletion={action} />}
       </View>
     );
   }

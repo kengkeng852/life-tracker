@@ -4,6 +4,7 @@ import { defaultTargets, validateTargets, type NutritionTargets } from '../featu
 import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './planner-database.ts';
 
 type StoredMeal = { id: string; meal: string };
+export type LiftingPlan = { id: string; dateKey: string };
 
 function readMeals(rows: StoredMeal[]): MealEntry[] {
   return rows.map(({ id, meal }) => ({ ...(JSON.parse(meal) as Meal), id }));
@@ -24,6 +25,10 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
     CREATE TABLE IF NOT EXISTS nutrition_targets (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       targets TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS lifting_plans (
+      id TEXT PRIMARY KEY NOT NULL,
+      date_key TEXT NOT NULL UNIQUE
     );
     CREATE TABLE IF NOT EXISTS meal_logs (
       id TEXT PRIMARY KEY NOT NULL,
@@ -65,6 +70,23 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
         INSERT INTO nutrition_targets (id, targets) VALUES (1, ?)
         ON CONFLICT (id) DO UPDATE SET targets = excluded.targets
       `, JSON.stringify(targets));
+    },
+    async listPlans(firstDay: string, lastDay = firstDay) {
+      return (await database()).getAllAsync<LiftingPlan>(
+        'SELECT id, date_key AS dateKey FROM lifting_plans WHERE date_key BETWEEN ? AND ? ORDER BY date_key', firstDay, lastDay);
+    },
+    async savePlan(id: string, dateKey: string) {
+      if (!parseLocalDate(dateKey)) throw new RangeError('Enter a date in YYYY-MM-DD format.');
+      const db = await database();
+      const { changes } = await db.runAsync(`
+        INSERT INTO lifting_plans (id, date_key)
+        SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM lifting_plans WHERE date_key = ? AND id <> ?)
+        ON CONFLICT (id) DO UPDATE SET date_key = excluded.date_key
+      `, id, dateKey, dateKey, id);
+      if (changes === 0) throw new RangeError('Lifting is already planned for that date.');
+    },
+    async removePlan(id: string) {
+      await (await database()).runAsync('DELETE FROM lifting_plans WHERE id = ?', id);
     },
     async saveIngredient(id: string, ingredient: Ingredient) {
       const values = normalizeIngredient(ingredient);

@@ -108,3 +108,20 @@ test('persists both target sets and distinguishes below, exact and above target'
   assert.equal(targetStatus(900, 900), 'Goal met');
   assert.equal(targetStatus(925, 900), '25 over');
 });
+
+test('moves one lifting plan atomically, rejects occupied dates and survives retry and reopen', async (t) => {
+  const { open, failNextWrite } = databaseFixture(t);
+  const storage = createNutritionStorage(open);
+  await storage.savePlan('morning', '2026-12-31');
+  await storage.savePlan('other', '2027-01-02');
+  await assert.rejects(storage.savePlan('morning', '2027-01-02'), /already planned/);
+  assert.equal((await storage.listPlans('2026-12-31')).length, 1);
+  failNextWrite();
+  await assert.rejects(storage.savePlan('morning', '2027-01-01'), /failed after writing/);
+  await storage.savePlan('morning', '2027-01-01');
+  const reopened = createNutritionStorage(open);
+  assert.deepEqual(await reopened.listPlans('2026-12-31'), []);
+  assert.deepEqual((await reopened.listPlans('2027-01-01', '2027-01-02')).map((row) => ({ ...row })), [
+    { id: 'morning', dateKey: '2027-01-01' }, { id: 'other', dateKey: '2027-01-02' },
+  ]);
+});
