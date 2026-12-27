@@ -30,10 +30,11 @@ export function MoneyScreen() {
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [retryingCreate, setRetryingCreate] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const { revision } = useContext(RestoreContext);
   const key = `${start}/${end}/${refresh}/${revision}`;
-  const pending = useRef<{ key: string; id: string } | null>(null);
+  const pendingCreate = useRef<Transaction | null>(null);
   const inFlight = useRef(false);
 
   useFocusEffect(useCallback(() => {
@@ -55,7 +56,6 @@ export function MoneyScreen() {
   }
 
   function openTransaction(kind: TransactionKind) {
-    pending.current = null;
     setError('');
     setDraft({ kind, amount: '', category: '', dateKey: date });
   }
@@ -66,10 +66,17 @@ export function MoneyScreen() {
   }
 
   function closeEditor() {
-    pending.current = null;
+    pendingCreate.current = null;
+    setRetryingCreate(false);
     setError('');
     setConfirmDelete(false);
     setDraft(null);
+  }
+
+  function cancelEditor() {
+    if (inFlight.current) return;
+    if (pendingCreate.current) setRefresh((value) => value + 1);
+    closeEditor();
   }
 
   async function saveTransaction(current: Draft) {
@@ -78,20 +85,28 @@ export function MoneyScreen() {
     setSaving(true);
     setError('');
     try {
-      const payload = validateTransaction({ id: current.original?.id ?? '', kind: current.kind, category: current.category, dateKey: current.dateKey.trim(), satang: parseBaht(current.amount) });
+      const payload = pendingCreate.current ?? validateTransaction({
+        id: current.original?.id ?? '', kind: current.kind, category: current.category,
+        dateKey: current.dateKey.trim(), satang: parseBaht(current.amount),
+      });
       if (current.original) {
         await localMoney.update(payload);
       } else {
-        const request = JSON.stringify(payload);
-        if (pending.current?.key !== request) pending.current = { id: await localMoney.newId(), key: request };
-        await localMoney.add({ ...payload, id: pending.current.id });
+        // A failed acknowledgement can follow a committed insert. Retry the same entry and ID.
+        pendingCreate.current ??= { ...payload, id: await localMoney.newId() };
+        await localMoney.add(pendingCreate.current);
       }
       closeEditor();
       setSelectedCategory(null);
       setSelectedDate(payload.dateKey === today ? null : payload.dateKey);
       setRefresh((value) => value + 1);
     } catch (failure) {
-      setError(failure instanceof RangeError ? failure.message : `Could not save ${current.kind}. Try again.`);
+      if (pendingCreate.current) {
+        setRetryingCreate(true);
+        setError(`Could not confirm this ${current.kind} was saved. Retry save or cancel to review your transactions.`);
+      } else {
+        setError(failure instanceof RangeError ? failure.message : `Could not save ${current.kind}. Try again.`);
+      }
       if (current.original) setRefresh((value) => value + 1);
     } finally {
       inFlight.current = false;
@@ -156,12 +171,12 @@ export function MoneyScreen() {
         { field: 'dateKey', label: 'Date (YYYY-MM-DD)', keyboardType: 'default', length: 10 },
       ] as const).map(({ field, label, keyboardType, length }) => <View key={field} style={styles.field}>
         <Text style={{ color: colors.text }}>{label}</Text>
-        <TextInput accessibilityLabel={label} value={draft[field]} editable={!saving} keyboardType={keyboardType} maxLength={length}
-          onChangeText={(value) => setDraft({ ...draft, [field]: value })}
+        <TextInput accessibilityLabel={label} value={draft[field]} editable={!saving && !retryingCreate} keyboardType={keyboardType} maxLength={length}
+          onChangeText={(value) => { if (!inFlight.current && !pendingCreate.current) setDraft({ ...draft, [field]: value }); }}
           style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
       </View>)}
       <View style={styles.row}>
-        <Pressable accessibilityRole="button" disabled={saving} style={styles.action} onPress={closeEditor}>
+        <Pressable accessibilityRole="button" disabled={saving} style={styles.action} onPress={cancelEditor}>
           <Text style={{ color: colors.text }}>Cancel</Text>
         </Pressable>
         {draft.original && <Pressable accessibilityRole="button" disabled={saving} style={styles.action}
@@ -169,7 +184,7 @@ export function MoneyScreen() {
           <Text style={{ color: colors.text }}>{`Delete ${draft.kind}`}</Text>
         </Pressable>}
         <Pressable accessibilityRole="button" disabled={saving} style={[styles.action, { backgroundColor: colors.text }]} onPress={() => void saveTransaction(draft)}>
-          <Text style={{ color: colors.background }}>{`Save ${draft.kind}`}</Text>
+          <Text style={{ color: colors.background }}>{retryingCreate ? 'Retry save' : `Save ${draft.kind}`}</Text>
         </Pressable>
       </View>
     </> : <>

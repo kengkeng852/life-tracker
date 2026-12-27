@@ -485,6 +485,76 @@ test('saves a categorized Money expense and rejects extra decimal places', async
   expect(mockMoneyEntries.get('transaction-1')).toMatchObject({ kind: 'expense', satang: 8705 });
 });
 
+test('retries the same Money entry after a committed add loses its acknowledgement', async () => {
+  const add = jest.mocked(localMoney.add);
+  add.mockClear();
+  add.mockImplementationOnce(async (entry) => {
+    mockMoneyEntries.set(entry.id, entry);
+    throw new Error('Lost write acknowledgement');
+  });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  await press('Add expense');
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '87.05');
+  await fireEvent.changeText(screen.getByLabelText('Category'), 'Food');
+  await press('Save expense');
+  expect(screen.getByRole('alert')).toHaveTextContent('Could not confirm this expense was saved. Retry save or cancel to review your transactions.');
+  expect(screen.getByLabelText('Amount (THB)')).toBeDisabled();
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '95');
+  expect(screen.getByDisplayValue('87.05')).toBeOnTheScreen();
+  expect(screen.queryByDisplayValue('95')).toBeNull();
+  await press('Retry save');
+
+  expect(await screen.findByText('Spent ฿87.05')).toBeOnTheScreen();
+  expect(screen.getAllByRole('button', { name: /Edit expense, Food, ฿87\.05/ })).toHaveLength(1);
+  expect(add).toHaveBeenCalledTimes(2);
+  expect(add.mock.calls[1]).toEqual(add.mock.calls[0]);
+  expect(mockMoneyEntries.size).toBe(1);
+});
+
+test('refreshes Money transactions when canceling after an unconfirmed add', async () => {
+  jest.mocked(localMoney.add).mockImplementationOnce(async (entry) => {
+    mockMoneyEntries.set(entry.id, entry);
+    throw new Error('Lost write acknowledgement');
+  });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  expect(await screen.findByText('Net ฿0')).toBeOnTheScreen();
+  await press('Add income');
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '100.75');
+  await fireEvent.changeText(screen.getByLabelText('Category'), 'Salary');
+  await press('Save income');
+  expect(screen.getByRole('alert')).toBeOnTheScreen();
+  await press('Cancel');
+
+  expect(await screen.findByText('Net ฿100.75')).toBeOnTheScreen();
+  expect(screen.getAllByRole('button', { name: /Edit income, Salary, ฿100\.75/ })).toHaveLength(1);
+  expect(mockMoneyEntries.size).toBe(1);
+});
+
+test('keeps the Money draft editable when allocating an ID fails before writing', async () => {
+  jest.mocked(localMoney.newId).mockRejectedValueOnce(new Error('Could not open storage'));
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  await press('Add expense');
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '87.05');
+  await fireEvent.changeText(screen.getByLabelText('Category'), 'Food');
+  await press('Save expense');
+  expect(screen.getByRole('alert')).toHaveTextContent('Could not save expense. Try again.');
+  expect(screen.getByLabelText('Amount (THB)')).toBeEnabled();
+  expect(mockMoneyEntries.size).toBe(0);
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '95');
+  await press('Save expense');
+  expect(await screen.findByText('Spent ฿95')).toBeOnTheScreen();
+  expect(mockMoneyEntries.size).toBe(1);
+});
+
 test('shows Money spending and the largest category for the selected day, week, and month', async () => {
   jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
   mockMoneyEntries.set('sunday', { id: 'sunday', dateKey: '2027-01-03', category: 'Food', satang: 8705, kind: 'expense' });
