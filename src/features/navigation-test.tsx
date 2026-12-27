@@ -5,7 +5,7 @@ import { renderRouter, testRouter } from 'expo-router/testing-library';
 import { shareAsync } from 'expo-sharing';
 import * as ReactNative from 'react-native';
 
-import { presetHabits, weekFor } from '../features/habits/checkIns';
+import { presetHabits, weekFor, type CheckIns } from '../features/habits/checkIns';
 import type { Appointment } from '../features/planner/appointment';
 import type { TaskDraft } from '../features/planner/task';
 import { RestoreRequiresCleanInstallationError } from '../storage/backup';
@@ -29,6 +29,7 @@ const mockMealFavorites = new Map<string, MealEntry>();
 const mockIngredients = new Map<string, SavedIngredient>();
 const mockLiftingPlans = new Map<string, string>();
 let mockTargets: NutritionTargets | undefined;
+let mockSavedCheckIns: CheckIns;
 
 beforeEach(() => {
   mockAppointmentRows.clear();
@@ -40,6 +41,7 @@ beforeEach(() => {
   mockIngredients.clear();
   mockLiftingPlans.clear();
   mockTargets = undefined;
+  mockSavedCheckIns = new Map();
 });
 
 jest.mock('../storage/local-nutrition', () => {
@@ -81,8 +83,11 @@ jest.mock('../storage/localCheckIns', () => ({
   localCheckIns: {
     load: jest.fn(async () => ({
       habits: jest.requireActual('../features/habits/checkIns').presetHabits,
-      checkIns: new Map(),
+      checkIns: mockSavedCheckIns,
     })),
+    save: jest.fn(async ({ dateKey, habitId, done }) => {
+      mockSavedCheckIns = jest.requireActual('../features/habits/checkIns').setCheckIn(mockSavedCheckIns, dateKey, habitId, done);
+    }),
   },
 }));
 
@@ -337,6 +342,35 @@ test('shows a planned workout against the rest allowance and moves it to another
   await press('View day');
   expect(await screen.findByText('Workout · Planned')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Log food' })).toBeDisabled();
+});
+
+test('uses the workout target only after a lifting save succeeds and restores rest after undo', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  jest.mocked(localCheckIns.save).mockRejectedValueOnce(new Error('Offline write failed'));
+  mockMealRows.set('lunch', { id: 'lunch', dateKey: '2026-12-30', name: 'Lunch', nutrients: [900, 50, 85, 34] });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Mark done, lifting, today');
+  expect(await screen.findByRole('button', { name: 'Retry save' })).toBeOnTheScreen();
+  await press('Nutrition');
+  expect(await screen.findByText('Rest · Active')).toBeOnTheScreen();
+  expect(screen.queryByText('Workout · Active')).toBeNull();
+  await press('Habits');
+  await press('Retry save');
+  expect(await screen.findByRole('button', { name: 'Lifting, 1 of 3 sessions' })).toBeOnTheScreen();
+  await press('Nutrition');
+  expect(await screen.findByText('Workout · Active')).toBeOnTheScreen();
+  expect(screen.getByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
+  await press('Habits');
+  await press('Undo, lifting, today');
+  expect(await screen.findByRole('button', { name: 'Lifting, 0 of 3 sessions' })).toBeOnTheScreen();
+  await press('Nutrition');
+  expect(await screen.findByText('Rest · Active')).toBeOnTheScreen();
+  expect(screen.queryByText('Workout · Active')).toBeNull();
+  expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
+  expect(mockSavedCheckIns.size).toBe(0);
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {

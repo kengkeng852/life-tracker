@@ -13,7 +13,7 @@ export function NutritionSummary({ eaten, targets, workout, colors }: {
   workout: 'planned' | 'completed' | null;
   colors: typeof palettes.ink;
 }) {
-  const target = targets.rest;
+  const target = workout === 'completed' ? targets.workout : targets.rest;
   const scale = workout ? Math.max(targets.rest[0], targets.workout[0]) : target[0];
   const rotation = Math.min(1, eaten[0] / scale) * 360;
   return <View style={styles.summary}>
@@ -42,11 +42,11 @@ export function NutritionSummary({ eaten, targets, workout, colors }: {
         })}
       </View>
       <View style={styles.metric}>
-        <Text style={{ color: colors.muted }}>Rest · Active</Text>
-        <Text style={[styles.number, { color: colors.text }]}>{targetStatus(eaten[0], target[0])}</Text>
-        <Text style={{ color: colors.muted }}>of {formatNutrient(target[0])} kcal</Text>
+        <Text style={{ color: colors.muted }}>{workout === 'completed' ? 'Rest' : 'Rest · Active'}</Text>
+        <Text style={[styles.number, { color: colors.text }]}>{targetStatus(eaten[0], targets.rest[0])}</Text>
+        <Text style={{ color: colors.muted }}>of {formatNutrient(targets.rest[0])} kcal</Text>
         {workout && <>
-          <Text style={{ color: colors.muted }}>{workout === 'planned' ? 'Workout · Planned' : 'Workout · Completed'}</Text>
+          <Text style={{ color: colors.muted }}>{workout === 'planned' ? 'Workout · Planned' : 'Workout · Active'}</Text>
           <Text style={[styles.number, { color: colors.text }]}>{targetStatus(eaten[0], targets.workout[0])}</Text>
           <Text style={{ color: colors.muted }}>of {formatNutrient(targets.workout[0])} kcal</Text>
         </>}
