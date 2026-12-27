@@ -74,3 +74,21 @@ test('reopens a personal ingredient and scales each nutrient against its referen
   assert.throws(() => weighIngredient(saved, 0), /amount greater than zero/);
   assert.deepEqual(await reopened.listMeals('2026-12-31'), []);
 });
+
+test('keeps saved recipes and past logs separate when building a new recipe', async (t) => {
+  const { open } = databaseFixture(t);
+  const storage = createNutritionStorage(open);
+  const yogurt = { name: 'Yogurt', referenceGrams: 100, nutrients: [90, 9, 4, 4], grams: 150 };
+  const berries = { name: 'Strawberries', referenceGrams: 100, nutrients: [32, 0.7, 7.7, 0.3], grams: 25 };
+  const first = { name: 'Smoothie One', nutrients: [143, 13.675, 7.925, 6.075], parts: [yogurt, berries] };
+  await storage.log('one', '2026-12-31', first, true);
+  const second = { name: 'Smoothie Two', nutrients: [0, 0, 0, 0], parts: [{ ...berries, grams: 50 }] };
+  await storage.log('two', '2027-01-01', second, true);
+
+  const reopened = createNutritionStorage(open);
+  const [one, two] = await reopened.listFavorites();
+  assert.deepEqual(one, { id: 'one', ...first });
+  assert.deepEqual(two, { ...second, id: 'two', nutrients: [16, 0.35, 3.85, 0.15] });
+  assert.deepEqual(await reopened.listMeals('2026-12-31'), [one]);
+  assert.deepEqual(await reopened.listMeals('2027-01-01'), [two]);
+});

@@ -248,6 +248,35 @@ test('creates a private ingredient with nutrient amounts for a positive referenc
   expect(mockMealRows.size).toBe(0);
 });
 
+test('adds weighed ingredients to a recipe and starts the next recipe empty', async () => {
+  mockIngredients.set('yogurt', { id: 'yogurt', name: 'Yogurt', referenceGrams: 100, nutrients: [90, 9, 4, 4] });
+  mockIngredients.set('berries', { id: 'berries', name: 'Berries', referenceGrams: 100, nutrients: [32, 0.7, 7.7, 0.3] });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const build = async (name: string) => {
+    await press('Log food');
+    await press('Build from ingredients');
+    expect(screen.getByRole('button', { name: 'Save favorite and log' })).toBeDisabled();
+    await fireEvent.changeText(screen.getByLabelText('Recipe name'), name);
+  };
+  const add = async (ingredient: string, grams: string) => {
+    await user.press(screen.getByRole('radio', { name: new RegExp(ingredient) }));
+    await fireEvent.changeText(screen.getByLabelText('Amount (g)'), grams);
+    await press('Add to recipe');
+  };
+  await build('Smoothie One');
+  await add('Yogurt', '150');
+  await add('Berries', '25');
+  await press('Save favorite and log');
+  expect(await screen.findByText('Smoothie One')).toBeOnTheScreen();
+  await build('Smoothie Two');
+  await add('Berries', '50');
+  await press('Save favorite and log');
+  expect(await screen.findByText('Smoothie Two')).toBeOnTheScreen();
+  expect([...mockMealFavorites.values()].map(({ nutrients }) => nutrients)).toEqual([[143, 13.675, 7.925, 6.075], [16, 0.35, 3.85, 0.15]]);
+});
+
 test('opens and dismisses More and returns to the selected week for its review', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   await renderRouter('./src/app');

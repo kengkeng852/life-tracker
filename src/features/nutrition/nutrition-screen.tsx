@@ -6,9 +6,12 @@ import { useToday } from '../../dates/use-today';
 import { localNutrition } from '../../storage/local-nutrition';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
-import { formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, type Meal, type MealEntry, type SavedIngredient } from './meal';
+import {
+  formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, recipeNutrients, weighIngredient,
+  type Meal, type MealEntry, type RecipePart, type SavedIngredient,
+} from './meal';
 
-type Editor = 'favorites' | 'known' | 'ingredient';
+type Editor = 'favorites' | 'known' | 'ingredient' | 'recipe';
 
 function Action({ label, onPress, primary = false, disabled, colors }: {
   label: string;
@@ -37,6 +40,11 @@ export function NutritionScreen() {
   const [amounts, setAmounts] = useState(['', '', '', '']);
   const [favorite, setFavorite] = useState(false);
   const [reference, setReference] = useState('100');
+  const [ingredientReturn, setIngredientReturn] = useState<'favorites' | 'recipe'>('favorites');
+  const [recipeName, setRecipeName] = useState('');
+  const [parts, setParts] = useState<RecipePart[]>([]);
+  const [ingredientId, setIngredientId] = useState('');
+  const [grams, setGrams] = useState('');
   const [error, setError] = useState('');
   const [loadedRequest, setLoadedRequest] = useState('');
   const [saving, setSaving] = useState(false);
@@ -45,6 +53,7 @@ export function NutritionScreen() {
   const [captureDate, setCaptureDate] = useState(dateKey);
   const request = `${dateKey}/${revision}/${refresh}`;
   const loading = request !== loadedRequest;
+  const chosenIngredient = ingredients.find((ingredient) => ingredient.id === ingredientId) ?? ingredients[0];
 
   useEffect(() => {
     let current = true;
@@ -107,18 +116,43 @@ export function NutritionScreen() {
       const ingredient = normalizeIngredient({ name, nutrients: readNutrients(amounts), referenceGrams: readDecimal(reference) });
       const id = await idFor(JSON.stringify(['ingredient', ingredient]));
       await localNutrition.saveIngredient(id, ingredient);
-    }, 'favorites', 'Could not save ingredient. Try again.');
+      setIngredientId(id);
+    }, ingredientReturn, 'Could not save ingredient. Try again.');
   }
 
-  function openFoodForm(form: 'known' | 'ingredient') {
+  function openFoodForm(form: 'known' | 'ingredient', returnTo: 'favorites' | 'recipe' = 'favorites') {
     setName('');
     setAmounts(['', '', '', '']);
     setReference('100');
     setFavorite(false);
     setError('');
+    setIngredientReturn(returnTo);
     setEditor(form);
   }
 
+  function startRecipe() {
+    setRecipeName('');
+    setParts([]);
+    setGrams('');
+    setIngredientId('');
+    setError('');
+    setEditor('recipe');
+  }
+
+  function addRecipePart() {
+    if (!chosenIngredient) return;
+    const part = { ...normalizeIngredient(chosenIngredient), grams: readDecimal(grams) };
+    try {
+      weighIngredient(part, part.grams);
+      setParts([...parts, part]);
+      setGrams('');
+      setError('');
+    } catch (failure) {
+      if (failure instanceof RangeError) setError(failure.message);
+    }
+  }
+
+  const recipeTotals = recipeNutrients(parts);
   const actionProps = { colors, disabled: saving };
 
   return <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
@@ -145,11 +179,37 @@ export function NutritionScreen() {
         <Action {...actionProps} label={`Add ${meal.name}`} onPress={() => { void log(meal, false); }} />
       </View>)}
       <Action {...actionProps} label="Enter known totals" primary onPress={() => openFoodForm('known')} />
+      <Action {...actionProps} label="Build from ingredients" onPress={startRecipe} />
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Ingredients</Text>
       {ingredients.map((item) => <Text key={item.id} style={{ color: colors.text }}>
         {item.name} · {formatNutrient(item.referenceGrams)} g reference
       </Text>)}
       <Action {...actionProps} label="Create ingredient" onPress={() => openFoodForm('ingredient')} />
+    </>}
+    {editor === 'recipe' && <>
+      <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Build a recipe</Text>
+      <Text style={{ color: colors.text }}>Recipe name</Text>
+      <TextInput accessibilityLabel="Recipe name" value={recipeName} onChangeText={setRecipeName} maxLength={64} editable={!saving}
+        style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+      {parts.map((part, index) => <View key={index} style={styles.heading}>
+        <Text style={{ color: colors.text }}>{part.name} · {formatNutrient(part.grams)} g</Text>
+        <Action {...actionProps} label={`Remove ${part.name}`} onPress={() => setParts((items) => items.filter((_, position) => position !== index))} />
+      </View>)}
+      <Text style={[styles.headingText, { color: colors.text }]}>Choose an ingredient</Text>
+      {ingredients.map((item) => <Pressable accessibilityRole="radio" accessibilityState={{ checked: chosenIngredient?.id === item.id }}
+        disabled={saving} key={item.id} style={styles.toggle} onPress={() => setIngredientId(item.id)}>
+        <Text style={{ color: colors.text }}>{chosenIngredient?.id === item.id ? '◉' : '○'} {item.name}</Text>
+      </Pressable>)}
+      <Text style={{ color: colors.text }}>Amount (g)</Text>
+      <TextInput accessibilityLabel="Amount (g)" value={grams} onChangeText={setGrams} keyboardType="decimal-pad" editable={!saving && Boolean(chosenIngredient)}
+        style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+      <Action {...actionProps} disabled={saving || !chosenIngredient} label="Add to recipe" onPress={addRecipePart} />
+      <Action {...actionProps} label="Create ingredient" onPress={() => openFoodForm('ingredient', 'recipe')} />
+      <Text style={{ color: colors.text }}>
+        {formatNutrient(recipeTotals[0])} kcal · {formatNutrient(recipeTotals[1])} g protein · {formatNutrient(recipeTotals[2])} g carbs · {formatNutrient(recipeTotals[3])} g fat
+      </Text>
+      <Action {...actionProps} disabled={saving || parts.length === 0} label="Save favorite and log" primary
+        onPress={() => { void log({ name: recipeName, nutrients: recipeTotals, parts }, true); }} />
     </>}
     {(editor === 'known' || editor === 'ingredient') && <>
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>{editor === 'known' ? 'Known totals' : 'New ingredient'}</Text>
@@ -176,7 +236,10 @@ export function NutritionScreen() {
         <Action {...actionProps} label="Log meal" primary onPress={() => { void log({ name, nutrients: readNutrients(amounts) }, favorite); }} />
       </> : <Action {...actionProps} label="Save ingredient" primary onPress={() => { void saveIngredient(); }} />}
     </>}
-    {editor !== null && <Action {...actionProps} label="Cancel" onPress={() => { setError(''); setEditor(null); }} />}
+    {editor !== null && <Action {...actionProps} label="Cancel" onPress={() => {
+      setError('');
+      setEditor(editor === 'ingredient' ? ingredientReturn : null);
+    }} />}
   </ScrollView>;
 }
 
