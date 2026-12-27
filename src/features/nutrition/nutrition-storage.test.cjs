@@ -7,6 +7,7 @@ const { test } = require('node:test');
 
 const { createNutritionStorage } = require('../../storage/nutrition-storage.ts');
 const { readNutrients, weighIngredient } = require('./meal.ts');
+const { defaultTargets, targetStatus } = require('./targets.ts');
 
 function databaseFixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kengy-nutrition-'));
@@ -91,4 +92,19 @@ test('keeps saved recipes and past logs separate when building a new recipe', as
   assert.deepEqual(two, { ...second, id: 'two', nutrients: [16, 0.35, 3.85, 0.15] });
   assert.deepEqual(await reopened.listMeals('2026-12-31'), [one]);
   assert.deepEqual(await reopened.listMeals('2027-01-01'), [two]);
+});
+
+test('persists both target sets and distinguishes below, exact and above target', async (t) => {
+  const { open, failNextWrite } = databaseFixture(t);
+  const storage = createNutritionStorage(open);
+  assert.deepEqual(await storage.readTargets(), defaultTargets);
+  const target = { rest: [900, 55, 100, 30], workout: [1200, 80, 120, 45] };
+  await assert.rejects(storage.saveTargets({ ...target, rest: [0, 55, 100, 30] }), /positive amount/);
+  failNextWrite();
+  await assert.rejects(storage.saveTargets(target), /failed after writing/);
+  await storage.saveTargets(target);
+  assert.deepEqual(await createNutritionStorage(open).readTargets(), target);
+  assert.equal(targetStatus(875, 900), '25 left');
+  assert.equal(targetStatus(900, 900), 'Goal met');
+  assert.equal(targetStatus(925, 900), '25 over');
 });

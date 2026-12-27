@@ -16,6 +16,7 @@ import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
 import type { Note, NoteFolder } from './notes/note';
 import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
+import type { NutritionTargets } from './nutrition/targets';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
@@ -26,6 +27,7 @@ const mockFolderRows = new Map<string, NoteFolder>();
 const mockMealRows = new Map<string, MealEntry & { dateKey: string }>();
 const mockMealFavorites = new Map<string, MealEntry>();
 const mockIngredients = new Map<string, SavedIngredient>();
+let mockTargets: NutritionTargets | undefined;
 
 beforeEach(() => {
   mockAppointmentRows.clear();
@@ -35,6 +37,7 @@ beforeEach(() => {
   mockMealRows.clear();
   mockMealFavorites.clear();
   mockIngredients.clear();
+  mockTargets = undefined;
 });
 
 jest.mock('../storage/local-nutrition', () => {
@@ -44,6 +47,8 @@ jest.mock('../storage/local-nutrition', () => {
     listFavorites: jest.fn(async () => [...mockMealFavorites.values()]),
     listIngredients: jest.fn(async () => [...mockIngredients.values()]),
     saveIngredient: jest.fn(async (id: string, ingredient: Ingredient) => { mockIngredients.set(id, { ...ingredient, id }); }),
+    readTargets: jest.fn(async () => mockTargets ?? jest.requireActual('./nutrition/targets').defaultTargets),
+    saveTargets: jest.fn(async (targets: NutritionTargets) => { mockTargets = targets; }),
     newId: jest.fn(async () => String(++sequence)),
     log: jest.fn(async (id: string, dateKey: string, meal: Meal, favorite: boolean) => {
       mockMealRows.set(id, { ...meal, id, dateKey });
@@ -275,6 +280,31 @@ test('adds weighed ingredients to a recipe and starts the next recipe empty', as
   await press('Save favorite and log');
   expect(await screen.findByText('Smoothie Two')).toBeOnTheScreen();
   expect([...mockMealFavorites.values()].map(({ nutrients }) => nutrients)).toEqual([[143, 13.675, 7.925, 6.075], [16, 0.35, 3.85, 0.15]]);
+});
+
+test('jumps across a month boundary, edits Nutrition targets and returns to Today', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 2, 12) });
+  mockMealRows.set('past', { id: 'past', dateKey: '2026-12-31', name: 'Dinner', nutrients: [900, 50, 70, 20] });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Today');
+  await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
+  await press('View day');
+  expect(await screen.findByText('Dinner')).toBeOnTheScreen();
+  expect(screen.getByText('200 kcal from protein')).toBeOnTheScreen();
+  await press('Targets');
+  await fireEvent.changeText(screen.getByLabelText('Rest Energy (kcal)'), '900');
+  await fireEvent.changeText(screen.getByLabelText('Workout Energy (kcal)'), '1200');
+  await press('Save targets');
+  expect(await screen.findByText('Goal met')).toBeOnTheScreen();
+  expect(mockTargets?.workout[0]).toBe(1200);
+  await press('Next day');
+  expect(screen.getByRole('button', { name: '2027-01-01' })).toBeOnTheScreen();
+  await press('2027-01-01');
+  await press('Today');
+  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Next day' })).toBeDisabled();
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {

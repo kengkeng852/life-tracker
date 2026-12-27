@@ -1,5 +1,6 @@
 import { parseLocalDate } from '../dates/local-date.ts';
 import { normalizeIngredient, normalizeMeal, type Ingredient, type Meal, type MealEntry, type SavedIngredient } from '../features/nutrition/meal.ts';
+import { defaultTargets, validateTargets, type NutritionTargets } from '../features/nutrition/targets.ts';
 import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './planner-database.ts';
 
 type StoredMeal = { id: string; meal: string };
@@ -19,6 +20,10 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
       id TEXT PRIMARY KEY NOT NULL,
       name_key TEXT NOT NULL UNIQUE,
       ingredient TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS nutrition_targets (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      targets TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS meal_logs (
       id TEXT PRIMARY KEY NOT NULL,
@@ -49,6 +54,17 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
       const rows = await (await database()).getAllAsync<{ id: string; ingredient: string }>(
         'SELECT id, ingredient FROM food_ingredients ORDER BY name_key');
       return rows.map(({ id, ingredient }) => ({ ...(JSON.parse(ingredient) as Ingredient), id }));
+    },
+    async readTargets(): Promise<NutritionTargets> {
+      const [row] = await (await database()).getAllAsync<{ targets: string }>('SELECT targets FROM nutrition_targets WHERE id = 1');
+      return row ? JSON.parse(row.targets) as NutritionTargets : defaultTargets;
+    },
+    async saveTargets(targets: NutritionTargets) {
+      validateTargets(targets);
+      await (await database()).runAsync(`
+        INSERT INTO nutrition_targets (id, targets) VALUES (1, ?)
+        ON CONFLICT (id) DO UPDATE SET targets = excluded.targets
+      `, JSON.stringify(targets));
     },
     async saveIngredient(id: string, ingredient: Ingredient) {
       const values = normalizeIngredient(ingredient);

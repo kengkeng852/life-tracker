@@ -1,17 +1,19 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
-import { localDateKey } from '../../dates/local-date';
+import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { localNutrition } from '../../storage/local-nutrition';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
 import {
-  formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, recipeNutrients, weighIngredient,
+  formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, recipeNutrients, sumNutrients, weighIngredient,
   type Meal, type MealEntry, type RecipePart, type SavedIngredient,
 } from './meal';
+import { NutritionSummary } from './nutrition-summary';
+import { defaultTargets, type NutritionTargets } from './targets';
 
-type Editor = 'favorites' | 'known' | 'ingredient' | 'recipe';
+type Editor = 'favorites' | 'known' | 'ingredient' | 'recipe' | 'targets' | 'date';
 
 function Action({ label, onPress, primary = false, disabled, colors }: {
   label: string;
@@ -29,12 +31,15 @@ function Action({ label, onPress, primary = false, disabled, colors }: {
 export function NutritionScreen() {
   const colors = useColorScheme() === 'dark' ? palettes.graphite : palettes.ink;
   const today = useToday();
-  const dateKey = localDateKey(today);
+  const todayKey = localDateKey(today);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const dateKey = selectedDay ?? todayKey;
   const { revision } = useContext(RestoreContext);
   const [refresh, setRefresh] = useState(0);
   const [meals, setMeals] = useState<MealEntry[]>([]);
   const [favorites, setFavorites] = useState<MealEntry[]>([]);
   const [ingredients, setIngredients] = useState<SavedIngredient[]>([]);
+  const [targets, setTargets] = useState(defaultTargets);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [name, setName] = useState('');
   const [amounts, setAmounts] = useState(['', '', '', '']);
@@ -45,6 +50,8 @@ export function NutritionScreen() {
   const [parts, setParts] = useState<RecipePart[]>([]);
   const [ingredientId, setIngredientId] = useState('');
   const [grams, setGrams] = useState('');
+  const [dateInput, setDateInput] = useState('');
+  const [targetDraft, setTargetDraft] = useState({ rest: [''], workout: [''] });
   const [error, setError] = useState('');
   const [loadedRequest, setLoadedRequest] = useState('');
   const [saving, setSaving] = useState(false);
@@ -57,13 +64,19 @@ export function NutritionScreen() {
 
   useEffect(() => {
     let current = true;
-    Promise.all([localNutrition.listMeals(dateKey), localNutrition.listFavorites(), localNutrition.listIngredients()]).then(([logs, saved, pantry]) => {
+    Promise.all([localNutrition.listMeals(dateKey), localNutrition.listFavorites(), localNutrition.listIngredients(), localNutrition.readTargets()])
+      .then(([logs, saved, pantry, savedTargets]) => {
       if (!current) return;
       setMeals(logs);
       setFavorites(saved);
       setIngredients(pantry);
+      setTargets(savedTargets);
     }).catch(() => {
-      if (current) setError('Could not load meals.');
+      if (!current) return;
+      setMeals([]);
+      setFavorites([]);
+      setIngredients([]);
+      setError('Could not load Nutrition.');
     }).finally(() => {
       if (current) setLoadedRequest(request);
     });
@@ -152,17 +165,55 @@ export function NutritionScreen() {
     }
   }
 
+  function viewDate(key: string) {
+    if (!parseLocalDate(key) || key > todayKey) {
+      setError('Enter a date on or before today in YYYY-MM-DD format.');
+      return;
+    }
+    setSelectedDay(key === todayKey ? null : key);
+    setError('');
+    setEditor(null);
+  }
+
+  function moveDay(offset: number) {
+    const date = parseLocalDate(dateKey);
+    if (date) viewDate(localDateKey(shiftLocalDay(date, offset)));
+  }
+
+  function openTargets() {
+    setTargetDraft({ rest: targets.rest.map(String), workout: targets.workout.map(String) });
+    setError('');
+    setEditor('targets');
+  }
+
+  function saveTargets() {
+    const next: NutritionTargets = { rest: readNutrients(targetDraft.rest), workout: readNutrients(targetDraft.workout) };
+    void submit(() => localNutrition.saveTargets(next), null, 'Could not save targets. Try again.');
+  }
+
   const recipeTotals = recipeNutrients(parts);
   const actionProps = { colors, disabled: saving };
 
   return <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
-    <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Nutrition</Text>
-    <Text style={{ color: colors.muted }}>{editor ? captureDate : dateKey}</Text>
+    <View style={styles.heading}>
+      <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Nutrition</Text>
+      {editor === null && <Action {...actionProps} disabled={loading} label="Targets" onPress={openTargets} />}
+    </View>
     {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
     {editor === null && <>
       <View style={styles.heading}>
+        <Action {...actionProps} label="Previous day" onPress={() => moveDay(-1)} />
+        <Action {...actionProps} label={dateKey === todayKey ? 'Today' : dateKey} onPress={() => {
+          setDateInput(dateKey);
+          setError('');
+          setEditor('date');
+        }} />
+        <Action {...actionProps} disabled={dateKey >= todayKey} label="Next day" onPress={() => moveDay(1)} />
+      </View>
+      {!loading && error === '' && <NutritionSummary colors={colors} eaten={sumNutrients(meals.map((meal) => meal.nutrients))} target={targets.rest} />}
+      <View style={styles.heading}>
         <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Meals</Text>
-        <Action {...actionProps} label="Log food" primary onPress={startLog} />
+        <Action {...actionProps} disabled={loading} label="Log food" primary onPress={startLog} />
       </View>
       {loading ? <Text style={{ color: colors.muted }}>Loading meals…</Text>
         : meals.length === 0 ? <Text style={{ color: colors.muted }}>No meals logged for this day.</Text>
@@ -171,7 +222,34 @@ export function NutritionScreen() {
           <Text style={{ color: colors.muted }}>{formatNutrient(meal.nutrients[0])} kcal · {formatNutrient(meal.nutrients[1])} g protein</Text>
         </View>)}
     </>}
+    {editor === 'date' && <>
+      <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Choose a date</Text>
+      <Text style={{ color: colors.text }}>Log date (YYYY-MM-DD)</Text>
+      <TextInput accessibilityLabel="Log date" value={dateInput} onChangeText={setDateInput} autoCapitalize="none" maxLength={10}
+        style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+      <View style={styles.heading}>
+        <Action {...actionProps} label="Today" onPress={() => viewDate(todayKey)} />
+        <Action {...actionProps} label="View day" primary onPress={() => viewDate(dateInput.trim())} />
+      </View>
+    </>}
+    {editor === 'targets' && <>
+      <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Daily targets</Text>
+      {(['rest', 'workout'] as const).map((mode) => {
+        const day = mode === 'rest' ? 'Rest' : 'Workout';
+        return <View key={mode} style={styles.field}>
+          <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>{day} day</Text>
+          {nutrientLabels.map((label, index) => <View key={label} style={styles.field}>
+            <Text style={{ color: colors.text }}>{label}</Text>
+            <TextInput accessibilityLabel={`${day} ${label}`} value={targetDraft[mode][index]} keyboardType="decimal-pad" editable={!saving}
+              onChangeText={(value) => setTargetDraft((draft) => ({ ...draft, [mode]: draft[mode].map((amount, position) => position === index ? value : amount) }))}
+              style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+          </View>)}
+        </View>;
+      })}
+      <Action {...actionProps} label="Save targets" primary onPress={saveTargets} />
+    </>}
     {editor === 'favorites' && <>
+      <Text style={{ color: colors.muted }}>{captureDate}</Text>
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Favorites</Text>
       {favorites.length === 0 && <Text style={{ color: colors.muted }}>No favorites saved.</Text>}
       {favorites.map((meal) => <View key={meal.id} style={styles.heading}>
