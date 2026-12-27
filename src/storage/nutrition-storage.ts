@@ -116,5 +116,14 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
         throw new RangeError('A favorite with that name already exists.');
       }
     },
+    async updateLog(id: string, dateKey: string, meal: Meal) {
+      const values = normalizeMeal(meal);
+      const { changes } = await (await database()).runAsync(
+        "UPDATE meal_logs SET meal = ? WHERE id = ? ->> '$' AND date_key = ?", JSON.stringify(values), JSON.stringify(id), dateKey);
+      if (changes === 0) throw new RangeError('This meal entry is unavailable.');
+    },
+    async removeLog(id: string, dateKey: string) {
+      await (await database()).runAsync("DELETE FROM meal_logs WHERE id = ? ->> '$' AND date_key = ?", JSON.stringify(id), dateKey);
+    },
   };
 }

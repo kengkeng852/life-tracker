@@ -125,3 +125,24 @@ test('moves one lifting plan atomically, rejects occupied dates and survives ret
     { id: 'morning', dateKey: '2027-01-01' }, { id: 'other', dateKey: '2027-01-02' },
   ]);
 });
+
+test('corrects and removes one dated log without changing a saved serving or another date', async (t) => {
+  const { open, failNextWrite } = databaseFixture(t);
+  const storage = createNutritionStorage(open);
+  const original = { name: 'Krapao', nutrients: [670, 38, 80, 22] };
+  const corrected = { name: 'Krapao, small', nutrients: [330, 19, 40, 11] };
+  const first = '2026-12-31';
+  const second = '2027-01-01';
+  await storage.log('saved', first, original, true);
+  await storage.log('other', second, original, false);
+  await assert.rejects(storage.updateLog('saved', second, corrected), /unavailable/);
+  await storage.updateLog('saved', first, corrected);
+  assert.deepEqual(await storage.listMeals(first), [{ id: 'saved', ...corrected }]);
+  failNextWrite();
+  await assert.rejects(storage.removeLog('saved', first), /failed after writing/);
+  await storage.removeLog('saved', first);
+  const reopened = createNutritionStorage(open);
+  assert.deepEqual(await reopened.listMeals(first), []);
+  assert.deepEqual(await reopened.listMeals(second), [{ id: 'other', ...original }]);
+  assert.deepEqual(await reopened.listFavorites(), [{ id: 'saved', ...original }]);
+});

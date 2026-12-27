@@ -30,7 +30,7 @@ export function readNutrients(values: string[]): Nutrients {
 export function normalizeIngredient(ingredient: Ingredient): Ingredient {
   const { referenceGrams } = ingredient;
   if (!Number.isFinite(referenceGrams) || referenceGrams <= 0) throw new RangeError('Enter a reference weight greater than zero.');
-  return { ...normalizeMeal(ingredient), referenceGrams };
+  return { ...normalizeMeal({ name: ingredient.name, nutrients: ingredient.nutrients }), referenceGrams };
 }
 
 export function weighIngredient(ingredient: Ingredient, grams: number): Nutrients {

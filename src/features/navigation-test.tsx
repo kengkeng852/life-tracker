@@ -62,6 +62,12 @@ jest.mock('../storage/local-nutrition', () => {
       mockMealRows.set(id, { ...meal, id, dateKey });
       if (favorite) mockMealFavorites.set(id, { ...meal, id });
     }),
+    updateLog: jest.fn(async (id: string, dateKey: string, meal: Meal) => {
+      if (mockMealRows.get(id)?.dateKey === dateKey) mockMealRows.set(id, { ...meal, id, dateKey });
+    }),
+    removeLog: jest.fn(async (id: string, dateKey: string) => {
+      if (mockMealRows.get(id)?.dateKey === dateKey) mockMealRows.delete(id);
+    }),
   } };
 });
 
@@ -371,6 +377,41 @@ test('uses the workout target only after a lifting save succeeds and restores re
   expect(screen.queryByText('Workout · Active')).toBeNull();
   expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
   expect(mockSavedCheckIns.size).toBe(0);
+});
+
+test('finds a favorite, corrects a past meal and confirms removal without changing the favorite', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 2, 12) });
+  const meal: MealEntry = { id: 'saved', name: 'Krapao', nutrients: [670, 38, 80, 22] };
+  mockMealFavorites.set(meal.id, meal);
+  mockMealFavorites.set('other', { id: 'other', name: 'Omelette', nutrients: [350, 15, 20, 22] });
+  mockMealRows.set(meal.id, { ...meal, dateKey: '2026-12-31' });
+  mockMealRows.set('today', { ...meal, id: 'today', dateKey: '2027-01-02' });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Today');
+  await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
+  await press('View day');
+  await press('Meal details, Krapao');
+  await press('Edit meal');
+  await fireEvent.changeText(screen.getByLabelText('Energy (kcal)'), '330');
+  await press('Save correction');
+  expect(await screen.findByText('330 kcal · 38 g protein')).toBeOnTheScreen();
+  expect(screen.getByText('1,670 left')).toBeOnTheScreen();
+  await press('Meal details, Krapao');
+  await press('Remove entry');
+  await press('Cancel');
+  expect(screen.getByRole('header', { name: 'Meal details' })).toBeOnTheScreen();
+  await press('Remove entry');
+  await press('Confirm remove');
+  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  await press('Log food');
+  await fireEvent.changeText(screen.getByLabelText('Find a favorite'), 'krap');
+  expect(screen.queryByRole('button', { name: 'Add Omelette' })).toBeNull();
+  await press('Add Krapao');
+  expect(await screen.findByText('670 kcal · 38 g protein')).toBeOnTheScreen();
+  expect(mockMealRows.get('today')?.nutrients).toEqual(meal.nutrients);
+  expect(mockMealFavorites.get('saved')).toEqual(meal);
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {
