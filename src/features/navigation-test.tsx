@@ -181,10 +181,13 @@ jest.mock('../storage/local-tasks', () => {
   };
 });
 
-function plannerDateButton(key: string) {
+function plannerDateLabel(key: string) {
   const date = new Date(key + 'T12:00:00');
-  const dateLabel = date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-  return screen.getByRole('button', { name: dateLabel });
+  return date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+}
+
+function plannerDateButton(key: string) {
+  return screen.getByRole('button', { name: plannerDateLabel(key) });
 }
 
 function habitWeekLabel(now: Date, offset: number) {
@@ -763,8 +766,9 @@ test('browses complete Monday to Sunday weeks and returns to Today with narrow l
     const day = (key: string) => plannerDateButton(key);
 
     const week = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'];
-    const dateButtons = screen.getAllByRole('button', { name: /\b20\d{2}\b/ })
-      .filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
+    const labels = week.map(plannerDateLabel);
+    const dateButtons = screen.getAllByRole('button')
+      .filter(({ props }) => labels.includes(props.accessibilityLabel) && typeof props.accessibilityState?.selected === 'boolean');
     expect(dateButtons).toEqual(week.map(day));
     expect(day('2026-12-30')).toBeSelected();
     expect(screen.getByText(day('2027-01-03').props.accessibilityLabel)).toBeOnTheScreen();
