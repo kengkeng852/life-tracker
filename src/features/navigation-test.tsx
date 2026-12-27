@@ -1,4 +1,4 @@
-import { screen, userEvent } from '@testing-library/react-native';
+import { fireEvent, screen, userEvent } from '@testing-library/react-native';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { renderRouter, testRouter } from 'expo-router/testing-library';
@@ -112,15 +112,17 @@ function plannerDateButton(key: string) {
   return screen.getByRole('button', { name: dateLabel });
 }
 
+function habitWeekLabel(now: Date, offset: number) {
+  const week = weekFor(now, offset);
+  const date = (day: Date) => day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return date(week[0].date) + ' to ' + date(week[6].date);
+}
+
 test('launches Habits and keeps the selected week and review when returning from Planner', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   const now = new Date();
   const tab = (name: string) => screen.getByRole('button', { name });
-  const weekLabel = (offset: number) => {
-    const week = weekFor(now, offset);
-    const date = (day: Date) => day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-    return date(week[0].date) + ' to ' + date(week[6].date);
-  };
+  const weekLabel = (offset: number) => habitWeekLabel(now, offset);
   await renderRouter('./src/app');
   const user = userEvent.setup();
   expect(screen).toHavePathname('/');
@@ -129,7 +131,7 @@ test('launches Habits and keeps the selected week and review when returning from
   expect(tab('Habits')).toBeSelected();
   expect(tab('Planner')).not.toBeSelected();
   const tabButtons = screen.getAllByRole('button').filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
-  expect(tabButtons).toHaveLength(3);
+  expect(tabButtons).toHaveLength(2);
 
   await user.press(screen.getByRole('button', { name: 'Previous week' }));
   await user.press(screen.getByRole('button', { name: 'Review week' }));
@@ -149,6 +151,54 @@ test('launches Habits and keeps the selected week and review when returning from
   expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
   expect(tab('Habits')).toBeSelected();
   expect(localCheckIns.load).toHaveBeenCalledTimes(1);
+});
+
+test('opens and dismisses More and returns to the selected week for its review', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const now = new Date();
+  expect(screen.getByLabelText(habitWeekLabel(now, 0))).toBeOnTheScreen();
+  await press('Previous week');
+  expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
+
+  expect(screen.queryByRole('button', { name: 'Backup' })).toBeNull();
+  await press('More');
+  expect(screen.getByRole('header', { name: 'More' })).toBeOnTheScreen();
+  expect(screen.queryByRole('header', { name: 'Habits' })).toBeNull();
+  await press('Close More');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+
+  await press('Planner');
+  await press('More');
+  await fireEvent.press(screen.getByTestId('more-backdrop', { includeHiddenElements: true }));
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  expect(screen).toHavePathname('/planner');
+
+  await press('More');
+  await fireEvent(screen.getByTestId('more-drawer'), 'requestClose');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  expect(screen).toHavePathname('/planner');
+
+  await press('More');
+  await fireEvent(screen.getByTestId('more-drawer-panel'), 'accessibilityEscape');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+
+  await press('More');
+  await press('Week review');
+  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
+  expect(screen).toHavePathnameWithParams('/');
+  await press('Back to habits');
+  expect(screen.queryByRole('header', { name: 'Week review' })).toBeNull();
+
+  await press('Stretch history');
+  expect(screen.getByRole('header', { name: 'Stretch history' })).toBeOnTheScreen();
+  await press('More');
+  await press('Week review');
+  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
 });
 
 test('moves a Planner event across New Year and deletes it only after confirmation', async () => {
@@ -570,6 +620,7 @@ test('exports the JSON through the share sheet and removes the temporary file wh
   await renderRouter('./src/app');
   const user = userEvent.setup();
 
+  await user.press(screen.getByRole('button', { name: 'More' }));
   await user.press(screen.getByRole('button', { name: 'Backup' }));
   expect(screen).toHavePathname('/backup');
   expect(screen.getByText(/Choose Save to Files/)).toBeOnTheScreen();
@@ -612,6 +663,7 @@ test('leaves data and mounted Habits alone after picker cancellation, malformed 
   restore.mockClear();
 
   await press('Review week');
+  await press('More');
   await press('Backup');
   jest.mocked(getDocumentAsync).mockResolvedValueOnce({ canceled: true, assets: null });
   jest.mocked(File).mockClear();
@@ -665,6 +717,7 @@ test('reloads previously mounted Habits, Planner, and All tasks after restoring 
     await localTasks.save('restored-task', { title: 'Pack sketchbook', dateKey: '2026-12-31', visibility: 'always', weekdayMask: 0 }, true);
     await localAppointments.save('restored-event', { title: 'Drawing class', dateKey: '2026-12-31', time: '15:00' }, true);
   });
+  await press('More');
   await press('Backup');
   await press('Restore backup');
   expect(restoreLocalBackup).toHaveBeenLastCalledWith(json);

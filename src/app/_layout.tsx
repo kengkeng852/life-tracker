@@ -1,11 +1,15 @@
-import { Tabs } from 'expo-router';
+import { router, Tabs, usePathname } from 'expo-router';
+import { BottomTabBar } from 'expo-router/js-tabs';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import { StatusBar } from 'expo-status-bar';
-import { useState } from 'react';
-import { StyleSheet, Text, useColorScheme } from 'react-native';
+import { useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RestoreContext } from '../features/backup/restore-context';
+import { WeekReviewContext, type WeekReviewRequest } from '../features/habits/week-review-context';
+import { MoreDrawer } from '../features/more/more-drawer';
+import { createMoreSwipeResponder } from '../features/more/more-swipe-responder';
 import { palettes } from '../theme/palette';
 
 export default function RootLayout() {
@@ -13,9 +17,18 @@ export default function RootLayout() {
   const colors = dark ? palettes.graphite : palettes.ink;
   const navigationTheme = dark ? DarkTheme : DefaultTheme;
   const [revision, setRevision] = useState(0);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [reviewRequest, setReviewRequest] = useState<WeekReviewRequest | null>(null);
+  const pathname = usePathname();
+  const moreSwipe = useMemo(() => createMoreSwipeResponder(pathname, () => setMoreOpen(true)), [pathname]);
 
   function onRestored() {
     setRevision((value) => value + 1);
+  }
+
+  function openWeekReview() {
+    setReviewRequest({ onOpened: () => setReviewRequest(null) });
+    router.navigate('/');
   }
 
   return (
@@ -31,25 +44,44 @@ export default function RootLayout() {
       },
     }}>
       <RestoreContext.Provider value={{ revision, onRestored }}>
-        <SafeAreaView edges={['top', 'left', 'right']} style={[styles.safeArea, { backgroundColor: colors.background }]}>
-          <StatusBar style={dark ? 'light' : 'dark'} />
-          <Tabs screenOptions={{
-            headerShown: false,
-            tabBarActiveTintColor: colors.text,
-            tabBarInactiveTintColor: colors.muted,
-            tabBarActiveBackgroundColor: colors.currentDay,
-            tabBarIcon: () => null,
-            tabBarIconStyle: styles.hiddenIcon,
-            tabBarLabelPosition: 'beside-icon',
-            tabBarLabel: ({ children, color, focused }) => (
-              <Text style={[styles.tabLabel, { color, fontWeight: focused ? '700' : '500' }]}>{children}</Text>
-            ),
-          }}>
-            <Tabs.Screen name="index" options={{ title: 'Habits', tabBarAccessibilityLabel: 'Habits' }} />
-            <Tabs.Screen name="planner" options={{ title: 'Planner', tabBarAccessibilityLabel: 'Planner' }} />
-            <Tabs.Screen name="backup" options={{ title: 'Backup', tabBarAccessibilityLabel: 'Backup' }} />
-          </Tabs>
-        </SafeAreaView>
+        <WeekReviewContext.Provider value={reviewRequest}>
+          <SafeAreaView edges={['top', 'left', 'right']} style={[styles.safeArea, { backgroundColor: colors.background }]}
+            accessibilityElementsHidden={moreOpen} importantForAccessibility={moreOpen ? 'no-hide-descendants' : 'auto'}
+            {...moreSwipe.panHandlers}>
+            <StatusBar style={dark ? 'light' : 'dark'} />
+            <Tabs tabBar={(props) => (
+              <View style={[styles.tabBar, { backgroundColor: colors.surface }]}>
+                <View style={styles.mainTabs}>
+                  <BottomTabBar {...props} />
+                </View>
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: moreOpen }}
+                  onPress={() => setMoreOpen(true)} style={({ pressed }) => [styles.moreTab, {
+                    borderColor: colors.border,
+                    paddingBottom: props.insets.bottom,
+                    backgroundColor: pressed ? colors.currentDay : colors.surface,
+                  }]}>
+                  <Text style={[styles.tabLabel, { color: colors.muted, fontWeight: '500' }]}>More</Text>
+                </Pressable>
+              </View>
+            )} screenOptions={{
+              headerShown: false,
+              tabBarActiveTintColor: colors.text,
+              tabBarInactiveTintColor: colors.muted,
+              tabBarActiveBackgroundColor: colors.currentDay,
+              tabBarIcon: () => null,
+              tabBarIconStyle: styles.hiddenIcon,
+              tabBarLabelPosition: 'beside-icon',
+              tabBarLabel: ({ children, color, focused }) => (
+                <Text style={[styles.tabLabel, { color, fontWeight: focused ? '700' : '500' }]}>{children}</Text>
+              ),
+            }}>
+              <Tabs.Screen name="index" options={{ title: 'Habits', tabBarAccessibilityLabel: 'Habits' }} />
+              <Tabs.Screen name="planner" options={{ title: 'Planner', tabBarAccessibilityLabel: 'Planner' }} />
+              <Tabs.Screen name="backup" options={{ title: 'Backup', href: null }} />
+            </Tabs>
+          </SafeAreaView>
+        </WeekReviewContext.Provider>
+        {moreOpen && <MoreDrawer colors={colors} onClose={() => setMoreOpen(false)} onOpenWeekReview={openWeekReview} />}
       </RestoreContext.Provider>
     </ThemeProvider>
   );
@@ -57,6 +89,9 @@ export default function RootLayout() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1 },
+  tabBar: { flexDirection: 'row' },
+  mainTabs: { flex: 2 },
+  moreTab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth },
   hiddenIcon: { display: 'none' },
   tabLabel: { fontSize: 15, textAlign: 'center' },
 });
