@@ -1,0 +1,59 @@
+import { parseLocalDate } from '../dates/local-date.ts';
+import { normalizeMeal, type Meal, type MealEntry } from '../features/nutrition/meal.ts';
+import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './planner-database.ts';
+
+type StoredMeal = { id: string; meal: string };
+
+function readMeals(rows: StoredMeal[]): MealEntry[] {
+  return rows.map(({ id, meal }) => ({ ...(JSON.parse(meal) as Meal), id }));
+}
+
+export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
+  const database = preparePlannerTable(open, `
+    CREATE TABLE IF NOT EXISTS meal_favorites (
+      id TEXT PRIMARY KEY NOT NULL,
+      name_key TEXT NOT NULL UNIQUE,
+      meal TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS meal_logs (
+      id TEXT PRIMARY KEY NOT NULL,
+      date_key TEXT NOT NULL,
+      meal TEXT NOT NULL,
+      favorite_name_key TEXT
+    );
+    CREATE INDEX IF NOT EXISTS meal_logs_by_day ON meal_logs (date_key);
+    CREATE TRIGGER IF NOT EXISTS save_meal_favorite AFTER INSERT ON meal_logs
+    WHEN NEW.favorite_name_key IS NOT NULL
+    BEGIN
+      INSERT INTO meal_favorites (id, name_key, meal) VALUES (NEW.id, NEW.favorite_name_key, NEW.meal);
+    END;
+  `);
+
+  return {
+    prepareDatabase: database,
+    async newId() { return newPlannerId(await database()); },
+    async listMeals(dateKey: string) {
+      return readMeals(await (await database()).getAllAsync<StoredMeal>(
+        'SELECT id, meal FROM meal_logs WHERE date_key = ? ORDER BY rowid DESC', dateKey));
+    },
+    async listFavorites() {
+      return readMeals(await (await database()).getAllAsync<StoredMeal>(
+        'SELECT id, meal FROM meal_favorites ORDER BY name_key'));
+    },
+    async log(id: string, dateKey: string, meal: Meal, favorite: boolean) {
+      if (!parseLocalDate(dateKey)) throw new RangeError('Choose a valid meal date.');
+      const values = normalizeMeal(meal);
+      const nameKey = favorite ? values.name.normalize('NFC').toLowerCase() : '';
+      const db = await database();
+      const { changes } = await db.runAsync(`
+        INSERT INTO meal_logs (id, date_key, meal, favorite_name_key)
+        SELECT ?, ?, ?, NULLIF(? ->> '$', '')
+        WHERE NOT EXISTS (SELECT 1 FROM meal_favorites WHERE name_key = ? ->> '$' AND id <> ?)
+        ON CONFLICT (id) DO NOTHING
+      `, id, dateKey, JSON.stringify(values), JSON.stringify(nameKey), JSON.stringify(nameKey), id);
+      if (changes === 0 && !(await db.getAllAsync('SELECT 1 FROM meal_logs WHERE id = ?', id)).length) {
+        throw new RangeError('A favorite with that name already exists.');
+      }
+    },
+  };
+}

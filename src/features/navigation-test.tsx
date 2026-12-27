@@ -15,6 +15,7 @@ import { localNotes } from '../storage/local-notes';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
 import type { Note, NoteFolder } from './notes/note';
+import type { Meal, MealEntry } from './nutrition/meal';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
@@ -22,12 +23,29 @@ const mockAppointmentRows = new Map<string, Appointment>();
 const mockTaskRows = new Map<string, TaskDraft & { id: string; completedOn?: string | null; marks?: Set<string> }>();
 const mockNoteRows = new Map<string, Note>();
 const mockFolderRows = new Map<string, NoteFolder>();
+const mockMealRows = new Map<string, MealEntry & { dateKey: string }>();
+const mockMealFavorites = new Map<string, MealEntry>();
 
 beforeEach(() => {
   mockAppointmentRows.clear();
   mockTaskRows.clear();
   mockNoteRows.clear();
   mockFolderRows.clear();
+  mockMealRows.clear();
+  mockMealFavorites.clear();
+});
+
+jest.mock('../storage/local-nutrition', () => {
+  let sequence = 0;
+  return { localNutrition: {
+    listMeals: jest.fn(async (dateKey: string) => [...mockMealRows.values()].filter((row) => row.dateKey === dateKey)),
+    listFavorites: jest.fn(async () => [...mockMealFavorites.values()]),
+    newId: jest.fn(async () => String(++sequence)),
+    log: jest.fn(async (id: string, dateKey: string, meal: Meal, favorite: boolean) => {
+      mockMealRows.set(id, { ...meal, id, dateKey });
+      if (favorite) mockMealFavorites.set(id, { ...meal, id });
+    }),
+  } };
 });
 
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
@@ -161,7 +179,7 @@ test('launches Habits and keeps the selected week and review when returning from
   expect(tab('Habits')).toBeSelected();
   expect(tab('Planner')).not.toBeSelected();
   const tabButtons = screen.getAllByRole('button').filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
-  expect(tabButtons).toHaveLength(2);
+  expect(tabButtons).toHaveLength(3);
 
   await user.press(screen.getByRole('button', { name: 'Previous week' }));
   await user.press(screen.getByRole('button', { name: 'Review week' }));
@@ -181,6 +199,30 @@ test('launches Habits and keeps the selected week and review when returning from
   expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
   expect(tab('Habits')).toBeSelected();
   expect(localCheckIns.load).toHaveBeenCalledTimes(1);
+});
+
+test('logs known nutrients and repeats a favorite with one tap in the picker', async () => {
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Nutrition');
+  expect(screen).toHavePathname('/nutrition');
+  await screen.findByText('No meals logged for this day.');
+  await press('Log food');
+  await press('Enter known totals');
+  await press('Log meal');
+  expect(screen.getByRole('alert')).toBeOnTheScreen();
+  await fireEvent.changeText(screen.getByLabelText('Meal name'), 'Krapao');
+  for (const [label, value] of [['Energy (kcal)', '670.25'], ['Protein (g)', '38.3'], ['Carbs (g)', '80'], ['Fat (g)', '22']]) {
+    await fireEvent.changeText(screen.getByLabelText(label), value);
+  }
+  await user.press(screen.getByRole('checkbox'));
+  await press('Log meal');
+  expect(await screen.findByText('Krapao')).toBeOnTheScreen();
+  await press('Log food');
+  await press('Add Krapao');
+  expect(await screen.findAllByText('Krapao')).toHaveLength(2);
+  expect([...mockMealRows.values()].map(({ nutrients }) => nutrients)).toEqual([[670.25, 38.3, 80, 22], [670.25, 38.3, 80, 22]]);
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {
@@ -498,7 +540,7 @@ test('browses complete Monday to Sunday weeks and returns to Today with narrow l
     const day = (key: string) => plannerDateButton(key);
 
     const week = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'];
-    const dateButtons = screen.getAllByRole('button', { name: /^(?!Habits$|Planner$|Backup$)/ })
+    const dateButtons = screen.getAllByRole('button', { name: /\b20\d{2}\b/ })
       .filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
     expect(dateButtons).toEqual(week.map(day));
     expect(day('2026-12-30')).toBeSelected();
