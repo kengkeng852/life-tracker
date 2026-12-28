@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
 import { useToday } from '../../dates/use-today';
+import { localNutrition } from '../../storage/local-nutrition';
 import { localCheckIns } from '../../storage/localCheckIns';
 import { palettes } from '../../theme/palette';
 import { createCheckInSession } from './checkInSession';
@@ -12,7 +13,7 @@ import { type HabitDraft, type HabitLifecycleChange, habitScheduleStart } from '
 import { HabitManagement, type ManagementPanel } from './HabitManagement';
 import { HabitMonthOverview } from './HabitMonthOverview';
 import { HabitReminders } from './HabitReminders';
-import { liftingWeek, weeklyLiftingGoal } from './lifting';
+import { liftingId, liftingWeek, weeklyLiftingGoal } from './lifting';
 import { LiftingPlans } from './lifting-plans';
 import { localHabitReminders } from './local-habit-reminders';
 import { formatQuantityAmount, formatQuantityProgress, isQuantityAmount } from './quantity';
@@ -23,7 +24,14 @@ const horizontalPadding = 20;
 type Day = ReturnType<typeof weekFor>[number];
 
 export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?: WeekReviewRequest | null } = {}) {
-  const [session] = useState(() => createCheckInSession(localCheckIns));
+  const [session] = useState(() => createCheckInSession({
+    ...localCheckIns,
+    async save(change) {
+      // Preserve pre-upgrade lifting history before a completion or undo can change it.
+      if (change.habitId === liftingId) await localNutrition.prepareTargets();
+      return localCheckIns.save(change);
+    },
+  }));
   const storage = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getServerSnapshot);
   useEffect(() => {
     void session.load();

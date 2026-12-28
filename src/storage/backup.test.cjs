@@ -12,6 +12,9 @@ const { createMoneyStorage } = require('./money-storage.ts');
 const { createNoteStorage } = require('./note-storage.ts');
 const { createNutritionStorage } = require('./nutrition-storage.ts');
 const { createTaskStorage } = require('./task-storage.ts');
+const { defaultTargets } = require('../features/nutrition/targets.ts');
+const { catalogMeal, findThaiFoods } = require('../features/nutrition/thai-foods.ts');
+const { localDateKey } = require('../dates/local-date.ts');
 
 function fixture(t, directory, { truncateTextBindings = false } = {}) {
   const connections = [];
@@ -83,6 +86,10 @@ const seedSchedules = [
   { habit_id: 'stretch', effective_from: '0000-01-01', weekday_mask: 127 },
 ];
 const emptyQuantities = { settings: [], targets: [], entries: [] };
+const emptyNutrition = {
+  logs: [], favorites: [], ingredients: [], plans: [], targets: null,
+  baseline: { defaults: defaultTargets, legacy: null }, dayModes: [],
+};
 
 const firstDay = '2027-12-31';
 const nextDay = '2028-01-01';
@@ -129,7 +136,7 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
   const source = fixture(t);
   await populateFixture(source);
   assert.deepEqual(JSON.parse(await source.exportJson()), {
-    version: 5,
+    version: 6,
     habitQuantities: emptyQuantities,
     habits: {
       habits: [...seedHabits, { id: 'habit-z', label: 'Café', name_key: 'café', archived: 1 }],
@@ -159,7 +166,7 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
         { id: unfiledNote.id, text: unfiledNote.text, date_key: nextDay, created_at: unfiledNote.createdAt, folder_id: null },
       ],
     },
-    nutrition: { logs: [], favorites: [], ingredients: [], plans: [], targets: null },
+    nutrition: emptyNutrition,
     money: { entries: [expense, income].map(({ dateKey, ...entry }) => ({ ...entry, date_key: dateKey })) },
   });
 });
@@ -167,12 +174,12 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
 test('initializes unused databases and exports arrays for empty tables', async (t) => {
   const { exportJson, habitsDb } = fixture(t);
   assert.deepEqual(JSON.parse(await exportJson()), {
-    version: 5,
+    version: 6,
     habitQuantities: emptyQuantities,
     habits: { habits: seedHabits, schedules: seedSchedules, checkIns: [] },
     planner: { tasks: [], taskOccurrences: [], appointments: [] },
     notes: { folders: [], notes: [] },
-    nutrition: { logs: [], favorites: [], ingredients: [], plans: [], targets: null },
+    nutrition: emptyNutrition,
     money: { entries: [] },
   });
   habitsDb.db.exec('DELETE FROM habit_schedules; DELETE FROM habits;');
@@ -257,15 +264,19 @@ test('restores the complete export over pristine seeds and preserves data after 
   await source.habits.saveHabit({ id: 'stretch', creating: true, label: 'Mobility', from: leapDay, weekdayMask: 127 });
   const ingredient = { name: 'Oats', referenceGrams: 100, nutrients: [380, 13, 68, 7] };
   const meal = { name: 'Training oats', nutrients: [190, 6.5, 34, 3.5], parts: [{ ...ingredient, grams: 50 }] };
-  const targets = { rest: [1900, 115, 220, 60], workout: [2200, 145, 250, 70] };
+  const targets = { rest: [1900, 115, 220, 60], weights: [2200, 145, 250, 70], cardio: [2100, 130, 245, 65] };
   await source.nutrition.saveIngredient('oats', ingredient);
   await source.nutrition.log('training-oats', nextDay, meal, true);
   await source.nutrition.savePlan('next-training', leapDay);
   await source.nutrition.saveTargets(targets);
+  await source.nutrition.saveDayMode(firstDay, 'rest');
+  await source.nutrition.saveDayMode(nextDay, 'weights');
+  await source.nutrition.saveDayMode(leapDay, 'cardio');
   const backup = await source.exportJson();
   const directory = fixtureDirectory(t);
   const target = fixture(t, directory, { truncateTextBindings: true });
   assert.deepEqual((await target.habits.load()).habits.map(({ id }) => id), seedHabits.map(({ id }) => id));
+  assert.deepEqual(await target.nutrition.readTargets(), defaultTargets);
   await target.restoreJson(backup);
   target.close();
 
@@ -283,6 +294,9 @@ test('restores the complete export over pristine seeds and preserves data after 
   assert.deepEqual(await reopened.nutrition.listIngredients(), [{ id: 'oats', ...ingredient }]);
   assert.deepEqual((await reopened.nutrition.listPlans(leapDay)).map((plan) => ({ ...plan })), [{ id: 'next-training', dateKey: leapDay }]);
   assert.deepEqual(await reopened.nutrition.readTargets(), targets);
+  assert.deepEqual((await reopened.nutrition.readPlanning(firstDay)).day, { mode: 'rest', target: targets.rest });
+  assert.deepEqual((await reopened.nutrition.readPlanning(nextDay)).day, { mode: 'weights', target: targets.weights });
+  assert.deepEqual((await reopened.nutrition.readPlanning(leapDay)).day, { mode: 'cardio', target: targets.cardio });
   assert.deepEqual(await reopened.money.list(firstDay, nextDay), [income, expense]);
   await reopened.notes.update(filedNote.id, filedNote.text, null);
   assert.deepEqual(await reopened.notes.list(), [unfiledNote, { ...filedNote, folderId: null }]);
@@ -328,6 +342,29 @@ test('restores quantity settings, target history and exact undo state, and count
   assert.deepEqual(JSON.parse(await reopened.exportJson()).habitQuantities, emptyQuantities);
 });
 
+test('restores USDA provenance on edited meals and their independent favorites', async (t) => {
+  const source = fixture(t, fixtureDirectory(t));
+  const [food] = findThaiFoods('nam pla');
+  const original = catalogMeal(food, 16);
+  await source.nutrition.log('sourced-food', firstDay, original, true);
+  const edited = { ...original, name: 'Fish sauce for dinner', source: { ...original.source, edited: true } };
+  await source.nutrition.updateLog('sourced-food', firstDay, edited);
+  const json = await source.exportJson();
+  const directory = fixtureDirectory(t);
+  const target = fixture(t, directory);
+  for (const invalidSource of [null, { ...original.source, grams: 0 }, { ...original.source, edited: 'yes' }]) {
+    const invalid = JSON.parse(json);
+    invalid.nutrition.logs[0].meal.source = invalidSource;
+    await assert.rejects(target.restoreJson(JSON.stringify(invalid)), /meal log/);
+  }
+  await target.restoreJson(json);
+  target.close();
+  const reopened = fixture(t, directory);
+  assert.deepEqual(await reopened.nutrition.listMeals(firstDay), [{ id: 'sourced-food', ...edited }]);
+  assert.deepEqual(await reopened.nutrition.listFavorites(), [{ id: 'sourced-food', ...original }]);
+  assert.equal(await reopened.exportJson(), json);
+});
+
 test('restores a version 1 backup without Notes into a clean installation', async (t) => {
   const source = fixture(t);
   await populateFixture(source);
@@ -336,23 +373,26 @@ test('restores a version 1 backup without Notes into a clean installation', asyn
   await target.restoreJson(legacy);
   const exported = await target.exportJson();
   assert.equal(versionOneBackup(exported), legacy);
-  assert.equal(JSON.parse(exported).version, 5);
+  assert.equal(JSON.parse(exported).version, 6);
   assert.deepEqual(JSON.parse(exported).notes, { folders: [], notes: [] });
 });
 
-test('restores versions 2 to 4 without sections introduced in later backups', async (t) => {
+test('restores versions 2 to 5 with frozen legacy targets and their original sections', async (t) => {
   const source = fixture(t);
   await populateFixture(source);
   const ingredient = { name: 'Berry\0mix', referenceGrams: 100, nutrients: [32, 0.7, 7.7, 0.3] };
   const meal = { name: 'Smoothie', nutrients: [16, 0.35, 3.85, 0.15], parts: [{ ...ingredient, grams: 50 }] };
-  const targets = { rest: [2000, 120, 230, 65], workout: [2300, 140, 270, 75] };
+  const targets = { rest: [1900, 110, 210, 60], workout: [2250, 140, 260, 70] };
+  const migratedTargets = { rest: targets.rest, weights: targets.workout, cardio: defaultTargets.cardio };
+  const historicalLift = '2020-01-01';
+  await source.habits.save({ dateKey: historicalLift, habitId: 'lifting', done: true });
   await source.nutrition.saveIngredient('ingredient', ingredient);
   await source.nutrition.log('meal', firstDay, meal, true);
   await source.nutrition.log('repeat', nextDay, meal, false);
   await source.nutrition.savePlan('plan', nextDay);
-  await source.nutrition.saveTargets(targets);
   const json = await source.exportJson();
   const { habitQuantities, nutrition, money, ...old } = JSON.parse(json);
+  const legacyNutrition = { logs: nutrition.logs, favorites: nutrition.favorites, ingredients: nutrition.ingredients, plans: nutrition.plans, targets };
   assert.deepEqual(nutrition.logs[0].meal, meal);
   const legacy = JSON.stringify({ ...old, version: 2 });
   const legacyTarget = fixture(t, fixtureDirectory(t));
@@ -363,13 +403,31 @@ test('restores versions 2 to 4 without sections introduced in later backups', as
 
   const directory = fixtureDirectory(t);
   const target = fixture(t, directory, { truncateTextBindings: true });
-  await target.restoreJson(JSON.stringify({ ...old, nutrition, version: 3 }));
+  await target.restoreJson(JSON.stringify({ ...old, nutrition: legacyNutrition, version: 3 }));
   target.close();
   const reopened = fixture(t, directory);
-  assert.deepEqual(JSON.parse(await reopened.exportJson()), { ...old, habitQuantities, nutrition, version: 5, money: { entries: [] } });
-  const versionFourTarget = fixture(t, fixtureDirectory(t));
-  await versionFourTarget.restoreJson(JSON.stringify({ ...old, nutrition, money, version: 4 }));
-  assert.equal(await versionFourTarget.exportJson(), json);
+  const restoredThree = JSON.parse(await reopened.exportJson());
+  assert.deepEqual(restoredThree.money, { entries: [] });
+  assert.deepEqual(restoredThree.habitQuantities, emptyQuantities);
+  assert.deepEqual(restoredThree.nutrition.targets, migratedTargets);
+  assert.equal(restoredThree.version, 6);
+  for (const version of [4, 5]) {
+    const target = fixture(t, fixtureDirectory(t));
+    await target.restoreJson(JSON.stringify({ ...old, nutrition: legacyNutrition, money, version, ...(version === 5 ? { habitQuantities } : {}) }));
+    const restored = JSON.parse(await target.exportJson());
+    assert.deepEqual(restored, { ...restoredThree, money });
+    assert.deepEqual((await target.nutrition.readPlanning(historicalLift)).day, { mode: 'weights', target: targets.workout });
+    assert.deepEqual((await target.nutrition.readPlanning(localDateKey(new Date()))).day, { mode: 'rest', target: targets.rest });
+    await target.habits.save({ dateKey: historicalLift, habitId: 'lifting', done: false });
+    await target.nutrition.saveTargets(defaultTargets);
+    assert.deepEqual((await target.nutrition.readPlanning(historicalLift)).day, { mode: 'weights', target: targets.workout });
+    if (version === 5) {
+      const migrated = fixture(t, fixtureDirectory(t));
+      await migrated.restoreJson(await target.exportJson());
+      assert.deepEqual((await migrated.nutrition.readPlanning(historicalLift)).day, { mode: 'weights', target: targets.workout });
+      assert.equal((await migrated.habits.completedLifting(historicalLift)).size, 0);
+    }
+  }
   assert.deepEqual(await reopened.nutrition.listIngredients(), [{ id: 'ingredient', ...ingredient }]);
   assert.deepEqual(await reopened.nutrition.listFavorites(), [{ id: 'meal', ...meal }]);
   assert.deepEqual(await reopened.nutrition.listMeals(nextDay), [{ id: 'repeat', ...meal }]);
@@ -460,6 +518,10 @@ test('rejects malformed backups before opening either store', async (t) => {
     (data) => { data.nutrition.logs = [{ id: 'bad', date_key: firstDay, meal: { name: 'Lunch', nutrients: [10, 0, -1, 0] } }]; },
     (data) => { data.nutrition.plans = [{ id: 'a', date_key: firstDay }, { id: 'b', date_key: firstDay }]; },
     (data) => { data.nutrition.targets = { rest: [0, 0, 0, 0], workout: [1, 1, 1, 1] }; },
+    (data) => { delete data.nutrition.baseline; },
+    (data) => { data.nutrition.baseline.legacy = { before: firstDay, targets: { rest: [1, 1, 1, 1], workout: [2, 2, 2, 2] }, lifted: [firstDay] }; },
+    (data) => { data.nutrition.dayModes = [{ date_key: firstDay, mode: 'workout' }]; },
+    (data) => { data.nutrition.dayModes = [{ date_key: firstDay, mode: 'rest' }, { date_key: firstDay, mode: 'weights' }]; },
     (data) => { delete data.money; },
     (data) => { delete data.money.entries; },
     (data) => { data.money.entries[0].id = ' '; },
@@ -523,12 +585,14 @@ test('protects an installation containing only a note or a folder from current a
 test('protects Money-only installations from current and legacy backups', async (t) => {
   const source = fixture(t);
   const current = await source.exportJson();
-  const { money, habitQuantities, ...legacy } = JSON.parse(current);
+  const { money, habitQuantities, nutrition: { baseline, dayModes, ...nutrition }, ...legacy } = JSON.parse(current);
   assert.deepEqual(money.entries, []);
   assert.deepEqual(habitQuantities, emptyQuantities);
   const target = fixture(t, fixtureDirectory(t), { truncateTextBindings: true });
   await target.money.add(expense);
-  for (const json of [current, JSON.stringify({ ...legacy, version: 3 })]) {
+  assert.deepEqual(baseline, emptyNutrition.baseline);
+  assert.deepEqual(dayModes, []);
+  for (const json of [current, JSON.stringify({ ...legacy, nutrition, version: 3 })]) {
     await assert.rejects(target.restoreJson(json), RestoreRequiresCleanInstallationError);
     assert.deepEqual(await target.money.list(firstDay), [expense]);
   }
@@ -542,6 +606,7 @@ test('rejects each populated target without overwriting its saved data', async (
     ({ habits }) => habits.save({ dateKey: firstDay, habitId: 'lifting', done: true }),
     ({ tasks }) => tasks.save('local', { title: 'Keep this task', dateKey: firstDay }, true),
     ({ appointments }) => appointments.save('local', { title: 'Keep this event', dateKey: leapDay, time: '13:20' }, true),
+    ({ nutrition }) => nutrition.saveDayMode(firstDay, 'rest'),
   ]) {
     const target = fixture(t, fixtureDirectory(t));
     await occupy(target);

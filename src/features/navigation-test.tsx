@@ -20,7 +20,7 @@ import { localCheckIns } from '../storage/localCheckIns';
 import { palettes } from '../theme/palette';
 import type { Note, NoteFolder } from './notes/note';
 import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
-import type { NutritionTargets } from './nutrition/targets';
+import type { NutritionMode, NutritionTargets, TargetBaseline } from './nutrition/targets';
 import type { Transaction } from './money/transaction';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
@@ -33,11 +33,14 @@ const mockMealRows = new Map<string, MealEntry & { dateKey: string }>();
 const mockMealFavorites = new Map<string, MealEntry>();
 const mockIngredients = new Map<string, SavedIngredient>();
 const mockLiftingPlans = new Map<string, string>();
+const mockDayModes = new Map<string, NutritionMode>();
 const mockHabitReminderRequests: boolean[] = [];
 const mockHabitReminderQueue = new Map<string, Date>();
 let mockHabitReminderSettings: { time: string | null; skippedDate: string | null; queuedIds: readonly string[] } | null;
 let mockHabitReminderPermission: boolean;
 let mockTargets: NutritionTargets | undefined;
+let mockTargetBaseline: TargetBaseline | undefined;
+let mockLocalPresets: NutritionTargets | null;
 let mockSavedCheckIns: CheckIns;
 const mockMoneyEntries = new Map<string, Transaction>();
 let mockMoneySequence = 0;
@@ -55,11 +58,14 @@ beforeEach(() => {
   mockMealFavorites.clear();
   mockIngredients.clear();
   mockLiftingPlans.clear();
+  mockDayModes.clear();
   mockHabitReminderRequests.length = 0;
   mockHabitReminderQueue.clear();
   mockHabitReminderSettings = null;
   mockHabitReminderPermission = false;
   mockTargets = undefined;
+  mockTargetBaseline = undefined;
+  mockLocalPresets = null;
   mockSavedCheckIns = new Map();
   mockMoneyEntries.clear();
   mockMoneySequence = 0;
@@ -82,12 +88,30 @@ jest.mock('../storage/local-money', () => ({ localMoney: {
 
 jest.mock('../storage/local-nutrition', () => {
   let sequence = 0;
-  return { localNutrition: {
+  const { localDateKey } = jest.requireActual<typeof import('../dates/local-date')>('../dates/local-date');
+  const { defaultTargets, legacyBaseline } = jest.requireActual<typeof import('./nutrition/targets')>('./nutrition/targets');
+  function prepareTargets() {
+    const lifted = Array.from(mockSavedCheckIns).flatMap(([date, ids]) => ids.has('lifting') ? [date] : []);
+    mockTargetBaseline ??= legacyBaseline(localDateKey(new Date()), null, lifted);
+    return mockTargetBaseline;
+  }
+  return { get configuredNutritionPresets() { return mockLocalPresets; }, localNutrition: {
+    prepareTargets: jest.fn(async () => { prepareTargets(); }),
     listMeals: jest.fn(async (dateKey: string) => [...mockMealRows.values()].filter((row) => row.dateKey === dateKey)),
     listFavorites: jest.fn(async () => [...mockMealFavorites.values()]),
     listIngredients: jest.fn(async () => [...mockIngredients.values()]),
     saveIngredient: jest.fn(async (id: string, ingredient: Ingredient) => { mockIngredients.set(id, { ...ingredient, id }); }),
-    readTargets: jest.fn(async () => mockTargets ?? jest.requireActual('./nutrition/targets').defaultTargets),
+    readPlanning: jest.fn(async (dateKey: string) => {
+      const targets: NutritionTargets = mockTargets ?? defaultTargets;
+      const { legacy } = prepareTargets();
+      const savedMode = mockDayModes.get(dateKey) ?? null;
+      if (!savedMode && legacy && dateKey < legacy.before && legacy.lifted.includes(dateKey)) {
+        return { targets, savedMode, day: { mode: 'weights', target: legacy.targets.workout } };
+      }
+      const mode = savedMode ?? 'rest';
+      return { targets, savedMode, day: { mode, target: targets[mode] } };
+    }),
+    saveDayMode: jest.fn(async (dateKey: string, mode: NutritionMode) => { mockDayModes.set(dateKey, mode); }),
     saveTargets: jest.fn(async (targets: NutritionTargets) => { mockTargets = targets; }),
     listPlans: jest.fn(async (first: string, last = first) => [...mockLiftingPlans].flatMap(([id, dateKey]) =>
       dateKey >= first && dateKey <= last ? [{ id, dateKey }] : [])),
@@ -712,10 +736,12 @@ test('jumps across a month boundary, edits Nutrition targets and returns to Toda
   expect(screen.getByText('200 kcal from protein')).toBeOnTheScreen();
   await press('Targets');
   await fireEvent.changeText(screen.getByLabelText('Rest Energy (kcal)'), '900');
-  await fireEvent.changeText(screen.getByLabelText('Workout Energy (kcal)'), '1200');
+  await fireEvent.changeText(screen.getByLabelText('Weights Energy (kcal)'), '1200');
+  await fireEvent.changeText(screen.getByLabelText('Run / incline walk Energy (kcal)'), '1050');
   await press('Save targets');
   expect(await screen.findByText('Goal met')).toBeOnTheScreen();
-  expect(mockTargets?.workout[0]).toBe(1200);
+  expect(mockTargets?.weights[0]).toBe(1200);
+  expect(mockTargets?.cardio[0]).toBe(1050);
   await press('Next day');
   expect(screen.getByRole('button', { name: '2027-01-01' })).toBeOnTheScreen();
   await press('2027-01-01');
@@ -724,7 +750,7 @@ test('jumps across a month boundary, edits Nutrition targets and returns to Toda
   expect(screen.getByRole('button', { name: 'Next day' })).toBeDisabled();
 });
 
-test('shows a planned workout against the rest allowance and moves it to another date from Habits', async () => {
+test('shows a lifting plan alongside one manual target and moves the plan through Habits', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   await renderRouter('./src/app');
   const user = userEvent.setup();
@@ -732,8 +758,9 @@ test('shows a planned workout against the rest allowance and moves it to another
   await press('Lifting, 0 of 3 sessions');
   await press('Plan lifting, 2026-12-30');
   await press('Nutrition');
-  expect(await screen.findByText('Workout · Planned')).toBeOnTheScreen();
-  expect(screen.getByText('Rest · Active')).toBeOnTheScreen();
+  expect(await screen.findByText('Lifting planned in Habits')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
+  expect(screen.queryByText('of 2,300 kcal')).toBeNull();
   await press('Habits');
   await press('Move lifting, 2026-12-30');
   await fireEvent.changeText(screen.getByLabelText('New lifting date'), '2026-12-31');
@@ -741,16 +768,18 @@ test('shows a planned workout against the rest allowance and moves it to another
   await press('Move lifting, 2026-12-31');
   await press('Cancel move');
   await press('Nutrition');
-  expect(await screen.findByText('Rest · Active')).toBeOnTheScreen();
-  expect(screen.queryByText('Workout · Planned')).toBeNull();
+  expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
+  expect(screen.queryByText('Lifting planned in Habits')).toBeNull();
   await press('Today');
   await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
   await press('View day');
-  expect(await screen.findByText('Workout · Planned')).toBeOnTheScreen();
+  expect(await screen.findByText('Lifting planned in Habits')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Log food' })).toBeDisabled();
 });
 
-test('uses the workout target only after a lifting save succeeds and restores rest after undo', async () => {
+test('keeps a manual Nutrition choice through Habits lifting save, retry and undo', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   jest.mocked(localCheckIns.save).mockRejectedValueOnce(new Error('Offline write failed'));
   mockMealRows.set('lunch', { id: 'lunch', dateKey: '2026-12-30', name: 'Lunch', nutrients: [900, 50, 85, 34] });
@@ -760,23 +789,333 @@ test('uses the workout target only after a lifting save succeeds and restores re
   await press('Mark done, lifting, today');
   expect(await screen.findByRole('button', { name: 'Retry save' })).toBeOnTheScreen();
   await press('Nutrition');
-  expect(await screen.findByText('Rest · Active')).toBeOnTheScreen();
-  expect(screen.queryByText('Workout · Active')).toBeNull();
+  expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
+  expect(screen.queryByText('Lifting logged in Habits')).toBeNull();
+  jest.mocked(localCheckIns.save).mockClear();
+  jest.mocked(localNutrition.log).mockClear();
+  await user.press(screen.getByRole('radio', { name: 'Run / incline walk' }));
+  expect(await screen.findByText('of 130 g')).toBeOnTheScreen();
+  expect(localCheckIns.save).not.toHaveBeenCalled();
+  expect(localNutrition.log).not.toHaveBeenCalled();
   await press('Habits');
   await press('Retry save');
   expect(await screen.findByRole('button', { name: 'Lifting, 1 of 3 sessions' })).toBeOnTheScreen();
   await press('Nutrition');
-  expect(await screen.findByText('Workout · Active')).toBeOnTheScreen();
-  expect(screen.getByText('of 140 g')).toBeOnTheScreen();
+  expect(await screen.findByText('Lifting logged in Habits')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Run / incline walk' })).toBeChecked();
+  expect(screen.getByText('of 130 g')).toBeOnTheScreen();
   expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
   await press('Habits');
   await press('Undo, lifting, today');
   expect(await screen.findByRole('button', { name: 'Lifting, 0 of 3 sessions' })).toBeOnTheScreen();
   await press('Nutrition');
-  expect(await screen.findByText('Rest · Active')).toBeOnTheScreen();
-  expect(screen.queryByText('Workout · Active')).toBeNull();
+  expect(await screen.findByText('of 130 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Run / incline walk' })).toBeChecked();
+  expect(screen.queryByText('Lifting logged in Habits')).toBeNull();
   expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
   expect(mockSavedCheckIns.size).toBe(0);
+});
+
+test('starts manual Nutrition modes at app launch without local presets', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 23, 58) });
+  mockSavedCheckIns = new Map([['2026-12-29', new Set(['lifting'])]]);
+  const prepare = jest.mocked(localNutrition.prepareTargets);
+  prepare.mockClear();
+  await renderRouter('./src/app');
+  const preparedAtLaunch = prepare.mock.calls.length;
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+
+  await press('Mark done, lifting, today');
+  expect(mockSavedCheckIns.get('2026-12-30')).toContain('lifting');
+  expect(screen).toHavePathname('/');
+  await act(() => { jest.advanceTimersByTime(180_000); });
+  await press('Nutrition');
+  expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
+  await press('Previous day');
+  expect(await screen.findByText('Lifting logged in Habits')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
+  expect(screen.getByText('of 120 g')).toBeOnTheScreen();
+  await press('Previous day');
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(preparedAtLaunch).toBe(1);
+});
+
+test('keeps other Habits available while Nutrition migration fails and preserves a past lift on retry', async () => {
+  const today = new Date(2026, 11, 30, 12);
+  const pastDay = new Date(2026, 11, 29, 12);
+  const shortDate = (date: Date) => date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  jest.useFakeTimers({ now: today });
+  mockSavedCheckIns = new Map([['2026-12-29', new Set(['lifting'])]]);
+  const prepare = jest.mocked(localNutrition.prepareTargets);
+  prepare.mockRejectedValueOnce(new Error('Could not open Nutrition'));
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+
+  await user.press(screen.getByRole('checkbox', { name: `Stretch, ${shortDate(today)}, Open` }));
+  expect(screen.getByRole('checkbox', { name: `Stretch, ${shortDate(today)}, Done` })).toBeChecked();
+  await press('Lifting, 1 of 3 sessions');
+  prepare.mockRejectedValueOnce(new Error('Could not open Nutrition'));
+  await press(`Undo, lifting, ${shortDate(pastDay)}`);
+  expect(mockSavedCheckIns.get('2026-12-29')).toContain('lifting');
+  await press('Retry save');
+  expect(await screen.findByRole('button', { name: 'Lifting, 0 of 3 sessions' })).toBeOnTheScreen();
+  await press('Nutrition');
+  await press('Previous day');
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(screen.queryByText('Lifting logged in Habits')).toBeNull();
+});
+
+test('reconciles the dated mode when its saved write is not confirmed', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  jest.mocked(localNutrition.saveDayMode).mockImplementationOnce(async (dateKey, mode) => {
+    mockDayModes.set(dateKey, mode);
+    throw new Error('Connection failed after writing');
+  });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  await user.press(screen.getByRole('radio', { name: 'Weights' }));
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(mockDayModes.get('2026-12-31')).toBe('weights');
+});
+
+test('keeps the next day at Rest when a pending mode write loses acknowledgement across midnight', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 59) });
+  let rejectWrite!: (error: Error) => void;
+  const write = new Promise<void>((_, reject) => { rejectWrite = reject; });
+  jest.mocked(localNutrition.saveDayMode).mockImplementationOnce(async (dateKey, mode) => {
+    mockDayModes.set(dateKey, mode);
+    await write;
+  });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await user.press(screen.getByRole('radio', { name: 'Weights' }));
+  await act(() => { jest.advanceTimersByTime(120_000); });
+  await press('Habits');
+  await act(() => { rejectWrite(new Error('Connection failed after writing')); });
+  await press('Nutrition');
+  expect(await screen.findByText('of 120 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(mockDayModes.has('2027-01-01')).toBe(false);
+  await press('Previous day');
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('hides the Nutrition target when an unconfirmed mode cannot be read until retry', async () => {
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  jest.mocked(localNutrition.saveDayMode).mockImplementationOnce(async (dateKey, mode) => {
+    mockDayModes.set(dateKey, mode);
+    throw new Error('Connection failed after writing');
+  });
+  jest.mocked(localNutrition.readPlanning).mockRejectedValueOnce(new Error('Offline read failed'));
+  await user.press(screen.getByRole('radio', { name: 'Weights' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load Nutrition.');
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeDisabled();
+  expect(screen.getByRole('radio', { name: 'Rest' })).not.toBeChecked();
+  expect(screen.queryByText('Daily energy')).toBeNull();
+
+  await user.press(screen.getByRole('button', { name: 'Retry loading Nutrition' }));
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test.each(appThemes)('saves each mode per date and starts the new local day at Rest in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 59) });
+  const write = jest.mocked(localNutrition.saveDayMode);
+  write.mockRejectedValueOnce(new Error('Offline write interrupted')).mockRejectedValueOnce(new Error('Offline write interrupted'));
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const mode = (name: string) => screen.getByRole('radio', { name });
+  const choose = (name: string) => user.press(mode(name));
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+
+  expect(mode('Rest')).toBeChecked();
+  await choose('Rest');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not save nutrition mode. Try again.');
+  expect(mode('Rest')).toBeChecked();
+  expect(mockDayModes.size).toBe(0);
+  await choose('Weights');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not save nutrition mode. Try again.');
+  expect(mode('Rest')).toBeChecked();
+  expect(mockDayModes.size).toBe(0);
+  await choose('Weights');
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(mode('Weights')).toBeChecked();
+  expect(screen.queryByText('of 120 g')).toBeNull();
+  await choose('Run / incline walk');
+  expect(await screen.findByText('of 130 g')).toBeOnTheScreen();
+  await choose('Rest');
+  expect(await screen.findByText('of 120 g')).toBeOnTheScreen();
+  expect(mockDayModes.get('2026-12-31')).toBe('rest');
+  await choose('Weights');
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+
+  await act(() => { jest.advanceTimersByTime(120_000); });
+  expect(await screen.findByText('of 120 g')).toBeOnTheScreen();
+  expect(mode('Rest')).toBeChecked();
+  expect(mockDayModes.has('2027-01-01')).toBe(false);
+  await press('Previous day');
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(mode('Weights')).toBeChecked();
+  await press('Next day');
+  expect(await screen.findByText('of 120 g')).toBeOnTheScreen();
+});
+
+test('loads local presets into a reviewable Targets draft and retains saved edits when reopened', async () => {
+  mockTargets = { rest: [1900, 115, 220, 60], weights: [2200, 145, 250, 70], cardio: [2100, 130, 240, 65] };
+  mockLocalPresets = { rest: [1800, 110, 210, 60], weights: [2100, 120, 250, 70], cardio: [2000, 115, 240, 65] };
+  const source = mockTargets;
+  const write = jest.mocked(localNutrition.saveTargets);
+  write.mockClear();
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+
+  await press('Targets');
+  expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('1900');
+  await press('Apply local presets');
+  expect(screen.getByText('Review the local presets below, then save your targets.')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('1800');
+  expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2100');
+  expect(screen.getByLabelText('Run / incline walk Energy (kcal)')).toHaveDisplayValue('2000');
+  expect(write).not.toHaveBeenCalled();
+  await press('Cancel');
+  expect(mockTargets).toBe(source);
+
+  await press('Targets');
+  await press('Apply local presets');
+  await fireEvent.changeText(screen.getByLabelText('Weights Energy (kcal)'), '2175');
+  await press('Save targets');
+  expect(await screen.findByText('of 1,800 kcal')).toBeOnTheScreen();
+  expect(write).toHaveBeenCalledWith({ ...mockLocalPresets, weights: [2175, 120, 250, 70] });
+  await press('Targets');
+  expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2175');
+});
+
+test.each(appThemes)('searches and reviews Thai foods before saving an editable sourced meal in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  const log = jest.mocked(localNutrition.log);
+  const updateLog = jest.mocked(localNutrition.updateLog);
+  log.mockClear();
+  updateLog.mockClear();
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string | RegExp) => user.press(await screen.findByRole('button', { name }));
+  const change = (name: string, value: string) => fireEvent.changeText(screen.getByLabelText(name), value);
+
+  await press('Previous day');
+  await press('Log food');
+  await press('Browse Thai foods');
+  await change('Find Thai food', 'ข้าวเหนียวมะม่วง');
+  expect(screen.getByText('No matching Thai foods.')).toBeOnTheScreen();
+  await change('Find Thai food', 'ผัดไทยไก่');
+  expect(screen.queryByRole('button', { name: /Pad Thai with seafood/ })).toBeNull();
+  await press(/Pad Thai with chicken/);
+  expect(screen.getByRole('link', { name: 'View USDA FoodData Central source' })).toBeOnTheScreen();
+  await press('Review totals');
+  expect(screen.getByRole('alert')).toHaveTextContent(/greater than zero/);
+  await press('Use 1 cup (200 g)');
+  expect(screen.getByLabelText('Portion (g)')).toHaveDisplayValue('200');
+  await press('Review totals');
+  expect(screen.getByLabelText('Energy (kcal)')).toHaveDisplayValue('308');
+  expect(screen.getByLabelText('Protein (g)')).toHaveDisplayValue('16.26');
+  expect(log).not.toHaveBeenCalled();
+  await press('Cancel');
+  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  expect(log).not.toHaveBeenCalled();
+
+  await press('Log food');
+  await press('Browse Thai foods');
+  await change('Find Thai food', 'Chicken Pad Thai');
+  await press(/Pad Thai with chicken/);
+  await change('Portion (g)', '50');
+  await press('Review totals');
+  expect(screen.getByLabelText('Energy (kcal)')).toHaveDisplayValue('77');
+  expect(screen.getByText('USDA estimate · 50 g source portion')).toBeOnTheScreen();
+  await change('Energy (kcal)', '85');
+  expect(screen.getByText('Edited USDA estimate · 50 g source portion')).toBeOnTheScreen();
+  await user.press(screen.getByRole('checkbox', { name: /Save as favorite/ }));
+  await press('Log meal');
+  const source = { dataset: 'usda-fndds-2021-2023', fdcId: 2708806, grams: 50, edited: true };
+  const saved = { name: 'Pad Thai with chicken', nutrients: [85, 4.065, 7.2, 3.75], source };
+  expect(log).toHaveBeenLastCalledWith(expect.any(String), '2026-12-30', saved, true);
+  await press('Meal details, Pad Thai with chicken');
+  expect(screen.getByText('Edited USDA estimate · 50 g source portion')).toBeOnTheScreen();
+  expect(screen.getByRole('link', { name: 'View USDA FoodData Central source' })).toBeOnTheScreen();
+  await press('Edit meal');
+  await change('Protein (g)', '7');
+  await press('Save correction');
+  expect(updateLog).toHaveBeenLastCalledWith(expect.any(String), '2026-12-30', expect.objectContaining({ ...saved, nutrients: [85, 7, 7.2, 3.75] }));
+  await press('Next day');
+  await press('Log food');
+  await press('Add Pad Thai with chicken');
+  expect(log).toHaveBeenLastCalledWith(expect.any(String), '2026-12-31', saved, false);
+});
+
+test.each(appThemes)('reviews the maintenance estimate and saves only manually reviewed Nutrition targets in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  const write = jest.mocked(localNutrition.saveTargets);
+  write.mockClear();
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  const change = (name: string, value: string) => fireEvent.changeText(screen.getByLabelText(name), value);
+
+  await press('Targets');
+  await change('Rest Energy (kcal)', '2060');
+  await press('Estimate maintenance');
+  await press('Calculate estimate');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Enter a whole age from 19 to 120 years.');
+  expect(screen.queryByRole('button', { name: 'Apply to targets' })).toBeNull();
+  await change('Age (years)', '37');
+  await press('Cancel');
+  expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('2060');
+  expect(write).not.toHaveBeenCalled();
+
+  await press('Estimate maintenance');
+  expect(screen.getByLabelText('Age (years)')).toHaveDisplayValue('');
+  await change('Age (years)', '37');
+  await change('Height (cm)', '172');
+  await change('Weight (kg)', '74');
+  await user.press(screen.getByRole('radio', { name: 'Female' }));
+  await user.press(screen.getByRole('radio', { name: 'Active' }));
+  await change('Weights days', '3');
+  await change('Run / incline walk days', '2');
+  await press('Calculate estimate');
+  expect(await screen.findByText('About 2,489 kcal/day on average')).toBeOnTheScreen();
+  expect(screen.getByText('Rest · 2 days')).toBeOnTheScreen();
+  expect(write).not.toHaveBeenCalled();
+  await change('Run / incline walk days', '5');
+  expect(screen.queryByRole('button', { name: 'Apply to targets' })).toBeNull();
+  await press('Calculate estimate');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/totaling 0 to 7/);
+  await change('Run / incline walk days', '2');
+  await press('Calculate estimate');
+  await press('Apply to targets');
+  expect(screen.getByText('Review and edit the estimated targets below before saving.')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('2360');
+  expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2600');
+  expect(screen.getByLabelText('Run / incline walk Energy (kcal)')).toHaveDisplayValue('2450');
+  expect(write).not.toHaveBeenCalled();
+  await change('Run / incline walk Protein (g)', '125');
+  await press('Save targets');
+  expect(await screen.findByText('of 2,360 kcal')).toBeOnTheScreen();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenLastCalledWith({ rest: [2360, 118, 295, 78.7], weights: [2600, 130, 325, 86.7], cardio: [2450, 125, 306.3, 81.7] });
 });
 
 test('cannot move a lifting plan after its source was marked completed while the move form was open', async () => {
@@ -806,7 +1145,7 @@ test('shows daily totals after a failed Nutrition read succeeds on refocus', asy
   expect(screen.getByRole('button', { name: 'Targets' })).toBeDisabled();
   await user.press(screen.getByRole('button', { name: 'Habits' }));
   await user.press(screen.getByRole('button', { name: 'Nutrition' }));
-  expect(await screen.findByText('Rest · Active')).toBeOnTheScreen();
+  expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByRole('button', { name: 'Targets' })).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Log food' })).toBeEnabled();
@@ -1852,7 +2191,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(await screen.findByText('Net ฿0')).toBeOnTheScreen();
   await press('Nutrition');
   expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
-  expect(screen.getByText('Rest · Active')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
   await press('More');
   await press('Notes');
   expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
@@ -1876,7 +2215,8 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
     await localNotes.createFolder('restored-folder', 'Sketching');
     await localNotes.create({ id: 'restored-note', text: 'Ink study', dateKey: '2026-12-30', createdAt: 1798632000000, folderId: 'restored-folder' });
     await localNutrition.log('restored-meal', '2026-12-30', { name: 'Training lunch', nutrients: [450, 35, 50, 12] }, true);
-    await localNutrition.saveTargets({ rest: [1900, 115, 220, 60], workout: [2200, 145, 250, 70] });
+    await localNutrition.saveTargets({ rest: [1900, 115, 220, 60], weights: [2200, 145, 250, 70], cardio: [2100, 130, 240, 65] });
+    await localNutrition.saveDayMode('2026-12-30', 'weights');
     await localMoney.add({ id: 'restored-money', kind: 'expense', category: 'Stationery', dateKey: '2026-12-30', satang: 9950 });
   });
   await press('More');
@@ -1908,7 +2248,8 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(screen.getByRole('button', { name: 'Stationery, ฿99.5' })).toBeOnTheScreen();
   await press('Nutrition');
   expect(await screen.findByRole('button', { name: 'Meal details, Training lunch' })).toBeOnTheScreen();
-  expect(screen.getByText('Workout · Active')).toBeOnTheScreen();
+  expect(screen.getByText('Lifting logged in Habits')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
   expect(screen.getByText('of 145 g')).toBeOnTheScreen();
   await press('Log food');
   expect(await screen.findByRole('button', { name: 'Add Training lunch' })).toBeOnTheScreen();
