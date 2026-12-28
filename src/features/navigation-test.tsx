@@ -6,6 +6,7 @@ import { shareAsync } from 'expo-sharing';
 import * as ReactNative from 'react-native';
 
 import { presetHabits, weekFor, type CheckIns } from '../features/habits/checkIns';
+import { setQuantityEntry, type QuantityEntries } from '../features/habits/quantity';
 import type { Appointment } from '../features/planner/appointment';
 import type { TaskDraft } from '../features/planner/task';
 import { RestoreRequiresCleanInstallationError } from '../storage/backup';
@@ -32,6 +33,10 @@ const mockMealRows = new Map<string, MealEntry & { dateKey: string }>();
 const mockMealFavorites = new Map<string, MealEntry>();
 const mockIngredients = new Map<string, SavedIngredient>();
 const mockLiftingPlans = new Map<string, string>();
+const mockHabitReminderRequests: boolean[] = [];
+const mockHabitReminderQueue = new Map<string, Date>();
+let mockHabitReminderSettings: { time: string | null; skippedDate: string | null; queuedIds: readonly string[] } | null;
+let mockHabitReminderPermission: boolean;
 let mockTargets: NutritionTargets | undefined;
 let mockSavedCheckIns: CheckIns;
 const mockMoneyEntries = new Map<string, Transaction>();
@@ -50,6 +55,10 @@ beforeEach(() => {
   mockMealFavorites.clear();
   mockIngredients.clear();
   mockLiftingPlans.clear();
+  mockHabitReminderRequests.length = 0;
+  mockHabitReminderQueue.clear();
+  mockHabitReminderSettings = null;
+  mockHabitReminderPermission = false;
   mockTargets = undefined;
   mockSavedCheckIns = new Map();
   mockMoneyEntries.clear();
@@ -124,7 +133,27 @@ jest.mock('../storage/localCheckIns', () => ({
     save: jest.fn(async ({ dateKey, habitId, done }) => {
       mockSavedCheckIns = jest.requireActual('../features/habits/checkIns').setCheckIn(mockSavedCheckIns, dateKey, habitId, done);
     }),
+    saveHabit: jest.fn(),
+    saveQuantity: jest.fn(),
+    changeHabitLifecycle: jest.fn(),
   },
+}));
+
+jest.mock('./habits/local-habit-reminders', () => ({
+  localHabitReminders: jest.requireActual('./habits/habit-reminders').createHabitReminderService({
+    supported: true,
+    now: () => new Date(),
+    readSettings: async () => mockHabitReminderSettings,
+    saveSettings: async (settings: typeof mockHabitReminderSettings) => { mockHabitReminderSettings = settings; },
+    readHabits: async () => jest.requireActual('./habits/checkIns').presetHabits,
+    async permission(ask: boolean) {
+      mockHabitReminderRequests.push(ask);
+      return mockHabitReminderPermission;
+    },
+    list: async () => [...mockHabitReminderQueue.keys()],
+    cancel: async (id: string) => { mockHabitReminderQueue.delete(id); },
+    schedule: async (id: string, date: Date) => { mockHabitReminderQueue.set(id, date); },
+  }),
 }));
 
 jest.mock('../storage/local-notes', () => {
@@ -265,6 +294,191 @@ test.each(appThemes)('launches Habits and keeps the selected week and review whe
   expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
   expect(tab('Habits')).toBeSelected();
   expect(localCheckIns.load).toHaveBeenCalledTimes(priorLoads + 1);
+});
+
+test.each(appThemes)('opens the monthly Habits overview and reads scheduled and historical dates in $name', async ({ scheme, palette }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({
+    width: 390, height: 844, scale: 2, fontScale: scheme === 'dark' ? 1.7 : 1,
+  });
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  mockSavedCheckIns = new Map([
+    ['2026-12-26', new Set(['practice', 'old', 'lifting'])],
+    ['2026-12-30', new Set(['practice'])],
+  ]);
+  jest.mocked(localCheckIns.load).mockResolvedValueOnce({ checkIns: mockSavedCheckIns, habits: [
+    { id: 'practice', label: 'Practice', archived: false, schedule: [
+      { from: '2026-12-01', weekdayMask: 1 << 6 },
+      { from: '2026-12-28', weekdayMask: (1 << 3) | (1 << 4) },
+    ] },
+    { id: 'old', label: 'Old practice', archived: true, schedule: [{ from: '2026-12-01', weekdayMask: 127 }] },
+  ] });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const monthLabel = (year: number, month: number) => new Date(year, month, 1, 12)
+    .toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const dateButton = (key: string, summary: string) => screen.getByRole('button', { name: `${plannerDateLabel(key)}, ${summary}` });
+  const todayButton = () => dateButton('2026-12-30', 'today, 1 of 1 due completed');
+  const historicalButton = () => dateButton('2026-12-26', '1 of 1 due completed');
+  const firstJanuaryButton = () => dateButton('2027-01-01', 'No habits scheduled');
+
+  await press('Previous week');
+  await press('Review week');
+  await press('Month overview');
+  expect(screen.getByRole('header', { name: 'Month overview' })).toHaveStyle({ color: palette.text });
+  expect(screen.getByRole('header', { name: monthLabel(2026, 11) })).toBeOnTheScreen();
+  expect(screen.getByText('2 of 5 due completed')).toBeOnTheScreen();
+  expect(screen.getByText('6 scheduled')).toBeOnTheScreen();
+  expect(todayButton()).toBeSelected();
+  expect(within(todayButton()).getByText(scheme === 'dark' ? '1 of 1 due completed' : '1/1')).toBeOnTheScreen();
+
+  await user.press(historicalButton());
+  expect(screen.getByRole('header', { name: plannerDateLabel('2026-12-26') })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Next month' })).toBeNull();
+  expect(screen.getByLabelText('Practice, Done')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Old practice, Archived check-in')).toBeOnTheScreen();
+  await press('Back to month');
+  expect(historicalButton()).toBeSelected();
+
+  await user.press(dateButton('2026-12-31', '1 upcoming'));
+  expect(screen.getByLabelText('Practice, Upcoming')).toBeOnTheScreen();
+  expect(screen.queryByLabelText('Practice, Missed')).toBeNull();
+  await press('Back to month');
+  await press('Next month');
+  expect(screen.getByRole('header', { name: monthLabel(2027, 0) })).toBeOnTheScreen();
+  expect(screen.getByText('0 of 0 due completed')).toBeOnTheScreen();
+  expect(screen.getByText('8 scheduled')).toBeOnTheScreen();
+  expect(firstJanuaryButton()).toBeSelected();
+  await user.press(firstJanuaryButton());
+  expect(screen.getByText('No habits scheduled.')).toBeOnTheScreen();
+  await press('Back to month');
+  await press('Previous month');
+  expect(screen.getByText('2 of 5 due completed')).toBeOnTheScreen();
+  await press('Previous month');
+  await press('This month');
+  expect(todayButton()).toBeSelected();
+  await press('Done');
+  expect(screen.queryByRole('header', { name: 'Month overview' })).toBeNull();
+  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByLabelText(habitWeekLabel(new Date(), -1))).toBeOnTheScreen();
+});
+
+test.each(appThemes)('logs a quantity habit, edits its increment and target, and reads undo and archived history in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  const today = '2026-12-30';
+  const todayLabel = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const saveHabit = jest.mocked(localCheckIns.saveHabit);
+  const saveQuantity = jest.mocked(localCheckIns.saveQuantity);
+  let quantityEntries: QuantityEntries = new Map();
+  let habits = presetHabits;
+  saveHabit.mockImplementationOnce(async ({ id, label, from, weekdayMask, quantity }) => {
+    expect(quantity).toEqual({ target: 2500, unit: 'L', increment: 1250 });
+    habits = [...habits, { id, label, archived: false, quantity, schedule: [{ from, weekdayMask, target: quantity?.target }] }];
+    return habits;
+  });
+  saveHabit.mockImplementationOnce(async ({ id, from, weekdayMask, quantity }) => {
+    expect(quantity).toEqual({ target: 4000, unit: 'L', increment: 500 });
+    habits = habits.map((habit) => habit.id === id
+      ? { ...habit, quantity, schedule: [...habit.schedule, { from, weekdayMask, target: quantity?.target }] }
+      : habit);
+    return habits;
+  });
+  const persist: typeof localCheckIns.saveQuantity = async ({ dateKey, habitId, entry }) => {
+    quantityEntries = setQuantityEntry(quantityEntries, dateKey, habitId, entry);
+  };
+  saveQuantity.mockImplementationOnce(persist).mockImplementationOnce(persist).mockImplementationOnce(persist);
+  jest.mocked(localCheckIns.changeHabitLifecycle).mockImplementationOnce(async ({ action, id }) => {
+    expect(action).toBe('archive');
+    habits = habits.map((habit) => habit.id === id ? { ...habit, archived: true } : habit);
+    return { data: { habits, checkIns: mockSavedCheckIns, quantityEntries } };
+  });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const enter = async (name: string, text: string) => { await fireEvent.changeText(screen.getByLabelText(name), text); };
+  const readAmount = (progress: string, status: string) => screen.getByLabelText(`Water, ${todayLabel}, ${progress}, ${status}`);
+  const addAmount = (value: string) => press(`Add ${value} L, Water, ${todayLabel}`);
+
+  await press('Manage habits');
+  await press('Add habit');
+  await user.press(screen.getByRole('radio', { name: 'Quantity' }));
+  await enter('Habit name', 'Water');
+  await enter('Quantity unit', 'L');
+  await enter('Daily target', '2.5');
+  await enter('Amount per tap', '1,25');
+  await press('Save habit');
+  expect(readAmount('0 of 2.5 L', 'Open')).toBeOnTheScreen();
+  await addAmount('1.25');
+  expect(readAmount('1.25 of 2.5 L', 'Partial')).toBeOnTheScreen();
+  await addAmount('1.25');
+  expect(readAmount('2.5 of 2.5 L', 'Done')).toBeOnTheScreen();
+  await press('Review week');
+  expect(screen.getByRole('button', { name: 'Water history, 1 of 1 due days completed' })).toBeOnTheScreen();
+  await press('Back to habits');
+
+  await press('Manage habits');
+  await press('Edit Water');
+  expect(screen.queryByLabelText('Quantity unit')).toBeNull();
+  await enter('Daily target', '4');
+  await enter('Amount per tap', '0.5');
+  await press('Save habit');
+  expect(screen.getByRole('button', { name: `Add 0.5 L, Water, ${todayLabel}` })).toBeEnabled();
+  await press(`Undo last amount, Water, ${todayLabel}`);
+  expect(readAmount('1.25 of 2.5 L', 'Partial')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: `Undo last amount, Water, ${todayLabel}` })).toBeNull();
+  expect(saveQuantity.mock.calls.at(-1)?.[0].entry).toMatchObject({ amount: 1250, previousAmount: null });
+
+  await press('Month overview');
+  await press(`${plannerDateLabel(today)}, today, 0 of 5 due completed`);
+  expect(screen.getByLabelText('Water, 1.25 of 2.5 L, Partial')).toBeOnTheScreen();
+  await press('Done');
+  await press('Manage habits');
+  await press('Edit Water');
+  await press('Archive habit');
+  await press('Month overview');
+  await press(`${plannerDateLabel(today)}, today, 0 of 4 due completed`);
+  expect(screen.getByLabelText('Water, 1.25 of 2.5 L, Archived check-in')).toBeOnTheScreen();
+});
+
+test('opts in to device habit reminders and changes or turns them off after permission denial', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const enterTime = async (text: string) => { await fireEvent.changeText(screen.getByLabelText('Reminder time'), text); };
+  await press('Manage habits');
+  await press('Habit reminders');
+  expect(screen.getByRole('header', { name: 'Habit reminders' })).toBeOnTheScreen();
+  expect(await screen.findByText('Reminders are off.')).toBeOnTheScreen();
+  expect(mockHabitReminderRequests).toEqual([]);
+  await enterTime('25:00');
+  await press('Enable reminders');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a time like 08:30 or 19:00.');
+  expect(mockHabitReminderRequests).toEqual([]);
+
+  await enterTime('18:30');
+  await press('Enable reminders');
+  expect(await screen.findByText('Notifications are off in device settings. Allow them there, then try again.')).toBeOnTheScreen();
+  expect(mockHabitReminderRequests).toEqual([true]);
+  expect(mockHabitReminderQueue.size).toBe(0);
+
+  mockHabitReminderPermission = true;
+  await press('Enable reminders');
+  expect(await screen.findByText('Reminders are on at 18:30.')).toBeOnTheScreen();
+  expect(mockHabitReminderQueue.size).toBe(35);
+  await enterTime('17:45');
+  await press('Save reminder time');
+  expect(await screen.findByText('Reminders are on at 17:45.')).toBeOnTheScreen();
+  expect(mockHabitReminderQueue.size).toBe(35);
+  expect([...mockHabitReminderQueue.values()].every((date) => date.getHours() === 17 && date.getMinutes() === 45)).toBe(true);
+
+  await press('Turn off reminders');
+  expect(await screen.findByText('Reminders are off.')).toBeOnTheScreen();
+  expect(mockHabitReminderQueue.size).toBe(0);
+  await press('Done');
+  expect(screen.getByRole('header', { name: 'Manage habits' })).toBeOnTheScreen();
 });
 
 test.each(appThemes)('logs known nutrients and repeats a favorite with one tap in the picker in $name', async ({ scheme, palette }) => {

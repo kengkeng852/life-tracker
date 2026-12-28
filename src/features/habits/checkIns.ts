@@ -1,4 +1,5 @@
 import { localDateKey } from '../../dates/local-date.ts';
+import type { QuantityEntries, QuantitySettings } from './quantity.ts';
 
 export { localDateKey };
 
@@ -9,9 +10,10 @@ export type Habit = {
   label: string;
   archived: boolean;
   schedule: readonly HabitSchedule[];
+  quantity?: QuantitySettings;
 };
 
-export type HabitSchedule = { from: string; weekdayMask: number };
+export type HabitSchedule = { from: string; weekdayMask: number; target?: number };
 
 // Bits match local Date.getDay(), from Sunday (bit 0) to Saturday (bit 6).
 export const allWeekdays = 0b1111111;
@@ -33,37 +35,49 @@ export function weekFor(today: Date, offset: number) {
   });
 }
 
+export function habitScheduleFor(habit: Habit, dateKey: string) {
+  return habit.schedule.findLast(({ from }) => from <= dateKey);
+}
+
 export function habitScheduleMask(habit: Habit, dateKey: string) {
-  return habit.schedule.findLast(({ from }) => from <= dateKey)?.weekdayMask ?? 0;
+  return habitScheduleFor(habit, dateKey)?.weekdayMask ?? 0;
 }
 
 export function activeHabitsForWeek(habits: readonly Habit[], days: ReturnType<typeof weekFor>) {
   return habits.filter(({ archived, schedule }) => !archived && schedule[0].from <= days[6].key);
 }
 
-export function countHabitCheckIns(checkIns: CheckIns, id: string) {
+export function countHabitCheckIns(checkIns: CheckIns, id: string, quantities?: QuantityEntries) {
   let count = 0;
   for (const habits of checkIns.values()) {
     if (habits.has(id)) count += 1;
   }
+  for (const entries of quantities?.values() ?? []) {
+    if ((entries.get(id)?.amount ?? 0) > 0) count += 1;
+  }
   return count;
 }
 
-export function checkInStatus(checkIns: CheckIns, date: Date, habit: Habit, today: Date) {
+export function checkInStatus(checkIns: CheckIns, date: Date, habit: Habit, today: Date, quantities?: QuantityEntries) {
   const key = localDateKey(date);
-  if (!(habitScheduleMask(habit, key) & (1 << date.getDay()))) return 'Rest';
+  const schedule = habitScheduleFor(habit, key);
+  if (!schedule || !(schedule.weekdayMask & (1 << date.getDay()))) return 'Rest';
   const todayKey = localDateKey(today);
   if (key > todayKey) return 'Later';
-  if (checkIns.get(key)?.has(habit.id)) return 'Done';
+  if (habit.quantity) {
+    const amount = quantities?.get(key)?.get(habit.id)?.amount ?? 0;
+    if (schedule.target !== undefined && amount >= schedule.target) return 'Done';
+    if (amount > 0) return 'Partial';
+  } else if (checkIns.get(key)?.has(habit.id)) return 'Done';
   return key === todayKey ? 'Open' : 'Missed';
 }
 
-export function summarizeHabitWeek(checkIns: CheckIns, days: ReturnType<typeof weekFor>, habit: Habit, today: Date) {
+export function summarizeHabitWeek(checkIns: CheckIns, days: ReturnType<typeof weekFor>, habit: Habit, today: Date, quantities?: QuantityEntries) {
   let completed = 0;
   let due = 0;
 
   for (const { date } of days) {
-    const status = checkInStatus(checkIns, date, habit, today);
+    const status = checkInStatus(checkIns, date, habit, today, quantities);
     if (status === 'Rest' || status === 'Later') continue;
     due += 1;
     if (status === 'Done') completed += 1;
@@ -73,7 +87,7 @@ export function summarizeHabitWeek(checkIns: CheckIns, days: ReturnType<typeof w
 }
 
 export function toggleCheckIn(checkIns: CheckIns, date: Date, habit: Habit, today: Date): CheckIns {
-  if (habit.archived) return checkIns;
+  if (habit.archived || habit.quantity) return checkIns;
   const status = checkInStatus(checkIns, date, habit, today);
   if (status === 'Rest' || status === 'Later') return checkIns;
   return setCheckIn(checkIns, localDateKey(date), habit.id, status !== 'Done');

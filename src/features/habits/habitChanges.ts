@@ -1,7 +1,8 @@
 import { allWeekdays, localDateKey, weekFor } from './checkIns.ts';
 import { liftingId } from './lifting.ts';
+import { isQuantityAmount, isQuantityUnit, type QuantityDraft } from './quantity.ts';
 
-export type HabitDraft = { label: string; weekdayMask: number };
+export type HabitDraft = { label: string; weekdayMask: number; quantity?: QuantityDraft };
 
 export type HabitChange = HabitDraft & {
   id: string;
@@ -23,12 +24,17 @@ export function habitNameKey(label: string) {
   return label.trim().normalize('NFC').toLowerCase();
 }
 
-export function validateHabitDraft({ label, weekdayMask }: HabitDraft) {
+export const habitTypeError = 'Habit type and quantity unit are set when the habit is created.';
+export function validateHabitDraft({ label, weekdayMask, quantity }: HabitDraft) {
   if (!label.trim()) return 'Enter a habit name.';
   if (label.trim().length > habitNameLimit) return 'Use 36 characters or fewer.';
   if (habitNameKey(label) === liftingId) return 'Lifting is reserved.';
   if (!Number.isInteger(weekdayMask) || weekdayMask < 1 || weekdayMask > allWeekdays) {
     return 'Choose at least one weekday.';
+  }
+  if (quantity && !isQuantityUnit(quantity.unit)) return 'Enter a unit of 20 characters or fewer.';
+  if (quantity && (!isQuantityAmount(quantity.target) || !isQuantityAmount(quantity.increment))) {
+    return 'Enter a target and increment from 0.001 to 999999.999, up to three decimal places.';
   }
 }
 

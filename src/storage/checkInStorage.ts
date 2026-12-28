@@ -1,10 +1,14 @@
 import { type CheckIns, type Habit, type HabitSchedule, presetHabits } from '../features/habits/checkIns.ts';
+import { parseLocalDate } from '../dates/local-date.ts';
 import {
-  archiveBeforeDeleteError, checkInsChangedError, type HabitChange, type HabitLifecycleChange, habitNameKey,
+  archiveBeforeDeleteError, checkInsChangedError, type HabitChange, type HabitLifecycleChange, habitNameKey, habitTypeError,
   liftingManagementError, validateHabitDraft,
 } from '../features/habits/habitChanges.ts';
 import { liftingId } from '../features/habits/lifting.ts';
-import { assertPristineHabitsBeforeMigration, type BackupV1, readHabitBackup } from './backup.ts';
+import {
+  isQuantityEntry, quantityMaximum, type QuantityEntries, type QuantityEntry,
+} from '../features/habits/quantity.ts';
+import { assertPristineHabitsBeforeMigration, type HabitBackup, readHabitBackup } from './backup.ts';
 
 export type CheckInChange = {
   dateKey: string;
@@ -12,20 +16,34 @@ export type CheckInChange = {
   done: boolean;
 };
 
-export type HabitData = { checkIns: CheckIns; habits: readonly Habit[] };
+export type QuantityChange = {
+  dateKey: string;
+  habitId: string;
+  expectedRevision: string | null;
+  entry: QuantityEntry;
+};
+
+export type HabitData = { checkIns: CheckIns; habits: readonly Habit[]; quantityEntries?: QuantityEntries };
 
 type CheckInConflict = { conflict: HabitData };
 
 export type CheckInStorage = {
   load: () => Promise<HabitData>;
   save: (change: CheckInChange) => Promise<void | CheckInConflict>;
+  saveQuantity: (change: QuantityChange) => Promise<void | CheckInConflict>;
   saveHabit: (change: HabitChange) => Promise<readonly Habit[]>;
   changeHabitLifecycle: (change: HabitLifecycleChange) => Promise<{ data: HabitData; error?: string }>;
 };
 
 type CheckInDayRow = { date_key: string; habit_ids: string };
-type HabitRow = { id: string; label: string; archived: number; effective_from: string; weekday_mask: number };
-type BindValue = string | number;
+type HabitRow = {
+  id: string; label: string; archived: number; effective_from: string; weekday_mask: number;
+  quantity_unit: string | null; quantity_increment: number | null; target: number | null;
+};
+type QuantityRow = {
+  date_key: string; habit_id: string; amount: number; previous_amount: number | null; revision: string;
+};
+type BindValue = string | number | null;
 type CheckInDatabase = {
   execAsync: (sql: string) => Promise<void>;
   getAllAsync: <Row>(sql: string, ...params: BindValue[]) => Promise<Row[]>;
@@ -41,6 +59,22 @@ async function migrate(db: CheckInDatabase) {
       await db.execAsync(`
         ALTER TABLE habits ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1));
         PRAGMA user_version = 2;
+      `);
+    }
+    if (user_version < 3) {
+      await db.execAsync(`
+        ALTER TABLE habits ADD COLUMN quantity_unit TEXT DEFAULT NULL;
+        ALTER TABLE habits ADD COLUMN quantity_increment INTEGER CHECK (quantity_increment BETWEEN 1 AND ${quantityMaximum});
+        ALTER TABLE habit_schedules ADD COLUMN target INTEGER CHECK (target BETWEEN 1 AND ${quantityMaximum});
+        CREATE TABLE habit_quantity_entries (
+          date_key TEXT NOT NULL,
+          habit_id TEXT NOT NULL REFERENCES habits(id),
+          amount INTEGER NOT NULL CHECK (amount BETWEEN 0 AND ${quantityMaximum}),
+          previous_amount INTEGER CHECK (previous_amount >= 0 AND previous_amount < amount),
+          revision TEXT NOT NULL,
+          PRIMARY KEY (date_key, habit_id)
+        );
+        PRAGMA user_version = 3;
       `);
     }
   });
@@ -76,7 +110,8 @@ async function createHabitTables(db: CheckInDatabase) {
 
 async function readHabits(db: CheckInDatabase): Promise<readonly Habit[]> {
   const rows = await db.getAllAsync<HabitRow>(`
-    SELECT h.id, h.label, h.archived, s.effective_from, s.weekday_mask
+    SELECT h.id, h.label, h.archived, h.quantity_unit, h.quantity_increment,
+      s.effective_from, s.weekday_mask, s.target
     FROM habits AS h
     JOIN habit_schedules AS s ON s.habit_id = h.id
     WHERE h.id <> ?
@@ -87,9 +122,14 @@ async function readHabits(db: CheckInDatabase): Promise<readonly Habit[]> {
     let habit = habits.get(row.id);
     if (!habit) {
       habit = { id: row.id, label: row.label, archived: Boolean(row.archived), schedule: [] };
+      if (row.quantity_unit !== null && row.quantity_increment !== null) {
+        habit.quantity = { unit: row.quantity_unit, increment: row.quantity_increment };
+      }
       habits.set(row.id, habit);
     }
-    habit.schedule.push({ from: row.effective_from, weekdayMask: row.weekday_mask });
+    const schedule: HabitSchedule = { from: row.effective_from, weekdayMask: row.weekday_mask };
+    if (row.target !== null) schedule.target = row.target;
+    habit.schedule.push(schedule);
   }
   return [...habits.values()];
 }
@@ -99,7 +139,20 @@ async function readHabitData(db: CheckInDatabase): Promise<HabitData> {
     SELECT date_key, json_group_array(habit_id) AS habit_ids FROM habit_check_ins GROUP BY date_key
   `);
   const checkIns = new Map(rows.map(({ date_key, habit_ids }) => [date_key, new Set(JSON.parse(habit_ids) as string[])]));
-  return { checkIns, habits: await readHabits(db) };
+  const quantityRows = await db.getAllAsync<QuantityRow>(`
+    SELECT date_key, habit_id, amount, previous_amount, revision FROM habit_quantity_entries
+  `);
+  const quantityEntries = new Map<string, Map<string, QuantityEntry>>();
+  for (const { date_key, habit_id, amount, previous_amount, revision } of quantityRows) {
+    let day = quantityEntries.get(date_key);
+    if (!day) {
+      day = new Map();
+      quantityEntries.set(date_key, day);
+    }
+    day.set(habit_id, { amount, previousAmount: previous_amount, revision });
+  }
+  const habits = await readHabits(db);
+  return quantityEntries.size ? { checkIns, habits, quantityEntries } : { checkIns, habits };
 }
 
 async function writeCheckIn(db: CheckInDatabase, { dateKey, habitId, done }: CheckInChange) {
@@ -126,17 +179,56 @@ async function applyHabitLifecycleChange(db: CheckInDatabase, change: HabitLifec
   // An absent row may mean an earlier identical delete already committed.
   if (!habit) return;
   if (!habit.archived) return archiveBeforeDeleteError;
-  const [{ count }] = await db.getAllAsync<{ count: number }>(
-    'SELECT COUNT(*) AS count FROM habit_check_ins WHERE habit_id = ?', id);
+  const [{ count }] = await db.getAllAsync<{ count: number }>(`
+    SELECT
+      (SELECT COUNT(*) FROM habit_check_ins WHERE habit_id = ?) +
+      (SELECT COUNT(*) FROM habit_quantity_entries WHERE habit_id = ? AND amount > 0) AS count
+  `, id, id);
   if (count !== change.confirmedCheckIns) return checkInsChangedError;
   await db.runAsync('DELETE FROM habit_check_ins WHERE habit_id = ?', id);
+  await db.runAsync('DELETE FROM habit_quantity_entries WHERE habit_id = ?', id);
   await db.runAsync('DELETE FROM habit_schedules WHERE habit_id = ?', id);
   await db.runAsync('DELETE FROM habits WHERE id = ?', id);
 }
 
+async function applyQuantityChange(db: CheckInDatabase, { dateKey, habitId, expectedRevision, entry }: QuantityChange) {
+  const day = parseLocalDate(dateKey);
+  if (!day || !isQuantityEntry(entry)) throw new RangeError('Invalid habit quantity entry.');
+  const [habit] = await db.getAllAsync<{ quantity_increment: number; weekday_mask: number }>(`
+    SELECT h.quantity_increment, s.weekday_mask
+    FROM habits h JOIN habit_schedules s ON s.habit_id = h.id
+    WHERE h.id = ? AND h.archived = 0 AND h.quantity_unit IS NOT NULL
+      AND s.effective_from <= ?
+    ORDER BY s.effective_from DESC LIMIT 1
+  `, habitId, dateKey);
+  if (!habit || !(habit.weekday_mask & (1 << day.getDay()))) return false;
+  const [current] = await db.getAllAsync<QuantityRow>(`
+    SELECT amount, previous_amount, revision FROM habit_quantity_entries WHERE date_key = ? AND habit_id = ?
+  `, dateKey, habitId);
+  if (current?.revision === entry.revision) {
+    return current.amount === entry.amount && current.previous_amount === entry.previousAmount;
+  }
+  if ((current?.revision ?? null) !== expectedRevision) return false;
+
+  if (entry.previousAmount === null) {
+    if (current?.previous_amount !== entry.amount) return false;
+  } else if (entry.previousAmount !== (current?.amount ?? 0) || entry.amount - entry.previousAmount !== habit.quantity_increment) {
+    return false;
+  }
+  // Keep the revision even when undo returns to zero, so a delayed retry cannot recreate a later-undone add.
+  await db.runAsync(`
+    INSERT INTO habit_quantity_entries (date_key, habit_id, amount, previous_amount, revision)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (date_key, habit_id) DO UPDATE SET
+      amount = excluded.amount, previous_amount = excluded.previous_amount, revision = excluded.revision
+  `, dateKey, habitId, entry.amount, entry.previousAmount, entry.revision);
+  return true;
+}
+
 export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase>): CheckInStorage & {
+  habitsForReminders: () => Promise<readonly Habit[]>;
   completedLifting: (dateKey: string, sourceDateKey?: string) => Promise<ReadonlySet<string>>;
-  readBackup: () => Promise<BackupV1['habits']>;
+  readBackup: () => Promise<HabitBackup>;
   withRestoreDatabase: (work: (db: CheckInDatabase) => Promise<void>) => Promise<void>;
 } {
   let database: CheckInDatabase | undefined;
@@ -164,6 +256,7 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
   }
 
   return {
+    habitsForReminders: () => withDatabase(readHabits),
     readBackup: () => withDatabase((db) => readHabitBackup(db)),
     withRestoreDatabase: (work) => withDatabase(work, assertPristineHabitsBeforeMigration),
     load: () => withDatabase(readHabitData),
@@ -178,16 +271,24 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
 
       let rejection: CheckInConflict | undefined;
       await db.withTransactionAsync(async () => {
-        const [active] = await db.getAllAsync<{ id: string }>('SELECT id FROM habits WHERE id = ? AND archived = 0', change.habitId);
+        const [active] = await db.getAllAsync<{ id: string }>(
+          'SELECT id FROM habits WHERE id = ? AND archived = 0 AND quantity_unit IS NULL', change.habitId);
         if (active) await writeCheckIn(db, change);
         else rejection = { conflict: await readHabitData(db) };
+      });
+      return rejection;
+    }),
+    saveQuantity: (change) => withDatabase(async (db) => {
+      let rejection: CheckInConflict | undefined;
+      await db.withTransactionAsync(async () => {
+        if (!await applyQuantityChange(db, change)) rejection = { conflict: await readHabitData(db) };
       });
       return rejection;
     }),
     saveHabit: (change) => withDatabase(async (db) => {
       const error = validateHabitDraft(change);
       if (error) throw new Error(error);
-      const { id, creating, from, weekdayMask } = change;
+      const { id, creating, from, weekdayMask, quantity } = change;
       if (id === liftingId) throw new Error(liftingManagementError);
       const label = change.label.trim();
       const nameKey = habitNameKey(label);
@@ -197,25 +298,29 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
         if (creating) {
           // Retrying an acknowledged-late insert uses the same ID and starting date.
           await db.runAsync(`
-            INSERT INTO habits (id, label, name_key) VALUES (?, ?, ?)
+            INSERT INTO habits (id, label, name_key, quantity_unit, quantity_increment) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (id) DO NOTHING
-          `, id, label, nameKey);
+          `, id, label, nameKey, quantity?.unit.trim() ?? null, quantity?.increment ?? null);
         }
-        const [habit] = await db.getAllAsync<{ archived: number }>('SELECT archived FROM habits WHERE id = ?', id);
+        const [habit] = await db.getAllAsync<{ archived: number; quantity_unit: string | null }>(
+          'SELECT archived, quantity_unit FROM habits WHERE id = ?', id);
         if (!habit || habit.archived) throw new Error('This habit cannot be edited.');
-        if (!creating) await db.runAsync('UPDATE habits SET label = ?, name_key = ? WHERE id = ?', label, nameKey, id);
+        if (habit.quantity_unit !== (quantity?.unit.trim() ?? null)) throw new Error(habitTypeError);
+        if (!creating) await db.runAsync(
+          'UPDATE habits SET label = ?, name_key = ?, quantity_increment = ? WHERE id = ?', label, nameKey, quantity?.increment ?? null, id);
 
-        const [current] = await db.getAllAsync<{ weekday_mask: number }>(`
-          SELECT weekday_mask FROM habit_schedules
+        const [current] = await db.getAllAsync<{ weekday_mask: number; target: number | null }>(`
+          SELECT weekday_mask, target FROM habit_schedules
           WHERE habit_id = ? AND effective_from <= ?
           ORDER BY effective_from DESC LIMIT 1
         `, id, from);
-        if (current?.weekday_mask !== weekdayMask) {
+        const target = quantity?.target ?? null;
+        if (current?.weekday_mask !== weekdayMask || current.target !== target) {
           await db.runAsync(`
-            INSERT INTO habit_schedules (habit_id, effective_from, weekday_mask)
-            VALUES ((SELECT id FROM habits WHERE id = ?), ?, ?)
-            ON CONFLICT (habit_id, effective_from) DO UPDATE SET weekday_mask = excluded.weekday_mask
-          `, id, from, weekdayMask);
+            INSERT INTO habit_schedules (habit_id, effective_from, weekday_mask, target)
+            VALUES ((SELECT id FROM habits WHERE id = ?), ?, ?, ?)
+            ON CONFLICT (habit_id, effective_from) DO UPDATE SET weekday_mask = excluded.weekday_mask, target = excluded.target
+          `, id, from, weekdayMask, target);
         }
         habits = await readHabits(db);
       });

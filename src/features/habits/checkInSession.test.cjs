@@ -7,7 +7,8 @@ const { test } = require('node:test');
 
 const { createCheckInStorage } = require('../../storage/checkInStorage.ts');
 const { createCheckInSession } = require('./checkInSession.ts');
-const { activeHabitsForWeek, checkInStatus, countHabitCheckIns, presetHabits: habits, summarizeHabitWeek, weekFor } = require('./checkIns.ts');
+const { activeHabitsForWeek, checkInStatus, countHabitCheckIns, localDateKey, presetHabits: habits, summarizeHabitWeek, weekFor } = require('./checkIns.ts');
+const { parseQuantityAmount } = require('./quantity.ts');
 const { hasLifted, liftingWeek, weeklyLiftingGoal } = require('./lifting.ts');
 
 const [stretch, meditate] = habits;
@@ -52,6 +53,92 @@ async function reopen(openDatabase) {
   assert.equal(session.getSnapshot().phase, 'ready');
   return session;
 }
+
+test('quantity progress preserves exact undo and date-effective targets across reopening', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const session = await reopen(openDatabase);
+  const original = { label: 'Water', weekdayMask: 127, quantity: { unit: 'L', target: 2500, increment: 1250 } };
+  assert.deepEqual(await session.saveHabit(original, null, today), { saved: true });
+  const habitId = session.getSnapshot().habits.find(({ label }) => label === 'Water').id;
+  const record = (current, date = today) => current.getSnapshot().quantityEntries.get(localDateKey(date)).get(habitId);
+  const status = (current, date = today) => {
+    const { checkIns, habits, quantityEntries } = current.getSnapshot();
+    return checkInStatus(checkIns, date, habits.find(({ id }) => id === habitId), date, quantityEntries);
+  };
+  await session.changeQuantity(today, habitId, 'add', today);
+  assert.equal(status(session), 'Partial');
+  await session.changeQuantity(today, habitId, 'add', today);
+  assert.equal(status(session), 'Done');
+  assert.equal(record(session).amount, 2500);
+  await session.changeQuantity(today, habitId, 'add', today);
+  assert.equal(status(session), 'Done');
+  assert.equal(record(session).amount, 3750);
+  assert.match((await session.saveHabit({ ...original, quantity: { ...original.quantity, unit: 'mL' } }, habitId, today)).error, /unit/);
+
+  await session.saveHabit({ ...original, quantity: { unit: 'L', target: 4000, increment: 500 } }, habitId, today);
+  const reopened = await reopen(openDatabase);
+  await reopened.changeQuantity(today, habitId, 'undo', today);
+  assert.equal(record(reopened).amount, 2500);
+  assert.equal(status(reopened), 'Done');
+  assert.equal(record(reopened).previousAmount, null);
+  await reopened.changeQuantity(today, habitId, 'undo', today);
+  assert.equal(record(reopened).amount, 2500);
+
+  const nextMonday = new Date(2027, 0, 4, 12);
+  await reopened.changeQuantity(nextMonday, habitId, 'add', nextMonday);
+  assert.equal(record(reopened, nextMonday).amount, 500);
+  assert.equal(status(reopened, nextMonday), 'Partial');
+  assert.equal(status(reopened), 'Done');
+  assert.equal(reopened.getSnapshot().habits.find(({ id }) => id === habitId).schedule.at(-1).target, 4000);
+  assert.deepEqual(reopened.getSnapshot().checkIns, new Map());
+});
+
+test('quantity failure rolls back, retries an unchanged write, and ignores a stale revision after undo', async (t) => {
+  const openDatabase = databaseFixture(t);
+  const db = openDatabase();
+  const run = db.runAsync;
+  let rollBack = true;
+  db.runAsync = async (sql, ...params) => {
+    const result = await run(sql, ...params);
+    if (rollBack && sql.includes('INSERT INTO habit_quantity_entries')) throw new Error('Rolled back quantity');
+    return result;
+  };
+  const storage = createCheckInStorage(async () => db);
+  const attempts = [];
+  let loseAcknowledgement = true;
+  const session = createCheckInSession({
+    ...storage,
+    async saveQuantity(change) {
+      attempts.push(change);
+      const result = await storage.saveQuantity(change);
+      if (loseAcknowledgement) throw new Error('Committed quantity acknowledgement lost');
+      return result;
+    },
+  });
+  await session.load();
+  const quantity = { unit: 'km', target: 300, increment: 100 };
+  await session.saveHabit({ label: 'Distance', weekdayMask: 127, quantity }, null, today);
+  const habitId = session.getSnapshot().habits.find(({ label }) => label === 'Distance').id;
+  const readEntry = (data) => data.quantityEntries?.get(localDateKey(today)).get(habitId);
+
+  await session.changeQuantity(today, habitId, 'add', today);
+  assert.equal(session.getSnapshot().phase, 'saveError');
+  assert.equal(readEntry(await storage.load()), undefined);
+  rollBack = false;
+  assert.equal(await session.retrySave(), false);
+  assert.equal(readEntry(session.getSnapshot()), undefined);
+  assert.equal(readEntry(await storage.load()).amount, 100);
+  loseAcknowledgement = false;
+  assert.equal(await session.retrySave(), true);
+  assert.deepEqual(attempts, Array(3).fill(attempts[0]));
+  await session.changeQuantity(today, habitId, 'undo', today);
+  assert.equal(readEntry(session.getSnapshot()).amount, 0);
+  assert.equal(readEntry((await storage.saveQuantity(attempts[0])).conflict).amount, 0);
+
+  for (const [text, expected] of [['0.001', 1], [',5', 500], ['1.250', 1250], ['999999.999', 999999999], ['1000000', 0], ['3.0001', 0], ['-1', 0]]) {
+    assert.equal(parseQuantityAmount(text), expected);
+  }
+});
 
 test('yesterday and today survive reopening SQLite, and undo removes only one record', async (t) => {
   const openDatabase = databaseFixture(t);
@@ -618,7 +705,7 @@ test('the H7 schema migrates, archives history read-only, and restores the same 
   assert.deepEqual(activeHabitsForWeek(restored.habits, week), original.habits);
   assert.deepEqual(summarizeHabitWeek(restored.checkIns, week, walk, today), { completed: 1, due: 1 });
   assert.equal(liftingWeek(restored.checkIns, week).completed, 1);
-  assert.deepEqual(await openDatabase().getAllAsync('PRAGMA user_version').then((rows) => rows[0].user_version), 2);
+  assert.deepEqual(await openDatabase().getAllAsync('PRAGMA user_version').then((rows) => rows[0].user_version), 3);
 });
 
 test('deletion requires an archived habit and the confirmed check-in count, and preserves lifting and other habits', async (t) => {

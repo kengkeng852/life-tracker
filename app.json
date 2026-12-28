@@ -23,7 +23,8 @@
     },
     "plugins": [
       "expo-sqlite",
-      "expo-router"
+      "expo-router",
+      ["expo-notifications", { "enableRemoteNotifications": false }]
     ],
     "scheme": "life-tracker"
   }

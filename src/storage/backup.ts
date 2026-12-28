@@ -1,6 +1,7 @@
 import { allWeekdays, presetHabits } from '../features/habits/checkIns.ts';
 import { habitNameKey, habitNameLimit } from '../features/habits/habitChanges.ts';
 import { liftingId } from '../features/habits/lifting.ts';
+import { isQuantityAmount, isQuantityEntry, isQuantityUnit } from '../features/habits/quantity.ts';
 import { isTransactionKind, isValidSatang, moneyCategoryLimit, normalizeMoneyCategory, type Transaction } from '../features/money/transaction.ts';
 import { normalizeFolderName } from '../features/notes/note.ts';
 import { recipeNutrients, type Ingredient, type Meal, type Nutrients, type RecipePart } from '../features/nutrition/meal.ts';
@@ -52,15 +53,24 @@ const emptyNutrition: NutritionBackup = { logs: [], favorites: [], ingredients: 
 type MoneyBackup = { entries: (Omit<Transaction, 'dateKey'> & { date_key: string })[] };
 type BackupV4 = Omit<BackupV3, 'version'> & { version: 4; money: MoneyBackup };
 const emptyMoney: MoneyBackup = { entries: [] };
+type QuantityBackup = {
+  settings: { habit_id: string; unit: string; increment: number }[];
+  targets: { habit_id: string; effective_from: string; target: number }[];
+  entries: { habit_id: string; date_key: string; amount: number; previous_amount: number | null; revision: string }[];
+};
+export type HabitBackup = Pick<BackupV1, 'habits'> & { habitQuantities: QuantityBackup };
+type BackupV5 = Omit<BackupV4, 'version'> & HabitBackup & { version: 5 };
+const emptyQuantities: QuantityBackup = { settings: [], targets: [], entries: [] };
 
 type SnapshotDatabase = Pick<PlannerDatabase, 'getAllAsync'>;
 
-export async function readHabitBackup(db: SnapshotDatabase, hasArchived = true): Promise<BackupV1['habits']> {
+export async function readHabitBackup(db: SnapshotDatabase, version = 3): Promise<HabitBackup> {
   // A single statement reads all tables from the same SQLite snapshot.
-  const [row] = await db.getAllAsync<{ habits: string; schedules: string; checkIns: string }>(`
+  type Row = { habits: string; schedules: string; checkIns: string; settings?: string; targets?: string; entries?: string };
+  const [row] = await db.getAllAsync<Row>(`
     SELECT
       (SELECT json_group_array(json_object(
-        'id', id, 'label', label, 'name_key', name_key, 'archived', ${hasArchived ? 'archived' : '0'}
+        'id', id, 'label', label, 'name_key', name_key, 'archived', ${version >= 2 ? 'archived' : '0'}
       ) ORDER BY rowid) FROM habits) AS habits,
       (SELECT json_group_array(json_object(
         'habit_id', habit_id, 'effective_from', effective_from, 'weekday_mask', weekday_mask
@@ -68,8 +78,23 @@ export async function readHabitBackup(db: SnapshotDatabase, hasArchived = true):
       (SELECT json_group_array(json_object(
         'date_key', date_key, 'habit_id', habit_id
       ) ORDER BY date_key, habit_id) FROM habit_check_ins) AS checkIns
+      ${version >= 3 ? `,
+        (SELECT json_group_array(json_object(
+          'habit_id', id, 'unit', quantity_unit, 'increment', quantity_increment
+        ) ORDER BY id) FROM habits WHERE quantity_unit IS NOT NULL) AS settings,
+        (SELECT json_group_array(json_object(
+          'habit_id', habit_id, 'effective_from', effective_from, 'target', target
+        ) ORDER BY habit_id, effective_from) FROM habit_schedules WHERE target IS NOT NULL) AS targets,
+        (SELECT json_group_array(json_object(
+          'habit_id', habit_id, 'date_key', date_key, 'amount', amount, 'previous_amount', previous_amount, 'revision', revision
+        ) ORDER BY date_key, habit_id) FROM habit_quantity_entries) AS entries` : ''}
   `);
-  return { habits: JSON.parse(row.habits), schedules: JSON.parse(row.schedules), checkIns: JSON.parse(row.checkIns) };
+  return {
+    habits: { habits: JSON.parse(row.habits), schedules: JSON.parse(row.schedules), checkIns: JSON.parse(row.checkIns) },
+    habitQuantities: row.settings && row.targets && row.entries
+      ? { settings: JSON.parse(row.settings), targets: JSON.parse(row.targets), entries: JSON.parse(row.entries) }
+      : emptyQuantities,
+  };
 }
 
 async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV4, 'planner' | 'notes' | 'nutrition' | 'money'>> {
@@ -123,7 +148,7 @@ type PlannerSource = {
 };
 
 export async function exportBackup(
-  habits: { readBackup: () => Promise<BackupV1['habits']> },
+  habits: { readBackup: () => Promise<HabitBackup> },
   tasks: { prepareDatabase: () => Promise<SnapshotDatabase> },
   appointments: { prepareDatabase: () => Promise<SnapshotDatabase> },
   notes: { prepareDatabase: () => Promise<SnapshotDatabase> },
@@ -146,7 +171,7 @@ export async function exportBackup(
     throw new Error('Money and Planner must share a database.');
   }
   const plannerSnapshot = await readPlannerBackup(plannerDb);
-  const backup: BackupV4 = { version: 4, habits: habitSnapshot, ...plannerSnapshot };
+  const backup: BackupV5 = { version: 5, ...habitSnapshot, ...plannerSnapshot };
   return JSON.stringify(backup);
 }
 
@@ -276,16 +301,47 @@ function moneyData(value: unknown): MoneyBackup {
   return value as MoneyBackup;
 }
 
-function parseBackup(json: string): BackupV4 {
+function quantityData(value: unknown, habits: BackupV1['habits'], habitIds: Set<string>, scheduleKeys: Set<string>): QuantityBackup {
+  requireBackup(isRecord(value), 'habit quantities');
+  const quantityIds = new Set<string>();
+  for (const { habit_id, unit, increment } of backupRows(value.settings, 'habit quantity settings')) {
+    requireBackup(isId(habit_id) && habitIds.has(habit_id) && !quantityIds.has(habit_id)
+      && isQuantityUnit(unit) && unit === unit.trim() && isQuantityAmount(increment), 'habit quantity setting');
+    quantityIds.add(habit_id);
+  }
+  const targetKeys = new Set<string>();
+  for (const { habit_id, effective_from, target } of backupRows(value.targets, 'habit targets')) {
+    requireBackup(isId(habit_id) && quantityIds.has(habit_id) && typeof effective_from === 'string'
+      && scheduleKeys.has(JSON.stringify([habit_id, effective_from])) && isQuantityAmount(target), 'habit target');
+    addKey(targetKeys, 'habit target', habit_id, effective_from);
+  }
+  for (const { habit_id, effective_from } of habits.schedules) {
+    if (quantityIds.has(habit_id)) {
+      requireBackup(targetKeys.has(JSON.stringify([habit_id, effective_from])), 'quantity habit missing target');
+    }
+  }
+  requireBackup(!habits.checkIns.some(({ habit_id }) => quantityIds.has(habit_id)), 'quantity habit checkbox history');
+
+  const entryKeys = new Set<string>();
+  for (const { habit_id, date_key, amount, previous_amount, revision } of backupRows(value.entries, 'habit quantity entries')) {
+    requireBackup(isId(habit_id) && quantityIds.has(habit_id) && isDate(date_key)
+      && isQuantityEntry({ amount, previousAmount: previous_amount, revision }), 'habit quantity entry');
+    addKey(entryKeys, 'habit quantity entry', date_key, habit_id);
+  }
+  return value as QuantityBackup;
+}
+
+function parseBackup(json: string): BackupV5 {
   let value: unknown;
   try {
     value = JSON.parse(json);
   } catch {
     throw new InvalidBackupError('Invalid backup JSON.');
   }
-  requireBackup(isRecord(value) && (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4), 'version');
+  requireBackup(isRecord(value) && (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4 || value.version === 5), 'version');
   if (value.version < 3) requireBackup(!Object.hasOwn(value, 'nutrition'), 'legacy nutrition section');
   if (value.version < 4) requireBackup(!Object.hasOwn(value, 'money'), 'legacy money section');
+  if (value.version < 5) requireBackup(!Object.hasOwn(value, 'habitQuantities'), 'legacy habit quantities');
   const { habits, planner } = value;
   requireBackup(isRecord(habits) && isRecord(planner), 'storage sections');
 
@@ -348,7 +404,10 @@ function parseBackup(json: string): BackupV4 {
 
   if (value.version === 1) {
     requireBackup(!Object.hasOwn(value, 'notes'), 'version 1 notes section');
-    return { ...(value as BackupV1), version: 4, notes: { folders: [], notes: [] }, nutrition: emptyNutrition, money: emptyMoney };
+    return {
+      ...(value as BackupV1), version: 5, habitQuantities: emptyQuantities,
+      notes: { folders: [], notes: [] }, nutrition: emptyNutrition, money: emptyMoney,
+    };
   }
 
   const { notes } = value;
@@ -369,9 +428,10 @@ function parseBackup(json: string): BackupV4 {
   }
 
   return {
-    ...(value as BackupV2 | BackupV3 | BackupV4), version: 4,
+    ...(value as BackupV2 | BackupV3 | BackupV4 | BackupV5), version: 5,
+    habitQuantities: value.version === 5 ? quantityData(value.habitQuantities, habits as BackupV1['habits'], habitIds, scheduleKeys) : emptyQuantities,
     nutrition: value.version >= 3 ? nutritionData(value.nutrition) : emptyNutrition,
-    money: value.version === 4 ? moneyData(value.money) : emptyMoney,
+    money: value.version >= 4 ? moneyData(value.money) : emptyMoney,
   };
 }
 
@@ -384,8 +444,11 @@ async function assertEmptyTables(db: SnapshotDatabase, schema: 'main' | 'restore
   }
 }
 
-async function assertPristineHabits(db: SnapshotDatabase, hasArchived = true) {
-  const { habits, schedules, checkIns } = await readHabitBackup(db, hasArchived);
+async function assertPristineHabits(db: SnapshotDatabase, version = 3) {
+  const { habits: { habits, schedules, checkIns }, habitQuantities } = await readHabitBackup(db, version);
+  if (habitQuantities.settings.length || habitQuantities.targets.length || habitQuantities.entries.length) {
+    throw new RestoreRequiresCleanInstallationError();
+  }
   if (!habits.length && !schedules.length && !checkIns.length) return;
   const hasOnlySeeds = !checkIns.length && habits.length === presetHabits.length && schedules.length === presetHabits.length
     && presetHabits.every(({ id, label, schedule: [first] }, index) => {
@@ -399,7 +462,7 @@ async function assertPristineHabits(db: SnapshotDatabase, hasArchived = true) {
 export async function assertPristineHabitsBeforeMigration(db: SnapshotDatabase) {
   const [{ user_version }] = await db.getAllAsync<{ user_version: number }>('PRAGMA user_version');
   if (user_version === 0) await assertEmptyTables(db, 'main', ['habit_check_ins']);
-  else await assertPristineHabits(db, user_version >= 2);
+  else await assertPristineHabits(db, user_version);
 }
 
 const noteTables = ['note_folders', 'notes'];
@@ -465,7 +528,7 @@ export async function restoreBackup(
   });
 }
 
-async function writeBackup(db: RestoreDatabase, { habits, planner, notes, nutrition, money }: BackupV4) {
+async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, planner, notes, nutrition, money }: BackupV5) {
   await db.execAsync('DELETE FROM main.habit_schedules; DELETE FROM main.habits;');
   // JSON escapes embedded NULs so the iOS native string binder passes all bytes to SQLite.
   await db.runAsync(`
@@ -483,6 +546,21 @@ async function writeBackup(db: RestoreDatabase, { habits, planner, notes, nutrit
     SELECT value ->> '$.date_key', value ->> '$.habit_id'
     FROM json_each(?)
   `, JSON.stringify(habits.checkIns));
+  await db.runAsync(`
+    UPDATE main.habits SET quantity_unit = value ->> '$.unit', quantity_increment = value ->> '$.increment'
+    FROM json_each(?) WHERE habits.id = value ->> '$.habit_id'
+  `, JSON.stringify(habitQuantities.settings));
+  await db.runAsync(`
+    UPDATE main.habit_schedules SET target = value ->> '$.target'
+    FROM json_each(?) WHERE habit_schedules.habit_id = value ->> '$.habit_id'
+      AND habit_schedules.effective_from = value ->> '$.effective_from'
+  `, JSON.stringify(habitQuantities.targets));
+  await db.runAsync(`
+    INSERT INTO main.habit_quantity_entries (habit_id, date_key, amount, previous_amount, revision)
+    SELECT value ->> '$.habit_id', value ->> '$.date_key', value ->> '$.amount',
+      value ->> '$.previous_amount', value ->> '$.revision'
+    FROM json_each(?)
+  `, JSON.stringify(habitQuantities.entries));
   await db.runAsync(`
     INSERT INTO restore_planner.planner_tasks (id, title, date_key, completed, completed_on, visibility, weekday_mask)
     SELECT value ->> '$.id', value ->> '$.title', value ->> '$.date_key', value ->> '$.completed',
