@@ -3,6 +3,7 @@ import { allWeekdays, presetHabits } from '../features/habits/checkIns.ts';
 import { habitNameKey, habitNameLimit } from '../features/habits/habitChanges.ts';
 import { liftingId } from '../features/habits/lifting.ts';
 import { isQuantityAmount, isQuantityEntry, isQuantityUnit } from '../features/habits/quantity.ts';
+import { isMoneyMonth } from '../features/money/money-period.ts';
 import { isTransactionKind, isValidSatang, moneyCategoryLimit, normalizeMoneyCategory, type Transaction } from '../features/money/transaction.ts';
 import { normalizeFolderName } from '../features/notes/note.ts';
 import { isFoodSource } from '../features/nutrition/food-source.ts';
@@ -61,9 +62,10 @@ type NutritionBackup = Omit<LegacyNutritionBackup, 'targets'> & {
 
 type BackupV3 = Omit<BackupV2, 'version'> & { version: 3; nutrition: LegacyNutritionBackup };
 const emptyNutrition: LegacyNutritionBackup = { logs: [], favorites: [], ingredients: [], plans: [], targets: null };
-type MoneyBackup = { entries: (Omit<Transaction, 'dateKey'> & { date_key: string })[] };
-type BackupV4 = Omit<BackupV3, 'version'> & { version: 4; money: MoneyBackup };
-const emptyMoney: MoneyBackup = { entries: [] };
+type LegacyMoneyBackup = { entries: (Omit<Transaction, 'dateKey'> & { date_key: string })[] };
+type MoneyBackup = LegacyMoneyBackup & { monthlyLimits: { month_key: string; satang: number }[] };
+type BackupV4 = Omit<BackupV3, 'version'> & { version: 4; money: LegacyMoneyBackup };
+const emptyMoney: MoneyBackup = { entries: [], monthlyLimits: [] };
 type QuantityBackup = {
   settings: { habit_id: string; unit: string; increment: number }[];
   targets: { habit_id: string; effective_from: string; target: number }[];
@@ -72,6 +74,7 @@ type QuantityBackup = {
 export type HabitBackup = Pick<BackupV1, 'habits'> & { habitQuantities: QuantityBackup };
 type BackupV5 = Omit<BackupV4, 'version'> & HabitBackup & { version: 5 };
 type BackupV6 = Omit<BackupV5, 'version' | 'nutrition'> & { version: 6; nutrition: NutritionBackup };
+type BackupV7 = Omit<BackupV6, 'version' | 'money'> & { version: 7; money: MoneyBackup };
 const emptyQuantities: QuantityBackup = { settings: [], targets: [], entries: [] };
 
 type SnapshotDatabase = Pick<PlannerDatabase, 'getAllAsync'>;
@@ -109,8 +112,11 @@ export async function readHabitBackup(db: SnapshotDatabase, version = 3): Promis
   };
 }
 
-async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV6, 'planner' | 'notes' | 'nutrition' | 'money'>> {
-  const [row] = await db.getAllAsync<{ tasks: string; taskOccurrences: string; appointments: string; folders: string; notes: string; nutrition: string; moneyEntries: string }>(`
+async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV7, 'planner' | 'notes' | 'nutrition' | 'money'>> {
+  const [row] = await db.getAllAsync<{
+    tasks: string; taskOccurrences: string; appointments: string; folders: string; notes: string; nutrition: string;
+    moneyEntries: string; monthlyLimits: string;
+  }>(`
     SELECT
       (SELECT json_group_array(json_object(
         'id', id, 'title', title, 'date_key', date_key, 'completed', completed,
@@ -139,7 +145,9 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV6, '
       ) AS nutrition,
       (SELECT json_group_array(json_object(
         'id', id, 'date_key', date_key, 'category', category, 'satang', satang, 'kind', kind
-      ) ORDER BY rowid) FROM money_entries) AS moneyEntries
+      ) ORDER BY rowid) FROM money_entries) AS moneyEntries,
+      (SELECT json_group_array(json_object('month_key', month_key, 'satang', satang) ORDER BY month_key)
+        FROM money_monthly_limits) AS monthlyLimits
   `);
   const nutrition: Omit<NutritionBackup, 'targets'> & { targets: LegacyNutritionTargets | NutritionTargets | null } = JSON.parse(row.nutrition);
   const { targets } = nutrition;
@@ -151,7 +159,7 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV6, '
     },
     notes: { folders: JSON.parse(row.folders), notes: JSON.parse(row.notes) },
     nutrition: { ...nutrition, targets: targets && !('weights' in targets) ? nutrition.baseline.defaults : targets },
-    money: { entries: JSON.parse(row.moneyEntries) },
+    money: { entries: JSON.parse(row.moneyEntries), monthlyLimits: JSON.parse(row.monthlyLimits) },
   };
 }
 
@@ -188,7 +196,7 @@ export async function exportBackup(
   }
   await nutrition.prepareTargets();
   const plannerSnapshot = await readPlannerBackup(plannerDb);
-  const backup: BackupV6 = { version: 6, ...habitSnapshot, ...plannerSnapshot };
+  const backup: BackupV7 = { version: 7, ...habitSnapshot, ...plannerSnapshot };
   return JSON.stringify(backup);
 }
 
@@ -334,13 +342,22 @@ function nutritionData(value: unknown, legacyLifted: string[] | null): Nutrition
   return value as NutritionBackup;
 }
 
-function moneyData(value: unknown): MoneyBackup {
+function moneyData(value: unknown, hasMonthlyLimits: boolean): MoneyBackup {
   requireBackup(isRecord(value), 'money section');
   const ids = new Set<string>();
   for (const { id, date_key, category, satang, kind } of backupRows(value.entries, 'money entries')) {
     requireBackup(isId(id) && isDate(date_key) && isId(category) && category.length <= moneyCategoryLimit
       && category === normalizeMoneyCategory(category) && isValidSatang(satang) && isTransactionKind(kind), 'money entry');
     addKey(ids, 'money entry', id);
+  }
+  if (!hasMonthlyLimits) {
+    requireBackup(!Object.hasOwn(value, 'monthlyLimits'), 'legacy money monthly limits');
+    return { entries: value.entries as LegacyMoneyBackup['entries'], monthlyLimits: [] };
+  }
+  const months = new Set<string>();
+  for (const { month_key, satang } of backupRows(value.monthlyLimits, 'money monthly limits')) {
+    requireBackup(isMoneyMonth(month_key) && isValidSatang(satang), 'money monthly limit');
+    addKey(months, 'money monthly limit', month_key);
   }
   return value as MoneyBackup;
 }
@@ -375,14 +392,15 @@ function quantityData(value: unknown, habits: BackupV1['habits'], habitIds: Set<
   return value as QuantityBackup;
 }
 
-function parseBackup(json: string): BackupV6 {
+function parseBackup(json: string): BackupV7 {
   let value: unknown;
   try {
     value = JSON.parse(json);
   } catch {
     throw new InvalidBackupError('Invalid backup JSON.');
   }
-  requireBackup(isRecord(value) && (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4 || value.version === 5 || value.version === 6), 'version');
+  requireBackup(isRecord(value) && (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4
+    || value.version === 5 || value.version === 6 || value.version === 7), 'version');
   if (value.version < 3) requireBackup(!Object.hasOwn(value, 'nutrition'), 'legacy nutrition section');
   if (value.version < 4) requireBackup(!Object.hasOwn(value, 'money'), 'legacy money section');
   if (value.version < 5) requireBackup(!Object.hasOwn(value, 'habitQuantities'), 'legacy habit quantities');
@@ -451,7 +469,7 @@ function parseBackup(json: string): BackupV6 {
   if (value.version === 1) {
     requireBackup(!Object.hasOwn(value, 'notes'), 'version 1 notes section');
     return {
-      ...(value as BackupV1), version: 6, habitQuantities: emptyQuantities,
+      ...(value as BackupV1), version: 7, habitQuantities: emptyQuantities,
       notes: { folders: [], notes: [] }, nutrition: nutritionData(emptyNutrition, legacyLifted), money: emptyMoney,
     };
   }
@@ -474,10 +492,10 @@ function parseBackup(json: string): BackupV6 {
   }
 
   return {
-    ...(value as BackupV2 | BackupV3 | BackupV4 | BackupV5 | BackupV6), version: 6,
+    ...(value as BackupV2 | BackupV3 | BackupV4 | BackupV5 | BackupV6 | BackupV7), version: 7,
     habitQuantities: value.version >= 5 ? quantityData(value.habitQuantities, habits as BackupV1['habits'], habitIds, scheduleKeys) : emptyQuantities,
-    nutrition: nutritionData(value.version >= 3 ? value.nutrition : emptyNutrition, value.version === 6 ? null : legacyLifted),
-    money: value.version >= 4 ? moneyData(value.money) : emptyMoney,
+    nutrition: nutritionData(value.version >= 3 ? value.nutrition : emptyNutrition, value.version >= 6 ? null : legacyLifted),
+    money: value.version >= 4 ? moneyData(value.money, value.version >= 7) : emptyMoney,
   };
 }
 
@@ -514,7 +532,7 @@ export async function assertPristineHabitsBeforeMigration(db: SnapshotDatabase) 
 const noteTables = ['note_folders', 'notes'];
 // Untouched target defaults can be replaced by an imported backup on a clean installation.
 const nutritionTables = ['meal_logs', 'meal_favorites', 'food_ingredients', 'nutrition_targets', 'lifting_plans', 'nutrition_day_modes'];
-const moneyTables = ['money_entries'];
+const moneyTables = ['money_entries', 'money_monthly_limits'];
 const plannerTables = ['planner_tasks', 'planner_task_occurrences', 'planner_appointments', ...noteTables, ...nutritionTables, ...moneyTables];
 
 async function databasePath(db: SnapshotDatabase) {
@@ -575,7 +593,7 @@ export async function restoreBackup(
   });
 }
 
-async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, planner, notes, nutrition, money }: BackupV6) {
+async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, planner, notes, nutrition, money }: BackupV7) {
   await db.execAsync('DELETE FROM main.habit_schedules; DELETE FROM main.habits;');
   // JSON escapes embedded NULs so the iOS native string binder passes all bytes to SQLite.
   await db.runAsync(`
@@ -667,4 +685,8 @@ async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, plann
     SELECT value ->> '$.id', value ->> '$.date_key', value ->> '$.category', value ->> '$.satang', value ->> '$.kind'
     FROM json_each(?) ORDER BY CAST(key AS INTEGER)
   `, JSON.stringify(money.entries));
+  await db.runAsync(`
+    INSERT INTO restore_planner.money_monthly_limits (month_key, satang)
+    SELECT value ->> '$.month_key', value ->> '$.satang' FROM json_each(?)
+  `, JSON.stringify(money.monthlyLimits));
 }

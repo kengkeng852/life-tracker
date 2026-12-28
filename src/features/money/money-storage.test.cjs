@@ -106,3 +106,38 @@ test('moves and recategorizes a single entry, then deletes by ID without allowin
   assert.deepEqual(await afterDelete.list(second, '2027-01-17'), []);
   assert.deepEqual(await afterDelete.list(first, '2027-01-10'), firstWeek);
 });
+
+test('persists separate calendar-month limits and totals only current expenses after corrections', async (t) => {
+  const open = moneyDatabaseFixture(t);
+  const store = createMoneyStorage(open);
+  assert.deepEqual(await store.readMonthlyBudget('2028-02'), { limit: null, spent: 0 });
+  for (const month of ['0000-02', '2028-2', '2028-13', '2028-02-01']) {
+    await assert.rejects(store.setMonthlyLimit(month, 10000), /month/i);
+  }
+  for (const limit of [0, -1, 1.2, Infinity, 100_000_000_000]) {
+    await assert.rejects(store.setMonthlyLimit('2028-02', limit), /THB/);
+  }
+  await store.setMonthlyLimit('2028-02', 10000);
+  await store.setMonthlyLimit('2028-02', parseBaht('80.05'));
+  await store.setMonthlyLimit('2028-03', 15000);
+  const february = { id: 'food', dateKey: '2028-02-01', category: 'Food', satang: 10000, kind: 'expense' };
+  const leapDay = { ...february, id: 'other', dateKey: '2028-02-29', satang: 2300 };
+  await store.add(february);
+  await store.add(leapDay);
+  await store.add({ ...february, id: 'salary', kind: 'income' });
+  const reopened = createMoneyStorage(open);
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-02'), { limit: 8005, spent: 12300 });
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-03'), { limit: 15000, spent: 0 });
+
+  await reopened.update({ ...february, satang: 7000 });
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-02'), { limit: 8005, spent: 9300 });
+  await reopened.update({ ...leapDay, dateKey: '2028-03-01' });
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-02'), { limit: 8005, spent: 7000 });
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-03'), { limit: 15000, spent: 2300 });
+  await reopened.remove(leapDay.id);
+  await reopened.setMonthlyLimit('2028-02', null);
+  await reopened.setMonthlyLimit('2028-02', null);
+  const afterClear = createMoneyStorage(open);
+  assert.deepEqual(await afterClear.readMonthlyBudget('2028-02'), { limit: null, spent: 7000 });
+  assert.deepEqual(await afterClear.readMonthlyBudget('2028-03'), { limit: 15000, spent: 0 });
+});

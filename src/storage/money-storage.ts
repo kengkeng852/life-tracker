@@ -1,4 +1,5 @@
-import { validateTransaction, type Transaction } from '../features/money/transaction.ts';
+import { isMoneyMonth, type MonthlyBudget } from '../features/money/money-period.ts';
+import { isValidSatang, validateTransaction, type Transaction } from '../features/money/transaction.ts';
 import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './planner-database.ts';
 
 const kindColumn = "kind TEXT NOT NULL DEFAULT 'expense' CHECK (kind IN ('expense', 'income'))";
@@ -18,6 +19,10 @@ async function migrateMoneyEntries(db: PlannerDatabase) {
   }
 }
 
+function validateMonth(month: string) {
+  if (!isMoneyMonth(month)) throw new RangeError('Enter a month in YYYY-MM format.');
+}
+
 export function createMoneyStorage(open: () => Promise<PlannerDatabase>) {
   const database = preparePlannerTable(open, `
     CREATE TABLE IF NOT EXISTS money_entries (
@@ -28,6 +33,10 @@ export function createMoneyStorage(open: () => Promise<PlannerDatabase>) {
       ${kindColumn}
     );
     CREATE INDEX IF NOT EXISTS money_entries_by_date ON money_entries(date_key);
+    CREATE TABLE IF NOT EXISTS money_monthly_limits (
+      month_key TEXT PRIMARY KEY NOT NULL,
+      satang INTEGER NOT NULL CHECK(typeof(satang) = 'integer' AND satang > 0)
+    );
   `, migrateMoneyEntries);
   return {
     prepareDatabase: database,
@@ -38,6 +47,28 @@ export function createMoneyStorage(open: () => Promise<PlannerDatabase>) {
         FROM money_entries WHERE date_key BETWEEN ? AND ? ORDER BY date_key DESC, rowid DESC
       `, start, end);
       return rows.map(({ idJson, categoryJson, ...row }) => ({ ...row, id: JSON.parse(idJson), category: JSON.parse(categoryJson) }));
+    },
+    async readMonthlyBudget(month: string): Promise<MonthlyBudget> {
+      validateMonth(month);
+      const [{ limit, spent }] = await (await database()).getAllAsync<MonthlyBudget>(`
+        SELECT (SELECT satang FROM money_monthly_limits WHERE month_key = ?) AS "limit",
+          COALESCE(SUM(satang), 0) AS spent
+        FROM money_entries WHERE date_key BETWEEN ? AND ? AND kind = 'expense'
+      `, month, `${month}-01`, `${month}-31`);
+      return { limit, spent };
+    },
+    async setMonthlyLimit(month: string, satang: number | null) {
+      validateMonth(month);
+      if (satang !== null && !isValidSatang(satang)) throw new RangeError('Enter a valid THB limit.');
+      const db = await database();
+      if (satang === null) {
+        await db.runAsync('DELETE FROM money_monthly_limits WHERE month_key = ?', month);
+      } else {
+        await db.runAsync(`
+          INSERT INTO money_monthly_limits (month_key, satang) VALUES (?, ?)
+          ON CONFLICT (month_key) DO UPDATE SET satang = excluded.satang
+        `, month, satang);
+      }
     },
     async add(entry: Transaction) {
       const { id, dateKey, category, satang, kind } = validateTransaction(entry);
