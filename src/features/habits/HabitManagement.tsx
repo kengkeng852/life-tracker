@@ -24,6 +24,7 @@ type Props = {
   onBack: () => void;
   onHistory: (id: string) => void;
   onEdit: (id: string | null) => void;
+  onReminders: () => void;
   onRequestDelete: () => void;
   onLifecycleChange: (change: HabitLifecycleChange) => Promise<string | undefined>;
   onRetryLifecycle: () => Promise<string | undefined>;
@@ -32,7 +33,7 @@ type Props = {
 };
 
 export function HabitManagement({
-  colors, habits, checkIns, quantityEntries, panel, today, phase, lifecyclePending, onBack, onHistory, onEdit,
+  colors, habits, checkIns, quantityEntries, panel, today, phase, lifecyclePending, onBack, onHistory, onEdit, onReminders,
   onRequestDelete, onLifecycleChange, onRetryLifecycle, onSave, onRetry,
 }: Props) {
   const habit = panel.kind === 'list' ? undefined : habits.find(({ id }) => id === panel.habitId);
@@ -73,6 +74,7 @@ export function HabitManagement({
           {panel.kind === 'list' && (
             <>
               <Action primary label="Add habit" colors={colors} onPress={() => onEdit(null)} />
+              <Action label="Habit reminders" colors={colors} onPress={onReminders} />
               {active.map(habitRow)}
               {archived.length > 0 && (
                 <>

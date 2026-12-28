@@ -33,6 +33,10 @@ const mockMealRows = new Map<string, MealEntry & { dateKey: string }>();
 const mockMealFavorites = new Map<string, MealEntry>();
 const mockIngredients = new Map<string, SavedIngredient>();
 const mockLiftingPlans = new Map<string, string>();
+const mockHabitReminderRequests: boolean[] = [];
+const mockHabitReminderQueue = new Map<string, Date>();
+let mockHabitReminderSettings: { time: string | null; skippedDate: string | null } | null;
+let mockHabitReminderPermission: boolean;
 let mockTargets: NutritionTargets | undefined;
 let mockSavedCheckIns: CheckIns;
 const mockMoneyEntries = new Map<string, Transaction>();
@@ -51,6 +55,10 @@ beforeEach(() => {
   mockMealFavorites.clear();
   mockIngredients.clear();
   mockLiftingPlans.clear();
+  mockHabitReminderRequests.length = 0;
+  mockHabitReminderQueue.clear();
+  mockHabitReminderSettings = null;
+  mockHabitReminderPermission = false;
   mockTargets = undefined;
   mockSavedCheckIns = new Map();
   mockMoneyEntries.clear();
@@ -129,6 +137,23 @@ jest.mock('../storage/localCheckIns', () => ({
     saveQuantity: jest.fn(),
     changeHabitLifecycle: jest.fn(),
   },
+}));
+
+jest.mock('./habits/local-habit-reminders', () => ({
+  localHabitReminders: jest.requireActual('./habits/habit-reminders').createHabitReminderService({
+    supported: true,
+    now: () => new Date(),
+    readSettings: async () => mockHabitReminderSettings,
+    saveSettings: async (settings: typeof mockHabitReminderSettings) => { mockHabitReminderSettings = settings; },
+    readHabits: async () => jest.requireActual('./habits/checkIns').presetHabits,
+    async permission(ask: boolean) {
+      mockHabitReminderRequests.push(ask);
+      return mockHabitReminderPermission;
+    },
+    list: async () => [...mockHabitReminderQueue.keys()],
+    cancel: async (id: string) => { mockHabitReminderQueue.delete(id); },
+    schedule: async (id: string, date: Date) => { mockHabitReminderQueue.set(id, date); },
+  }),
 }));
 
 jest.mock('../storage/local-notes', () => {
@@ -415,6 +440,45 @@ test.each(appThemes)('logs a quantity habit, edits its increment and target, and
   await press('Month overview');
   await press(`${plannerDateLabel(today)}, today, 0 of 4 due completed`);
   expect(screen.getByLabelText('Water, 1.25 of 2.5 L, Archived check-in')).toBeOnTheScreen();
+});
+
+test('opts in to device habit reminders and changes or turns them off after permission denial', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const enterTime = async (text: string) => { await fireEvent.changeText(screen.getByLabelText('Reminder time'), text); };
+  await press('Manage habits');
+  await press('Habit reminders');
+  expect(screen.getByRole('header', { name: 'Habit reminders' })).toBeOnTheScreen();
+  expect(await screen.findByText('Reminders are off.')).toBeOnTheScreen();
+  expect(mockHabitReminderRequests).toEqual([]);
+  await enterTime('25:00');
+  await press('Enable reminders');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a time like 08:30 or 19:00.');
+  expect(mockHabitReminderRequests).toEqual([]);
+
+  await enterTime('18:30');
+  await press('Enable reminders');
+  expect(await screen.findByText('Notifications are off in device settings. Allow them there, then try again.')).toBeOnTheScreen();
+  expect(mockHabitReminderRequests).toEqual([true]);
+  expect(mockHabitReminderQueue.size).toBe(0);
+
+  mockHabitReminderPermission = true;
+  await press('Enable reminders');
+  expect(await screen.findByText('Reminders are on at 18:30.')).toBeOnTheScreen();
+  expect(mockHabitReminderQueue.size).toBe(35);
+  await enterTime('17:45');
+  await press('Save reminder time');
+  expect(await screen.findByText('Reminders are on at 17:45.')).toBeOnTheScreen();
+  expect(mockHabitReminderQueue.size).toBe(35);
+  expect([...mockHabitReminderQueue.values()].every((date) => date.getHours() === 17 && date.getMinutes() === 45)).toBe(true);
+
+  await press('Turn off reminders');
+  expect(await screen.findByText('Reminders are off.')).toBeOnTheScreen();
+  expect(mockHabitReminderQueue.size).toBe(0);
+  await press('Done');
+  expect(screen.getByRole('header', { name: 'Manage habits' })).toBeOnTheScreen();
 });
 
 test.each(appThemes)('logs known nutrients and repeats a favorite with one tap in the picker in $name', async ({ scheme, palette }) => {

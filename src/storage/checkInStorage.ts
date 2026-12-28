@@ -226,6 +226,7 @@ async function applyQuantityChange(db: CheckInDatabase, { dateKey, habitId, expe
 }
 
 export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase>): CheckInStorage & {
+  habitsForReminders: () => Promise<readonly Habit[]>;
   completedLifting: (dateKey: string, sourceDateKey?: string) => Promise<ReadonlySet<string>>;
   readBackup: () => Promise<HabitBackup>;
   withRestoreDatabase: (work: (db: CheckInDatabase) => Promise<void>) => Promise<void>;
@@ -255,6 +256,7 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
   }
 
   return {
+    habitsForReminders: () => withDatabase(readHabits),
     readBackup: () => withDatabase((db) => readHabitBackup(db)),
     withRestoreDatabase: (work) => withDatabase(work, assertPristineHabitsBeforeMigration),
     load: () => withDatabase(readHabitData),

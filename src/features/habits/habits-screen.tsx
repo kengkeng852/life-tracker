@@ -11,8 +11,10 @@ import {
 import { type HabitDraft, type HabitLifecycleChange, habitScheduleStart } from './habitChanges';
 import { HabitManagement, type ManagementPanel } from './HabitManagement';
 import { HabitMonthOverview } from './HabitMonthOverview';
+import { HabitReminders } from './HabitReminders';
 import { liftingWeek, weeklyLiftingGoal } from './lifting';
 import { LiftingPlans } from './lifting-plans';
+import { localHabitReminders } from './local-habit-reminders';
 import { formatQuantityAmount, formatQuantityProgress, isQuantityAmount } from './quantity';
 import type { WeekReviewRequest } from './week-review-context';
 
@@ -31,12 +33,14 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
   const [management, setManagement] = useState<ManagementPanel | null>(null);
   const [showReview, setShowReview] = useState(false);
   const [showMonth, setShowMonth] = useState(false);
+  const [showReminders, setShowReminders] = useState(false);
   const [quantityError, setQuantityError] = useState<string>();
   const [openedReviewRequest, setOpenedReviewRequest] = useState<WeekReviewRequest | null>(null);
   if (reviewRequest && reviewRequest !== openedReviewRequest) {
     setOpenedReviewRequest(reviewRequest);
     setHistorySelection(null);
     setShowMonth(false);
+    setShowReminders(false);
     setShowReview(true);
   }
   useEffect(() => {
@@ -88,12 +92,14 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
 
   async function changeHabitLifecycle(change: HabitLifecycleChange) {
     const result = await session.changeHabitLifecycle(change);
+    void localHabitReminders.refresh();
     if (result.saved) setManagement(null);
     return result.error;
   }
 
   async function retryHabitLifecycle() {
     const result = await session.retryHabitLifecycle();
+    void localHabitReminders.refresh();
     if (result.saved) setManagement(null);
     return result.error;
   }
@@ -114,6 +120,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
       return 'The start date changed. Check the date and save again.';
     }
     const result = await session.saveHabit(draft, management.habitId, now);
+    void localHabitReminders.refresh();
     if (result.saved) finishHabitSave(creating);
     return result.error;
   }
@@ -121,6 +128,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
   async function retryHabitSave() {
     if (management?.kind !== 'editor') return;
     const result = await session.retryHabitSave(new Date());
+    void localHabitReminders.refresh();
     if (result.saved) finishHabitSave(management.habitId === null);
     return result.error;
   }
@@ -459,12 +467,23 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
         quantityEntries={storage.quantityEntries}
         onClose={() => setShowMonth(false)} />
     )}
+    {showReminders && (
+      <HabitReminders colors={colors} onClose={() => {
+        setShowReminders(false);
+        setManagement({ kind: 'list' });
+      }} />
+    )}
     {management && storage.checkIns && (
       <HabitManagement colors={colors} habits={habits} checkIns={storage.checkIns} panel={management} today={today}
         quantityEntries={storage.quantityEntries}
         phase={managementWrite?.phase ?? 'ready'} lifecyclePending={managementWrite?.pending.kind === 'lifecycle'}
         onBack={closeManagement} onHistory={(id) => openHistory(id, true)}
         onEdit={(habitId) => openHabitManagement(habitId, false)}
+        onReminders={() => {
+          setManagement(null);
+          setShowReminders(true);
+          void localHabitReminders.refresh();
+        }}
         onRequestDelete={() => {
           if (management.kind === 'archived') setManagement({ ...management, kind: 'delete' });
         }}

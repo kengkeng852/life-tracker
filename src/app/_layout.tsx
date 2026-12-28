@@ -2,11 +2,12 @@ import { router, Tabs, usePathname } from 'expo-router';
 import { BottomTabBar } from 'expo-router/js-tabs';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import { StatusBar } from 'expo-status-bar';
-import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { AppState, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RestoreContext } from '../features/backup/restore-context';
+import { localHabitReminders } from '../features/habits/local-habit-reminders';
 import { WeekReviewContext, type WeekReviewRequest } from '../features/habits/week-review-context';
 import { MoreDrawer } from '../features/more/more-drawer';
 import { createMoreSwipeResponder } from '../features/more/more-swipe-responder';
@@ -21,6 +22,14 @@ export default function RootLayout() {
   const [reviewRequest, setReviewRequest] = useState<WeekReviewRequest | null>(null);
   const pathname = usePathname();
   const moreSwipe = useMemo(() => createMoreSwipeResponder(pathname, () => setMoreOpen(true)), [pathname]);
+
+  useEffect(() => {
+    void localHabitReminders.refresh();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void localHabitReminders.refresh();
+    });
+    return () => subscription.remove();
+  }, [revision]);
 
   function onRestored() {
     setRevision((value) => value + 1);
