@@ -1,20 +1,30 @@
+import { isFoodSource, type FoodSource } from './food-source.ts';
+
 export const nutrientLabels = ['Energy (kcal)', 'Protein (g)', 'Carbs (g)', 'Fat (g)'] as const;
 
 export type Nutrients = [calories: number, protein: number, carbs: number, fat: number];
-export type Meal = { name: string; nutrients: Nutrients; parts?: RecipePart[] };
+export type Meal = { name: string; nutrients: Nutrients; parts?: RecipePart[]; source?: FoodSource };
 export type MealEntry = Meal & { id: string };
 export type Ingredient = Pick<Meal, 'name' | 'nutrients'> & { referenceGrams: number };
 export type SavedIngredient = Ingredient & { id: string };
 export type RecipePart = Ingredient & { grams: number };
 
-export function normalizeMeal({ name, nutrients, parts }: Meal): Meal {
+export function normalizeMeal({ name, nutrients, parts, source }: Meal): Meal {
   const title = name.trim();
   if (!title || title.length > 64) throw new RangeError('Enter a meal name of 1 to 64 characters.');
   const totals = parts ? recipeNutrients(parts) : nutrients;
   if (totals.length !== 4 || totals.some((value) => !Number.isFinite(value) || value < 0)) {
     throw new RangeError('Enter four non-negative nutrient amounts.');
   }
-  return parts ? { name: title, nutrients: totals, parts } : { name: title, nutrients: totals };
+  if (source !== undefined && (parts || !isFoodSource(source))) throw new RangeError('Invalid food source.');
+  return { name: title, nutrients: totals, ...(parts && { parts }), ...(source && { source }) };
+}
+
+export function sourceAfterEdit(original: Meal, name: string, nutrients: Nutrients): FoodSource | undefined {
+  const { source } = original;
+  if (!source) return;
+  const edited = source.edited || name.trim() !== original.name || nutrients.some((amount, index) => amount !== original.nutrients[index]);
+  return { ...source, edited };
 }
 
 export function readDecimal(value: string) {

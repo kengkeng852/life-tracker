@@ -13,6 +13,7 @@ const { createNoteStorage } = require('./note-storage.ts');
 const { createNutritionStorage } = require('./nutrition-storage.ts');
 const { createTaskStorage } = require('./task-storage.ts');
 const { defaultTargets } = require('../features/nutrition/targets.ts');
+const { catalogMeal, findThaiFoods } = require('../features/nutrition/thai-foods.ts');
 const { localDateKey } = require('../dates/local-date.ts');
 
 function fixture(t, directory, { truncateTextBindings = false } = {}) {
@@ -339,6 +340,29 @@ test('restores quantity settings, target history and exact undo state, and count
   assert.match(staleDelete.error, /Review the new count/);
   assert.equal((await reopened.habits.changeHabitLifecycle({ action: 'delete', id, confirmedCheckIns: 1 })).error, undefined);
   assert.deepEqual(JSON.parse(await reopened.exportJson()).habitQuantities, emptyQuantities);
+});
+
+test('restores USDA provenance on edited meals and their independent favorites', async (t) => {
+  const source = fixture(t, fixtureDirectory(t));
+  const [food] = findThaiFoods('nam pla');
+  const original = catalogMeal(food, 16);
+  await source.nutrition.log('sourced-food', firstDay, original, true);
+  const edited = { ...original, name: 'Fish sauce for dinner', source: { ...original.source, edited: true } };
+  await source.nutrition.updateLog('sourced-food', firstDay, edited);
+  const json = await source.exportJson();
+  const directory = fixtureDirectory(t);
+  const target = fixture(t, directory);
+  for (const invalidSource of [null, { ...original.source, grams: 0 }, { ...original.source, edited: 'yes' }]) {
+    const invalid = JSON.parse(json);
+    invalid.nutrition.logs[0].meal.source = invalidSource;
+    await assert.rejects(target.restoreJson(JSON.stringify(invalid)), /meal log/);
+  }
+  await target.restoreJson(json);
+  target.close();
+  const reopened = fixture(t, directory);
+  assert.deepEqual(await reopened.nutrition.listMeals(firstDay), [{ id: 'sourced-food', ...edited }]);
+  assert.deepEqual(await reopened.nutrition.listFavorites(), [{ id: 'sourced-food', ...original }]);
+  assert.equal(await reopened.exportJson(), json);
 });
 
 test('restores a version 1 backup without Notes into a clean installation', async (t) => {

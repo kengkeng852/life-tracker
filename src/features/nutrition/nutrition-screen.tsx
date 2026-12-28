@@ -11,14 +11,16 @@ import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
 import { MaintenanceEstimator } from './maintenance-estimator';
 import {
-  formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, recipeNutrients, sumNutrients, weighIngredient,
+  formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, recipeNutrients, sourceAfterEdit, sumNutrients, weighIngredient,
   type Meal, type MealEntry, type RecipePart, type SavedIngredient,
 } from './meal';
 import { Action, nutritionActionStyle } from './nutrition-action';
 import { NutritionSummary } from './nutrition-summary';
 import { defaultTargets, nutritionModeLabels, nutritionModes, type DayTarget, type NutritionMode, type NutritionTargets } from './targets';
+import { FoodSourceNote, ThaiFoodPicker } from './thai-food-picker';
+import { type CatalogMeal } from './thai-foods';
 
-type Editor = 'favorites' | 'known' | 'ingredient' | 'recipe' | 'targets' | 'estimate' | 'date' | 'details' | 'edit' | 'delete';
+type Editor = 'favorites' | 'catalog' | 'known' | 'ingredient' | 'recipe' | 'targets' | 'estimate' | 'date' | 'details' | 'edit' | 'delete';
 type CreateDestination =
   | { subject: 'meal'; dateKey: string; next: null }
   | { subject: 'ingredient'; next: 'favorites' | 'recipe' };
@@ -30,6 +32,20 @@ function draftFor(targets: NutritionTargets) {
 
 function readTargetDraft(draft: ReturnType<typeof draftFor>): NutritionTargets {
   return { rest: readNutrients(draft.rest), weights: readNutrients(draft.weights), cardio: readNutrients(draft.cardio) };
+}
+
+function mealAmounts(meal: Meal) {
+  return meal.nutrients.map((value) => meal.source
+    ? value.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 4 }) : String(value));
+}
+
+function readMealAmounts(amounts: string[], original: Meal | null) {
+  const nutrients = readNutrients(amounts);
+  if (original) {
+    // Retain original precision for fields left at their displayed value.
+    mealAmounts(original).forEach((value, index) => { if (amounts[index] === value) nutrients[index] = original.nutrients[index]; });
+  }
+  return nutrients;
 }
 
 export function NutritionScreen() {
@@ -54,6 +70,7 @@ export function NutritionScreen() {
   const [ingredientReturn, setIngredientReturn] = useState<'favorites' | 'recipe'>('favorites');
   const [recipeName, setRecipeName] = useState('');
   const [favoriteQuery, setFavoriteQuery] = useState('');
+  const [catalogDraft, setCatalogDraft] = useState<CatalogMeal | null>(null);
   const [entry, setEntry] = useState<MealEntry | null>(null);
   const [parts, setParts] = useState<RecipePart[]>([]);
   const [ingredientId, setIngredientId] = useState('');
@@ -106,6 +123,7 @@ export function NutritionScreen() {
     setAmounts(['', '', '', '']);
     setFavorite(false);
     setFavoriteQuery('');
+    setCatalogDraft(null);
     setEditor('favorites');
   }
 
@@ -171,9 +189,19 @@ export function NutritionScreen() {
     setAmounts(['', '', '', '']);
     setReference('100');
     setFavorite(false);
+    setCatalogDraft(null);
     setError('');
     setIngredientReturn(returnTo);
     setEditor(form);
+  }
+
+  function reviewCatalogMeal(meal: CatalogMeal) {
+    setCatalogDraft(meal);
+    setName(meal.name);
+    setAmounts(mealAmounts(meal));
+    setFavorite(false);
+    setError('');
+    setEditor('known');
   }
 
   function startRecipe() {
@@ -244,18 +272,16 @@ export function NutritionScreen() {
 
   function editEntry(meal: MealEntry) {
     setName(meal.name);
-    setAmounts(meal.nutrients.map(String));
+    setAmounts(mealAmounts(meal));
     setError('');
     setEditor('edit');
   }
 
   function saveCorrection(meal: MealEntry) {
-    const nutrients = readNutrients(amounts);
-    meal.nutrients.forEach((value, index) => {
-      if (amounts[index] === String(value)) nutrients[index] = value;
-    });
+    const nutrients = readMealAmounts(amounts, meal);
     const parts = nutrients.every((value, index) => value === meal.nutrients[index]) ? meal.parts : undefined;
-    void submit(() => localNutrition.updateLog(meal.id, captureDate, { name, nutrients, parts }), null, 'Could not update meal. Try again.');
+    const source = sourceAfterEdit(meal, name, nutrients);
+    void submit(() => localNutrition.updateLog(meal.id, captureDate, { name, nutrients, parts, ...(source && { source }) }), null, 'Could not update meal. Try again.');
   }
 
   function retryCreate() {
@@ -274,6 +300,7 @@ export function NutritionScreen() {
       setRefresh((count) => count + 1);
     }
     if (editor === 'ingredient') setEditor(ingredientReturn);
+    else if (editor === 'catalog') setEditor('favorites');
     else if (editor === 'estimate') setEditor('targets');
     else if (editor === 'edit' || editor === 'delete') setEditor('details');
     else setEditor(null);
@@ -285,8 +312,10 @@ export function NutritionScreen() {
   const actionProps = { colors, disabled: editingLocked };
   const dataUnavailable = editingLocked || loading || loadError;
   const dayWritesDisabled = dataUnavailable || dateKey > todayKey;
+  const originalMeal = editor === 'known' ? catalogDraft : editor === 'edit' ? entry : null;
+  const reviewedSource = originalMeal?.source ? sourceAfterEdit(originalMeal, name, readMealAmounts(amounts, originalMeal)) : undefined;
 
-  return <ScrollView key={editor === 'estimate' ? 'estimate' : 'nutrition'} style={{ backgroundColor: colors.background }}
+  return <ScrollView key={editor === 'estimate' || editor === 'catalog' ? editor : 'nutrition'} style={{ backgroundColor: colors.background }}
     contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
     <View style={styles.heading}>
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Nutrition</Text>
@@ -372,6 +401,7 @@ export function NutritionScreen() {
     {editor === 'estimate' && <MaintenanceEstimator key={revision} previous={readTargetDraft(targetDraft)} colors={colors} onApply={applyEstimatedPresets} />}
     {editor === 'favorites' && <>
       <Text style={{ color: colors.muted }}>{captureDate}</Text>
+      <Action {...actionProps} label="Browse Thai foods" onPress={() => { setError(''); setEditor('catalog'); }} />
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Favorites</Text>
       <TextInput accessibilityLabel="Find a favorite" placeholder="Find a favorite" placeholderTextColor={colors.muted}
         value={favoriteQuery} onChangeText={setFavoriteQuery} editable={!editingLocked}
@@ -389,12 +419,14 @@ export function NutritionScreen() {
       </Text>)}
       <Action {...actionProps} label="Create ingredient" onPress={() => openFoodForm('ingredient')} />
     </>}
+    {editor === 'catalog' && <ThaiFoodPicker colors={colors} onReview={reviewCatalogMeal} />}
     {entry && editor === 'details' && <>
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Meal details</Text>
       <Text style={{ color: colors.text }}>{entry.name}</Text>
       <Text style={{ color: colors.muted }}>{captureDate}</Text>
       {nutrientLabels.map((label, index) => <Text key={label} style={{ color: colors.text }}>{label} · {formatNutrient(entry.nutrients[index])}</Text>)}
       {entry.parts?.map((part, index) => <Text key={index} style={{ color: colors.muted }}>{part.name} · {formatNutrient(part.grams)} g</Text>)}
+      {entry.source && <FoodSourceNote colors={colors} fdcId={entry.source.fdcId} source={entry.source} />}
       <Action {...actionProps} label="Edit meal" onPress={() => editEntry(entry)} />
       <Action {...actionProps} label="Remove entry" onPress={() => setEditor('delete')} />
     </>}
@@ -435,6 +467,7 @@ export function NutritionScreen() {
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>
         {editor === 'ingredient' ? 'New ingredient' : editor === 'edit' ? 'Edit meal log' : 'Known totals'}
       </Text>
+      {reviewedSource && <FoodSourceNote colors={colors} fdcId={reviewedSource.fdcId} source={reviewedSource} />}
       <Text style={{ color: colors.text }}>{editor === 'ingredient' ? 'Ingredient name' : 'Meal name'}</Text>
       <TextInput accessibilityLabel={editor === 'ingredient' ? 'Ingredient name' : 'Meal name'} value={name} onChangeText={setName} maxLength={64} editable={!editingLocked}
         style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
@@ -455,7 +488,9 @@ export function NutritionScreen() {
         onPress={() => setFavorite((saved) => !saved)} style={styles.toggle}>
         <Text style={{ color: colors.text }}>{favorite ? '☑' : '☐'} Save as favorite</Text>
         </Pressable>
-        <Action {...actionProps} label="Log meal" primary onPress={() => { void log({ name, nutrients: readNutrients(amounts) }, favorite); }} />
+        <Action {...actionProps} label="Log meal" primary onPress={() => {
+          void log({ name, nutrients: readMealAmounts(amounts, catalogDraft), source: reviewedSource }, favorite);
+        }} />
       </> : editor === 'ingredient'
         ? <Action {...actionProps} label="Save ingredient" primary onPress={() => { void saveIngredient(); }} />
         : entry && <Action {...actionProps} label="Save correction" primary onPress={() => saveCorrection(entry)} />}

@@ -5,6 +5,7 @@ import { liftingId } from '../features/habits/lifting.ts';
 import { isQuantityAmount, isQuantityEntry, isQuantityUnit } from '../features/habits/quantity.ts';
 import { isTransactionKind, isValidSatang, moneyCategoryLimit, normalizeMoneyCategory, type Transaction } from '../features/money/transaction.ts';
 import { normalizeFolderName } from '../features/notes/note.ts';
+import { isFoodSource } from '../features/nutrition/food-source.ts';
 import { recipeNutrients, type Ingredient, type Meal, type Nutrients, type RecipePart } from '../features/nutrition/meal.ts';
 import {
   isNutritionMode, isNutritionTargets, legacyBaseline,
@@ -258,11 +259,12 @@ function isPositiveNumber(value: unknown) {
 }
 
 function isIngredientFields(value: unknown): value is Record<string, unknown> & Ingredient {
-  return isMealFields(value) && !Object.hasOwn(value, 'parts') && isPositiveNumber(value.referenceGrams);
+  return isMealFields(value) && !Object.hasOwn(value, 'parts') && !Object.hasOwn(value, 'source') && isPositiveNumber(value.referenceGrams);
 }
 
 function isSavedMeal(value: unknown): value is Meal {
   if (!isMealFields(value)) return false;
+  if (Object.hasOwn(value, 'source') && (Object.hasOwn(value, 'parts') || !isFoodSource(value.source))) return false;
   if (!Object.hasOwn(value, 'parts')) return true;
   const parts = value.parts;
   if (!Array.isArray(parts) || parts.length === 0 || !parts.every((part) => isIngredientFields(part) && isPositiveNumber(part.grams))) return false;

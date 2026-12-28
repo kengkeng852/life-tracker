@@ -873,6 +873,67 @@ test('loads local presets into a reviewable Targets draft and retains saved edit
   expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2175');
 });
 
+test.each(appThemes)('searches and reviews Thai foods before saving an editable sourced meal in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  const log = jest.mocked(localNutrition.log);
+  const updateLog = jest.mocked(localNutrition.updateLog);
+  log.mockClear();
+  updateLog.mockClear();
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string | RegExp) => user.press(await screen.findByRole('button', { name }));
+  const change = (name: string, value: string) => fireEvent.changeText(screen.getByLabelText(name), value);
+
+  await press('Previous day');
+  await press('Log food');
+  await press('Browse Thai foods');
+  await change('Find Thai food', 'ข้าวเหนียวมะม่วง');
+  expect(screen.getByText('No matching Thai foods.')).toBeOnTheScreen();
+  await change('Find Thai food', 'ผัดไทยไก่');
+  expect(screen.queryByRole('button', { name: /Pad Thai with seafood/ })).toBeNull();
+  await press(/Pad Thai with chicken/);
+  expect(screen.getByRole('link', { name: 'View USDA FoodData Central source' })).toBeOnTheScreen();
+  await press('Review totals');
+  expect(screen.getByRole('alert')).toHaveTextContent(/greater than zero/);
+  await press('Use 1 cup (200 g)');
+  expect(screen.getByLabelText('Portion (g)')).toHaveDisplayValue('200');
+  await press('Review totals');
+  expect(screen.getByLabelText('Energy (kcal)')).toHaveDisplayValue('308');
+  expect(screen.getByLabelText('Protein (g)')).toHaveDisplayValue('16.26');
+  expect(log).not.toHaveBeenCalled();
+  await press('Cancel');
+  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  expect(log).not.toHaveBeenCalled();
+
+  await press('Log food');
+  await press('Browse Thai foods');
+  await change('Find Thai food', 'Chicken Pad Thai');
+  await press(/Pad Thai with chicken/);
+  await change('Portion (g)', '50');
+  await press('Review totals');
+  expect(screen.getByLabelText('Energy (kcal)')).toHaveDisplayValue('77');
+  expect(screen.getByText('USDA estimate · 50 g source portion')).toBeOnTheScreen();
+  await change('Energy (kcal)', '85');
+  expect(screen.getByText('Edited USDA estimate · 50 g source portion')).toBeOnTheScreen();
+  await user.press(screen.getByRole('checkbox', { name: /Save as favorite/ }));
+  await press('Log meal');
+  const source = { dataset: 'usda-fndds-2021-2023', fdcId: 2708806, grams: 50, edited: true };
+  const saved = { name: 'Pad Thai with chicken', nutrients: [85, 4.065, 7.2, 3.75], source };
+  expect(log).toHaveBeenLastCalledWith(expect.any(String), '2026-12-30', saved, true);
+  await press('Meal details, Pad Thai with chicken');
+  expect(screen.getByText('Edited USDA estimate · 50 g source portion')).toBeOnTheScreen();
+  expect(screen.getByRole('link', { name: 'View USDA FoodData Central source' })).toBeOnTheScreen();
+  await press('Edit meal');
+  await change('Protein (g)', '7');
+  await press('Save correction');
+  expect(updateLog).toHaveBeenLastCalledWith(expect.any(String), '2026-12-30', expect.objectContaining({ ...saved, nutrients: [85, 7, 7.2, 3.75] }));
+  await press('Next day');
+  await press('Log food');
+  await press('Add Pad Thai with chicken');
+  expect(log).toHaveBeenLastCalledWith(expect.any(String), '2026-12-31', saved, false);
+});
+
 test.each(appThemes)('reviews the maintenance estimate and saves only manually reviewed Nutrition targets in $name', async ({ scheme }) => {
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
   const write = jest.mocked(localNutrition.saveTargets);
