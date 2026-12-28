@@ -11,7 +11,7 @@ import { localHabitReminders } from '../features/habits/local-habit-reminders';
 import { WeekReviewContext, type WeekReviewRequest } from '../features/habits/week-review-context';
 import { MoreDrawer } from '../features/more/more-drawer';
 import { createMoreSwipeResponder } from '../features/more/more-swipe-responder';
-import { configuredNutritionPresets, localNutrition } from '../storage/local-nutrition';
+import { localNutrition } from '../storage/local-nutrition';
 import { palettes } from '../theme/palette';
 
 export default function RootLayout() {
@@ -25,7 +25,7 @@ export default function RootLayout() {
   const moreSwipe = useMemo(() => createMoreSwipeResponder(pathname, () => setMoreOpen(true)), [pathname]);
 
   useEffect(() => {
-    if (configuredNutritionPresets) void localNutrition.prepareTargets().catch(() => {});
+    void localNutrition.prepareTargets().catch(() => {});
   }, []);
 
   useEffect(() => {

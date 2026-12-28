@@ -144,6 +144,7 @@ test('freezes legacy targets before the local migration date and persists explic
   assert.deepEqual(await storage.readTargets(), { rest: oldTargets.rest, weights: oldTargets.workout, cardio: defaultTargets.cardio });
   assert.deepEqual((await storage.readPlanning(yesterday)).day, { mode: 'weights', target: oldTargets.workout });
   assert.deepEqual((await storage.readPlanning(today)).day, { mode: 'rest', target: oldTargets.rest });
+  assert.equal((await storage.readPlanning(today)).savedMode, null);
   await storage.saveTargets(defaultTargets);
   assert.deepEqual((await storage.readPlanning(yesterday)).day, { mode: 'weights', target: oldTargets.workout });
   assert.deepEqual((await storage.readPlanning('2026-12-29')).day, { mode: 'rest', target: oldTargets.rest });
@@ -154,6 +155,7 @@ test('freezes legacy targets before the local migration date and persists explic
   await storage.saveDayMode(today, 'cardio');
   const reopened = createNutritionStorage(open, { today: () => tomorrow, legacyLifting: async () => [] });
   assert.deepEqual((await reopened.readPlanning(yesterday)).day, { mode: 'rest', target: defaultTargets.rest });
+  assert.equal((await reopened.readPlanning(yesterday)).savedMode, 'rest');
   assert.deepEqual((await reopened.readPlanning(today)).day, { mode: 'cardio', target: defaultTargets.cardio });
   assert.deepEqual((await reopened.readPlanning(tomorrow)).day, { mode: 'rest', target: defaultTargets.rest });
   await reopened.saveDayMode(today, 'weights');
@@ -164,7 +166,8 @@ test('requires review for local presets when upgrading a log or plan without sav
   const { open } = databaseFixture(t);
   const planned = '2026-12-30';
   const storage = createNutritionStorage(open);
-  await storage.savePlan('plan', planned);
+  const db = await storage.prepareDatabase();
+  await db.runAsync('INSERT INTO lifting_plans (id, date_key) VALUES (?, ?)', 'plan', planned);
   const localPresets = parseLocalPresets('900,55,100,30|1200,80,120,45|1100,70,120,40');
   const upgraded = createNutritionStorage(open, { today: () => '2026-12-31', localPresets });
   assert.deepEqual(await upgraded.readTargets(), defaultTargets);
@@ -172,6 +175,57 @@ test('requires review for local presets when upgrading a log or plan without sav
   assert.deepEqual((await upgraded.readPlanning(planned)).day, { mode: 'rest', target: defaultTargets.rest });
   assert.deepEqual((await upgraded.readPlanning('2026-12-31')).day, { mode: 'rest', target: localPresets.rest });
   assert.equal((await upgraded.listPlans(planned)).length, 1);
+});
+
+test('keeps the migration cutoff when opening the database crosses midnight', async (t) => {
+  const { open } = databaseFixture(t);
+  let today = '2026-12-31';
+  const storage = createNutritionStorage(async () => {
+    today = '2027-01-01';
+    return open();
+  }, { today: () => today, legacyLifting: async () => ['2026-12-30', '2026-12-31'] });
+
+  await storage.prepareTargets();
+  assert.equal((await storage.readPlanning('2026-12-30')).day.mode, 'weights');
+  assert.equal((await storage.readPlanning('2026-12-31')).day.mode, 'rest');
+});
+
+test('retries failed baseline preparation and reuses a successful preparation', async (t) => {
+  const { open } = databaseFixture(t);
+  let readsAvailable = false;
+  const storage = createNutritionStorage(async () => {
+    const db = await open();
+    return {
+      ...db,
+      async getAllAsync(sql, ...args) {
+        if (!readsAvailable) throw new Error('Database read unavailable');
+        return db.getAllAsync(sql, ...args);
+      },
+    };
+  });
+
+  await assert.rejects(storage.prepareTargets(), /read unavailable/);
+  readsAvailable = true;
+  await Promise.all([storage.prepareTargets(), storage.prepareTargets()]);
+  readsAvailable = false;
+  await storage.prepareTargets();
+});
+
+test('starts the Nutrition baseline before saving a new lifting plan', async (t) => {
+  const { open } = databaseFixture(t);
+  let today = '2026-12-31';
+  let lifted = [];
+  const localPresets = parseLocalPresets('900,55,100,30|1200,80,120,45|1100,70,120,40');
+  const storage = createNutritionStorage(open, { today: () => today, localPresets, legacyLifting: async () => lifted });
+
+  await storage.savePlan('plan', today);
+  lifted = [today];
+  today = '2027-01-01';
+  assert.deepEqual(await storage.readPlanning('2026-12-31'), {
+    targets: localPresets,
+    day: { mode: 'rest', target: localPresets.rest },
+    savedMode: null,
+  });
 });
 
 test('moves one lifting plan atomically, rejects occupied dates and survives retry and reopen', async (t) => {

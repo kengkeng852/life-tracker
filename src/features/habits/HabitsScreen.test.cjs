@@ -46,6 +46,7 @@ function appFixture() {
     './HabitReminders': { HabitReminders: () => null },
     './local-habit-reminders': { localHabitReminders: { refresh: async () => {} } },
     './lifting-plans': { LiftingPlans: () => null },
+    '../../storage/local-nutrition': { localNutrition: { prepareTargets: async () => {} } },
     '../../storage/localCheckIns': { localCheckIns: storage },
   });
 

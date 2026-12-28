@@ -25,6 +25,7 @@ type CreateDestination =
   | { subject: 'meal'; dateKey: string; next: null }
   | { subject: 'ingredient'; next: 'favorites' | 'recipe' };
 type PendingCreate = CreateDestination & { write: () => Promise<void> };
+type DatedMode = { dateKey: string; mode: NutritionMode };
 
 function draftFor(targets: NutritionTargets) {
   return { rest: targets.rest.map(String), weights: targets.weights.map(String), cardio: targets.cardio.map(String) };
@@ -78,13 +79,14 @@ export function NutritionScreen() {
   const [dateInput, setDateInput] = useState('');
   const [targetDraft, setTargetDraft] = useState(() => draftFor(defaultTargets));
   const [reviewingPresets, setReviewingPresets] = useState<'local' | 'estimate' | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<string | { dateKey: string; message: string }>('');
   const [loadError, setLoadError] = useState(false);
   const [loadedRequest, setLoadedRequest] = useState('');
   const [saving, setSaving] = useState(false);
   const [retryingCreate, setRetryingCreate] = useState(false);
   const inFlight = useRef(false);
   const pending = useRef<PendingCreate | null>(null);
+  const unconfirmedMode = useRef<DatedMode | null>(null);
   const [captureDate, setCaptureDate] = useState(dateKey);
   const request = `${dateKey}/${revision}/${refresh}`;
   const loading = request !== loadedRequest;
@@ -103,6 +105,13 @@ export function NutritionScreen() {
       setTargets(planning.targets);
       setDayTarget(planning.day);
       setWorkout(completed?.has(dateKey) ? 'completed' : plans.length ? 'planned' : null);
+      const attemptedMode = unconfirmedMode.current;
+      if (attemptedMode?.dateKey === dateKey) {
+        unconfirmedMode.current = null;
+        if (planning.savedMode !== attemptedMode.mode) {
+          setError({ dateKey, message: 'Could not save nutrition mode. Try again.' });
+        }
+      }
       setLoadError(false);
     }).catch(() => {
       if (!current) return;
@@ -133,7 +142,7 @@ export function NutritionScreen() {
     }
   }
 
-  async function submit(write: () => Promise<void>, next: Editor | null, failureText: string) {
+  async function submit(write: () => Promise<void>, next: Editor | null, onFailure: string | (() => void)) {
     if (inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
@@ -150,7 +159,8 @@ export function NutritionScreen() {
         setError(`Could not confirm this ${pending.current.subject} was saved. Retry save or cancel to review your data.`);
       } else {
         pending.current = null;
-        setError(failure instanceof RangeError ? failure.message : failureText);
+        if (typeof onFailure === 'function') onFailure();
+        else setError(failure instanceof RangeError ? failure.message : onFailure);
       }
       setRetryingCreate(pending.current !== null);
     } finally {
@@ -267,7 +277,11 @@ export function NutritionScreen() {
   }
 
   function saveMode(mode: NutritionMode) {
-    void submit(() => localNutrition.saveDayMode(dateKey, mode), null, 'Could not save nutrition mode. Try again.');
+    void submit(() => localNutrition.saveDayMode(dateKey, mode), null, () => {
+      // A write can commit before its acknowledgement fails. Read the saved mode before reporting a failure.
+      unconfirmedMode.current = { dateKey, mode };
+      setRefresh((count) => count + 1);
+    });
   }
 
   function editEntry(meal: MealEntry) {
@@ -314,6 +328,7 @@ export function NutritionScreen() {
   const dayWritesDisabled = dataUnavailable || dateKey > todayKey;
   const originalMeal = editor === 'known' ? catalogDraft : editor === 'edit' ? entry : null;
   const reviewedSource = originalMeal?.source ? sourceAfterEdit(originalMeal, name, readMealAmounts(amounts, originalMeal)) : undefined;
+  const visibleError = typeof error === 'string' ? error : error.dateKey === dateKey ? error.message : '';
 
   return <ScrollView key={editor === 'estimate' || editor === 'catalog' ? editor : 'nutrition'} style={{ backgroundColor: colors.background }}
     contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
@@ -321,7 +336,7 @@ export function NutritionScreen() {
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Nutrition</Text>
       {editor === null && <Action {...actionProps} disabled={dataUnavailable} label="Targets" onPress={openTargets} />}
     </View>
-    {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
+    {visibleError !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{visibleError}</Text>}
     {loadError && <View style={styles.heading}>
       <Text accessibilityRole="alert" style={{ color: colors.text }}>Could not load Nutrition.</Text>
       <Action {...actionProps} disabled={loading || saving} label="Retry loading Nutrition" onPress={() => setRefresh((value) => value + 1)} />

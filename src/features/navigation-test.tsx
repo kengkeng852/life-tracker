@@ -20,7 +20,7 @@ import { localCheckIns } from '../storage/localCheckIns';
 import { palettes } from '../theme/palette';
 import type { Note, NoteFolder } from './notes/note';
 import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
-import type { NutritionMode, NutritionTargets } from './nutrition/targets';
+import type { NutritionMode, NutritionTargets, TargetBaseline } from './nutrition/targets';
 import type { Transaction } from './money/transaction';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
@@ -39,6 +39,7 @@ const mockHabitReminderQueue = new Map<string, Date>();
 let mockHabitReminderSettings: { time: string | null; skippedDate: string | null; queuedIds: readonly string[] } | null;
 let mockHabitReminderPermission: boolean;
 let mockTargets: NutritionTargets | undefined;
+let mockTargetBaseline: TargetBaseline | undefined;
 let mockLocalPresets: NutritionTargets | null;
 let mockSavedCheckIns: CheckIns;
 const mockMoneyEntries = new Map<string, Transaction>();
@@ -63,6 +64,7 @@ beforeEach(() => {
   mockHabitReminderSettings = null;
   mockHabitReminderPermission = false;
   mockTargets = undefined;
+  mockTargetBaseline = undefined;
   mockLocalPresets = null;
   mockSavedCheckIns = new Map();
   mockMoneyEntries.clear();
@@ -86,16 +88,28 @@ jest.mock('../storage/local-money', () => ({ localMoney: {
 
 jest.mock('../storage/local-nutrition', () => {
   let sequence = 0;
+  const { localDateKey } = jest.requireActual<typeof import('../dates/local-date')>('../dates/local-date');
+  const { defaultTargets, legacyBaseline } = jest.requireActual<typeof import('./nutrition/targets')>('./nutrition/targets');
+  function prepareTargets() {
+    const lifted = Array.from(mockSavedCheckIns).flatMap(([date, ids]) => ids.has('lifting') ? [date] : []);
+    mockTargetBaseline ??= legacyBaseline(localDateKey(new Date()), null, lifted);
+    return mockTargetBaseline;
+  }
   return { get configuredNutritionPresets() { return mockLocalPresets; }, localNutrition: {
-    prepareTargets: jest.fn(async () => {}),
+    prepareTargets: jest.fn(async () => { prepareTargets(); }),
     listMeals: jest.fn(async (dateKey: string) => [...mockMealRows.values()].filter((row) => row.dateKey === dateKey)),
     listFavorites: jest.fn(async () => [...mockMealFavorites.values()]),
     listIngredients: jest.fn(async () => [...mockIngredients.values()]),
     saveIngredient: jest.fn(async (id: string, ingredient: Ingredient) => { mockIngredients.set(id, { ...ingredient, id }); }),
     readPlanning: jest.fn(async (dateKey: string) => {
-      const targets: NutritionTargets = mockTargets ?? jest.requireActual('./nutrition/targets').defaultTargets;
-      const mode = mockDayModes.get(dateKey) ?? 'rest';
-      return { targets, day: { mode, target: targets[mode] } };
+      const targets: NutritionTargets = mockTargets ?? defaultTargets;
+      const { legacy } = prepareTargets();
+      const savedMode = mockDayModes.get(dateKey) ?? null;
+      if (!savedMode && legacy && dateKey < legacy.before && legacy.lifted.includes(dateKey)) {
+        return { targets, savedMode, day: { mode: 'weights', target: legacy.targets.workout } };
+      }
+      const mode = savedMode ?? 'rest';
+      return { targets, savedMode, day: { mode, target: targets[mode] } };
     }),
     saveDayMode: jest.fn(async (dateKey: string, mode: NutritionMode) => { mockDayModes.set(dateKey, mode); }),
     saveTargets: jest.fn(async (targets: NutritionTargets) => { mockTargets = targets; }),
@@ -803,11 +817,125 @@ test('keeps a manual Nutrition choice through Habits lifting save, retry and und
   expect(mockSavedCheckIns.size).toBe(0);
 });
 
+test('starts manual Nutrition modes at app launch without local presets', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 23, 58) });
+  mockSavedCheckIns = new Map([['2026-12-29', new Set(['lifting'])]]);
+  const prepare = jest.mocked(localNutrition.prepareTargets);
+  prepare.mockClear();
+  await renderRouter('./src/app');
+  const preparedAtLaunch = prepare.mock.calls.length;
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+
+  await press('Mark done, lifting, today');
+  expect(mockSavedCheckIns.get('2026-12-30')).toContain('lifting');
+  expect(screen).toHavePathname('/');
+  await act(() => { jest.advanceTimersByTime(180_000); });
+  await press('Nutrition');
+  expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
+  await press('Previous day');
+  expect(await screen.findByText('Lifting logged in Habits')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
+  expect(screen.getByText('of 120 g')).toBeOnTheScreen();
+  await press('Previous day');
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(preparedAtLaunch).toBe(1);
+});
+
+test('keeps other Habits available while Nutrition migration fails and preserves a past lift on retry', async () => {
+  const today = new Date(2026, 11, 30, 12);
+  const pastDay = new Date(2026, 11, 29, 12);
+  const shortDate = (date: Date) => date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  jest.useFakeTimers({ now: today });
+  mockSavedCheckIns = new Map([['2026-12-29', new Set(['lifting'])]]);
+  const prepare = jest.mocked(localNutrition.prepareTargets);
+  prepare.mockRejectedValueOnce(new Error('Could not open Nutrition'));
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+
+  await user.press(screen.getByRole('checkbox', { name: `Stretch, ${shortDate(today)}, Open` }));
+  expect(screen.getByRole('checkbox', { name: `Stretch, ${shortDate(today)}, Done` })).toBeChecked();
+  await press('Lifting, 1 of 3 sessions');
+  prepare.mockRejectedValueOnce(new Error('Could not open Nutrition'));
+  await press(`Undo, lifting, ${shortDate(pastDay)}`);
+  expect(mockSavedCheckIns.get('2026-12-29')).toContain('lifting');
+  await press('Retry save');
+  expect(await screen.findByRole('button', { name: 'Lifting, 0 of 3 sessions' })).toBeOnTheScreen();
+  await press('Nutrition');
+  await press('Previous day');
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(screen.queryByText('Lifting logged in Habits')).toBeNull();
+});
+
+test('reconciles the dated mode when its saved write is not confirmed', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  jest.mocked(localNutrition.saveDayMode).mockImplementationOnce(async (dateKey, mode) => {
+    mockDayModes.set(dateKey, mode);
+    throw new Error('Connection failed after writing');
+  });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  await user.press(screen.getByRole('radio', { name: 'Weights' }));
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(mockDayModes.get('2026-12-31')).toBe('weights');
+});
+
+test('keeps the next day at Rest when a pending mode write loses acknowledgement across midnight', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 59) });
+  let rejectWrite!: (error: Error) => void;
+  const write = new Promise<void>((_, reject) => { rejectWrite = reject; });
+  jest.mocked(localNutrition.saveDayMode).mockImplementationOnce(async (dateKey, mode) => {
+    mockDayModes.set(dateKey, mode);
+    await write;
+  });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await user.press(screen.getByRole('radio', { name: 'Weights' }));
+  await act(() => { jest.advanceTimersByTime(120_000); });
+  await press('Habits');
+  await act(() => { rejectWrite(new Error('Connection failed after writing')); });
+  await press('Nutrition');
+  expect(await screen.findByText('of 120 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(mockDayModes.has('2027-01-01')).toBe(false);
+  await press('Previous day');
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('hides the Nutrition target when an unconfirmed mode cannot be read until retry', async () => {
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  jest.mocked(localNutrition.saveDayMode).mockImplementationOnce(async (dateKey, mode) => {
+    mockDayModes.set(dateKey, mode);
+    throw new Error('Connection failed after writing');
+  });
+  jest.mocked(localNutrition.readPlanning).mockRejectedValueOnce(new Error('Offline read failed'));
+  await user.press(screen.getByRole('radio', { name: 'Weights' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load Nutrition.');
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeDisabled();
+  expect(screen.getByRole('radio', { name: 'Rest' })).not.toBeChecked();
+  expect(screen.queryByText('Daily energy')).toBeNull();
+
+  await user.press(screen.getByRole('button', { name: 'Retry loading Nutrition' }));
+  expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 test.each(appThemes)('saves each mode per date and starts the new local day at Rest in $name', async ({ scheme }) => {
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
   jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 59) });
   const write = jest.mocked(localNutrition.saveDayMode);
-  write.mockRejectedValueOnce(new Error('Offline write interrupted'));
+  write.mockRejectedValueOnce(new Error('Offline write interrupted')).mockRejectedValueOnce(new Error('Offline write interrupted'));
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const mode = (name: string) => screen.getByRole('radio', { name });
@@ -815,6 +943,10 @@ test.each(appThemes)('saves each mode per date and starts the new local day at R
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
 
   expect(mode('Rest')).toBeChecked();
+  await choose('Rest');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not save nutrition mode. Try again.');
+  expect(mode('Rest')).toBeChecked();
+  expect(mockDayModes.size).toBe(0);
   await choose('Weights');
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not save nutrition mode. Try again.');
   expect(mode('Rest')).toBeChecked();

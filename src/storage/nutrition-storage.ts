@@ -64,18 +64,22 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>, {
     END;
   `);
 
-  let initializingTargets: Promise<void> | undefined;
+  let targetsReady: Promise<void> | undefined;
+  let targetCutoff: string | undefined;
 
   function prepareTargets() {
-    initializingTargets ??= initializeTargets().finally(() => { initializingTargets = undefined; });
-    return initializingTargets;
+    targetCutoff ??= today();
+    targetsReady ??= initializeTargets(targetCutoff).catch((error: unknown) => {
+      targetsReady = undefined;
+      throw error;
+    });
+    return targetsReady;
   }
 
-  async function initializeTargets() {
+  async function initializeTargets(before: string) {
     const db = await database();
     const [row] = await db.getAllAsync<{ baseline: string }>('SELECT baseline FROM nutrition_target_baseline WHERE id = 1');
     if (row) return;
-    const before = today();
     const [existing] = await db.getAllAsync<{ targets: string | null; usedNutrition: number }>(`
       SELECT (SELECT targets FROM nutrition_targets WHERE id = 1) AS targets,
         EXISTS (SELECT 1 FROM meal_logs UNION ALL SELECT 1 FROM meal_favorites
@@ -108,7 +112,7 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>, {
         ? { mode: 'weights', target: legacy.targets.workout }
         : { mode: 'rest', target: legacy.targets.rest };
     }
-    return { targets, day };
+    return { targets, day, savedMode: row.mode };
   }
 
   return {
@@ -154,6 +158,7 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>, {
     },
     async savePlan(id: string, dateKey: string) {
       if (!parseLocalDate(dateKey)) throw new RangeError('Enter a date in YYYY-MM-DD format.');
+      await prepareTargets();
       const db = await database();
       const { changes } = await db.runAsync(`
         INSERT INTO lifting_plans (id, date_key)
@@ -163,6 +168,7 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>, {
       if (changes === 0) throw new RangeError('Lifting is already planned for that date.');
     },
     async removePlan(id: string) {
+      await prepareTargets();
       await (await database()).runAsync('DELETE FROM lifting_plans WHERE id = ?', id);
     },
     async saveIngredient(id: string, ingredient: Ingredient) {
