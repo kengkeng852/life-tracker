@@ -42,6 +42,7 @@ function appFixture() {
       useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     },
     './HabitManagement': {},
+    './HabitMonthOverview': { HabitMonthOverview: () => null },
     './lifting-plans': { LiftingPlans: () => null },
     '../../storage/localCheckIns': { localCheckIns: storage },
   });

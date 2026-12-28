@@ -267,6 +267,74 @@ test.each(appThemes)('launches Habits and keeps the selected week and review whe
   expect(localCheckIns.load).toHaveBeenCalledTimes(priorLoads + 1);
 });
 
+test.each(appThemes)('opens the monthly Habits overview and reads scheduled and historical dates in $name', async ({ scheme, palette }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({
+    width: 390, height: 844, scale: 2, fontScale: scheme === 'dark' ? 1.7 : 1,
+  });
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  mockSavedCheckIns = new Map([
+    ['2026-12-26', new Set(['practice', 'old', 'lifting'])],
+    ['2026-12-30', new Set(['practice'])],
+  ]);
+  jest.mocked(localCheckIns.load).mockResolvedValueOnce({ checkIns: mockSavedCheckIns, habits: [
+    { id: 'practice', label: 'Practice', archived: false, schedule: [
+      { from: '2026-12-01', weekdayMask: 1 << 6 },
+      { from: '2026-12-28', weekdayMask: (1 << 3) | (1 << 4) },
+    ] },
+    { id: 'old', label: 'Old practice', archived: true, schedule: [{ from: '2026-12-01', weekdayMask: 127 }] },
+  ] });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const monthLabel = (year: number, month: number) => new Date(year, month, 1, 12)
+    .toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const dateButton = (key: string, summary: string) => screen.getByRole('button', { name: `${plannerDateLabel(key)}, ${summary}` });
+  const todayButton = () => dateButton('2026-12-30', 'today, 1 of 1 due completed');
+  const historicalButton = () => dateButton('2026-12-26', '1 of 1 due completed');
+  const firstJanuaryButton = () => dateButton('2027-01-01', 'No habits scheduled');
+
+  await press('Previous week');
+  await press('Review week');
+  await press('Month overview');
+  expect(screen.getByRole('header', { name: 'Month overview' })).toHaveStyle({ color: palette.text });
+  expect(screen.getByRole('header', { name: monthLabel(2026, 11) })).toBeOnTheScreen();
+  expect(screen.getByText('2 of 5 due completed')).toBeOnTheScreen();
+  expect(screen.getByText('6 scheduled')).toBeOnTheScreen();
+  expect(todayButton()).toBeSelected();
+  expect(within(todayButton()).getByText(scheme === 'dark' ? '1 of 1 due completed' : '1/1')).toBeOnTheScreen();
+
+  await user.press(historicalButton());
+  expect(screen.getByRole('header', { name: plannerDateLabel('2026-12-26') })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Next month' })).toBeNull();
+  expect(screen.getByLabelText('Practice, Done')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Old practice, Archived check-in')).toBeOnTheScreen();
+  await press('Back to month');
+  expect(historicalButton()).toBeSelected();
+
+  await user.press(dateButton('2026-12-31', '1 upcoming'));
+  expect(screen.getByLabelText('Practice, Upcoming')).toBeOnTheScreen();
+  expect(screen.queryByLabelText('Practice, Missed')).toBeNull();
+  await press('Back to month');
+  await press('Next month');
+  expect(screen.getByRole('header', { name: monthLabel(2027, 0) })).toBeOnTheScreen();
+  expect(screen.getByText('0 of 0 due completed')).toBeOnTheScreen();
+  expect(screen.getByText('8 scheduled')).toBeOnTheScreen();
+  expect(firstJanuaryButton()).toBeSelected();
+  await user.press(firstJanuaryButton());
+  expect(screen.getByText('No habits scheduled.')).toBeOnTheScreen();
+  await press('Back to month');
+  await press('Previous month');
+  expect(screen.getByText('2 of 5 due completed')).toBeOnTheScreen();
+  await press('Previous month');
+  await press('This month');
+  expect(todayButton()).toBeSelected();
+  await press('Done');
+  expect(screen.queryByRole('header', { name: 'Month overview' })).toBeNull();
+  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByLabelText(habitWeekLabel(new Date(), -1))).toBeOnTheScreen();
+});
+
 test.each(appThemes)('logs known nutrients and repeats a favorite with one tap in the picker in $name', async ({ scheme, palette }) => {
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
   await renderRouter('./src/app');

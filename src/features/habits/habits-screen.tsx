@@ -10,6 +10,7 @@ import {
 } from './checkIns';
 import { type HabitDraft, type HabitLifecycleChange, habitScheduleStart } from './habitChanges';
 import { HabitManagement, type ManagementPanel } from './HabitManagement';
+import { HabitMonthOverview } from './HabitMonthOverview';
 import { liftingWeek, weeklyLiftingGoal } from './lifting';
 import { LiftingPlans } from './lifting-plans';
 import type { WeekReviewRequest } from './week-review-context';
@@ -28,10 +29,12 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
   const [historySelection, setHistorySelection] = useState<{ id: string; fromManage: boolean } | null>(null);
   const [management, setManagement] = useState<ManagementPanel | null>(null);
   const [showReview, setShowReview] = useState(false);
+  const [showMonth, setShowMonth] = useState(false);
   const [openedReviewRequest, setOpenedReviewRequest] = useState<WeekReviewRequest | null>(null);
   if (reviewRequest && reviewRequest !== openedReviewRequest) {
     setOpenedReviewRequest(reviewRequest);
     setHistorySelection(null);
+    setShowMonth(false);
     setShowReview(true);
   }
   useEffect(() => {
@@ -367,6 +370,11 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
               style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
               <Text style={[styles.titleLink, { color: colors.text }]}>{showReview ? 'Back' : 'Review'}</Text>
             </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Month overview"
+              onPress={() => setShowMonth(true)}
+              style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+              <Text style={[styles.titleLink, { color: colors.text }]}>Month</Text>
+            </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel="Manage habits" disabled={storage.phase !== 'ready'}
               onPress={() => setManagement({ kind: 'list' })}
               style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
@@ -390,6 +398,10 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
       {storage.checkIns && renderWeek(storage.checkIns)}
       {!history && renderLifting()}
     </ScrollView>
+    {showMonth && storage.checkIns && (
+      <HabitMonthOverview colors={colors} habits={habits} checkIns={storage.checkIns} today={today}
+        onClose={() => setShowMonth(false)} />
+    )}
     {management && storage.checkIns && (
       <HabitManagement colors={colors} habits={habits} checkIns={storage.checkIns} panel={management} today={today}
         phase={managementWrite?.phase ?? 'ready'} lifecyclePending={managementWrite?.pending.kind === 'lifecycle'}
