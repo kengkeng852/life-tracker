@@ -4,6 +4,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, Vi
 import type { palettes } from '../../theme/palette';
 import { type CheckIns, type Habit, localDateKey } from './checkIns';
 import { monthStart, summarizeHabitMonth } from './habitMonth';
+import type { QuantityEntries } from './quantity';
 
 type Month = ReturnType<typeof summarizeHabitMonth>;
 type Day = Month['days'][number];
@@ -27,9 +28,10 @@ function calendarMark({ scheduled, due, completed }: Day) {
   return scheduled > 0 ? '›' : '–';
 }
 
-export function HabitMonthOverview({ habits, checkIns, today, colors, onClose }: {
+export function HabitMonthOverview({ habits, checkIns, quantityEntries, today, colors, onClose }: {
   habits: readonly Habit[];
   checkIns: CheckIns;
+  quantityEntries?: QuantityEntries;
   today: Date;
   colors: Colors;
   onClose: () => void;
@@ -37,7 +39,7 @@ export function HabitMonthOverview({ habits, checkIns, today, colors, onClose }:
   const [selection, setSelection] = useState(today);
   const [showDateDetail, setShowDateDetail] = useState(false);
   const { width, fontScale } = useWindowDimensions();
-  const month = summarizeHabitMonth(checkIns, habits, selection, today);
+  const month = summarizeHabitMonth(checkIns, habits, selection, today, quantityEntries);
   const gridFits = Math.min(width, 640) - 2 * contentPadding >= 7 * targetSize
     && fontScale <= 1.4 && month.days.every(({ due }) => due < 100);
   const monthLabel = selection.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
@@ -133,10 +135,13 @@ export function HabitMonthOverview({ habits, checkIns, today, colors, onClose }:
           </View>
           <Text accessibilityRole="header" style={[styles.dayHeading, { color: colors.text }]}>{fullDate(selected.date)}</Text>
           <Text style={{ color: colors.muted }}>{daySummary(selected)}.</Text>
-          {selected.entries.map(({ id, label, status }) => (
-            <View key={id} accessible accessibilityLabel={`${label}, ${status}`}
+          {selected.entries.map(({ id, label, status, detail }) => (
+            <View key={id} accessible accessibilityLabel={[label, detail, status].filter(Boolean).join(', ')}
               style={[styles.row, styles.detailRow, { borderColor: colors.border }]}>
-              <Text style={[styles.entryLabel, { color: colors.text }]}>{label}</Text>
+              <View style={styles.entryLabel}>
+                <Text style={{ color: colors.text }}>{label}</Text>
+                {detail && <Text style={{ color: colors.muted }}>{detail}</Text>}
+              </View>
               <Text style={{ color: colors.muted }}>{status}</Text>
             </View>
           ))}

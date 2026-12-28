@@ -6,16 +6,17 @@ import { localCheckIns } from '../../storage/localCheckIns';
 import { palettes } from '../../theme/palette';
 import { createCheckInSession } from './checkInSession';
 import {
-  activeHabitsForWeek, type CheckIns, type Habit, checkInStatus, localDateKey, summarizeHabitWeek, weekFor,
+  activeHabitsForWeek, type CheckIns, type Habit, checkInStatus, habitScheduleFor, localDateKey, summarizeHabitWeek, weekFor,
 } from './checkIns';
 import { type HabitDraft, type HabitLifecycleChange, habitScheduleStart } from './habitChanges';
 import { HabitManagement, type ManagementPanel } from './HabitManagement';
 import { HabitMonthOverview } from './HabitMonthOverview';
 import { liftingWeek, weeklyLiftingGoal } from './lifting';
 import { LiftingPlans } from './lifting-plans';
+import { formatQuantityAmount, formatQuantityProgress, isQuantityAmount } from './quantity';
 import type { WeekReviewRequest } from './week-review-context';
 
-const marks = { Rest: '—', Later: '·', Done: '✓', Open: '', Missed: '×' };
+const marks = { Rest: '—', Later: '·', Done: '✓', Open: '', Missed: '×', Partial: '◐' };
 const horizontalPadding = 20;
 type Day = ReturnType<typeof weekFor>[number];
 
@@ -30,6 +31,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
   const [management, setManagement] = useState<ManagementPanel | null>(null);
   const [showReview, setShowReview] = useState(false);
   const [showMonth, setShowMonth] = useState(false);
+  const [quantityError, setQuantityError] = useState<string>();
   const [openedReviewRequest, setOpenedReviewRequest] = useState<WeekReviewRequest | null>(null);
   if (reviewRequest && reviewRequest !== openedReviewRequest) {
     setOpenedReviewRequest(reviewRequest);
@@ -51,7 +53,8 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
   const weekHabits = activeHabitsForWeek(habits, weekDays);
   const dayColumnWidth = Math.ceil(96 * fontScale);
   const gridWidth = dayColumnWidth + Math.max(44, 54 * fontScale) * weekHabits.length;
-  const showDayList = Boolean(history) || Math.min(width, 640) - 2 * horizontalPadding < gridWidth;
+  const showDayList = Boolean(history) || weekHabits.some(({ quantity }) => quantity)
+    || Math.min(width, 640) - 2 * horizontalPadding < gridWidth;
   const shortDate = (date: Date) => date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   const monthDay = (date: Date) => date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   const firstDay = weekDays[0].date;
@@ -132,7 +135,58 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
     );
   }
 
-  function renderCheckIn({ date }: Day, habit: Habit, checkIns: CheckIns) {
+  function renderQuantity(day: Day, habit: Habit, checkIns: CheckIns) {
+    const { date, key } = day;
+    const { id, label, quantity } = habit;
+    if (!quantity) return null;
+    const entry = storage.quantityEntries?.get(key)?.get(id);
+    const status = checkInStatus(checkIns, date, habit, today, storage.quantityEntries);
+    const recorded = entry?.amount ?? 0;
+    const progress = status === 'Rest' && recorded === 0 ? undefined
+      : formatQuantityProgress(status === 'Later' ? 0 : recorded, habitScheduleFor(habit, key)?.target, quantity.unit);
+    const statusLabel = status === 'Later' ? 'Upcoming' : status;
+    const editable = status !== 'Rest' && status !== 'Later' && !habit.archived;
+    const available = isQuantityAmount(recorded + quantity.increment);
+    const increment = `${formatQuantityAmount(quantity.increment)} ${quantity.unit}`;
+
+    function change(action: 'add' | 'undo') {
+      setQuantityError(undefined);
+      void session.changeQuantity(date, id, action, new Date()).then(({ error }) => setQuantityError(error));
+    }
+
+    return (
+      <View key={id} style={[styles.listCheckIn, styles.quantityRow]}>
+        <View accessible accessibilityLabel={[label, shortDate(date), progress, statusLabel].filter(Boolean).join(', ')}
+          style={styles.quantityLabel}>
+          <Text style={[styles.habitItem, { color: colors.text }]}>{label}</Text>
+          <Text style={{ color: colors.muted }}>{[progress, statusLabel].filter(Boolean).join(' · ')}</Text>
+        </View>
+        {editable && (
+          <View style={styles.quantityActions}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`Add ${increment}, ${label}, ${shortDate(date)}`}
+              accessibilityState={{ disabled: !available || storage.phase !== 'ready' }}
+              disabled={!available || storage.phase !== 'ready'} onPress={() => change('add')}
+              style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+              <Text style={[styles.link, { color: available && storage.phase === 'ready' ? colors.text : colors.muted }]}>
+                {available ? '+' + increment : 'Limit reached'}
+              </Text>
+            </Pressable>
+            {entry && entry.previousAmount !== null && (
+              <Pressable accessibilityRole="button" accessibilityLabel={`Undo last amount, ${label}, ${shortDate(date)}`}
+                accessibilityState={{ disabled: storage.phase !== 'ready' }} disabled={storage.phase !== 'ready'}
+                onPress={() => change('undo')} style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+                <Text style={[styles.link, { color: storage.phase === 'ready' ? colors.text : colors.muted }]}>Undo</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  function renderCheckIn(day: Day, habit: Habit, checkIns: CheckIns) {
+    if (habit.quantity) return renderQuantity(day, habit, checkIns);
+    const { date } = day;
     const status = checkInStatus(checkIns, date, habit, today);
     const unavailable = status === 'Later' || status === 'Rest';
     const disabled = unavailable || storage.phase !== 'ready';
@@ -266,7 +320,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
       <Text accessibilityRole="header" style={[styles.reviewHeading, { color: colors.text }]}>Week review</Text>
       <View style={[styles.grid, { borderColor: colors.border }]}>
         {weekHabits.map((habit) => {
-          const { completed, due } = summarizeHabitWeek(checkIns, weekDays, habit, today);
+          const { completed, due } = summarizeHabitWeek(checkIns, weekDays, habit, today, storage.quantityEntries);
           const progress = due ? `${completed} / ${due}` : 'No days due';
           const spokenProgress = due ? `${completed} of ${due} due days completed` : progress;
 
@@ -347,7 +401,8 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
     saveError: 'Couldn’t save the check-in change.',
   };
   const retry = storage.phase === 'loadError' ? session.load : session.retrySave;
-  const managementWrite = (storage.phase === 'saving' || storage.phase === 'saveError') && storage.pending.kind !== 'checkIn'
+  const managementWrite = (storage.phase === 'saving' || storage.phase === 'saveError')
+    && (storage.pending.kind === 'habit' || storage.pending.kind === 'lifecycle')
     ? storage : null;
 
   return <>
@@ -388,6 +443,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
           {messages[storage.phase]}
         </Text>
       )}
+      {quantityError && <Text accessibilityRole="alert" style={[styles.week, { color: colors.text }]}>{quantityError}</Text>}
       {!managementWrite && (storage.phase === 'loadError' || storage.phase === 'saveError') && (
         <Pressable accessibilityRole="button" style={styles.action} onPress={() => void retry()}>
           <Text style={[styles.link, { color: colors.text }]}>
@@ -400,10 +456,12 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
     </ScrollView>
     {showMonth && storage.checkIns && (
       <HabitMonthOverview colors={colors} habits={habits} checkIns={storage.checkIns} today={today}
+        quantityEntries={storage.quantityEntries}
         onClose={() => setShowMonth(false)} />
     )}
     {management && storage.checkIns && (
       <HabitManagement colors={colors} habits={habits} checkIns={storage.checkIns} panel={management} today={today}
+        quantityEntries={storage.quantityEntries}
         phase={managementWrite?.phase ?? 'ready'} lifecyclePending={managementWrite?.pending.kind === 'lifecycle'}
         onBack={closeManagement} onHistory={(id) => openHistory(id, true)}
         onEdit={(habitId) => openHabitManagement(habitId, false)}
@@ -456,6 +514,9 @@ const styles = StyleSheet.create({
   mark: { alignItems: 'center', justifyContent: 'center' },
   checkMark: { fontSize: 16, textAlign: 'center', fontWeight: '700' },
   habitItem: { fontSize: 16, flexShrink: 1 },
+  quantityRow: { flexWrap: 'wrap', justifyContent: 'space-between' },
+  quantityLabel: { flexShrink: 1 },
+  quantityActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 },
   legend: { fontSize: 13, textAlign: 'center', marginTop: 14, marginBottom: 6 },
   lifting: { borderTopWidth: StyleSheet.hairlineWidth, marginTop: 16 },
   liftingRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 12, paddingVertical: 8 },

@@ -6,6 +6,7 @@ import { shareAsync } from 'expo-sharing';
 import * as ReactNative from 'react-native';
 
 import { presetHabits, weekFor, type CheckIns } from '../features/habits/checkIns';
+import { setQuantityEntry, type QuantityEntries } from '../features/habits/quantity';
 import type { Appointment } from '../features/planner/appointment';
 import type { TaskDraft } from '../features/planner/task';
 import { RestoreRequiresCleanInstallationError } from '../storage/backup';
@@ -124,6 +125,9 @@ jest.mock('../storage/localCheckIns', () => ({
     save: jest.fn(async ({ dateKey, habitId, done }) => {
       mockSavedCheckIns = jest.requireActual('../features/habits/checkIns').setCheckIn(mockSavedCheckIns, dateKey, habitId, done);
     }),
+    saveHabit: jest.fn(),
+    saveQuantity: jest.fn(),
+    changeHabitLifecycle: jest.fn(),
   },
 }));
 
@@ -333,6 +337,84 @@ test.each(appThemes)('opens the monthly Habits overview and reads scheduled and 
   expect(screen.queryByRole('header', { name: 'Month overview' })).toBeNull();
   expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
   expect(screen.getByLabelText(habitWeekLabel(new Date(), -1))).toBeOnTheScreen();
+});
+
+test.each(appThemes)('logs a quantity habit, edits its increment and target, and reads undo and archived history in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
+  const today = '2026-12-30';
+  const todayLabel = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const saveHabit = jest.mocked(localCheckIns.saveHabit);
+  const saveQuantity = jest.mocked(localCheckIns.saveQuantity);
+  let quantityEntries: QuantityEntries = new Map();
+  let habits = presetHabits;
+  saveHabit.mockImplementationOnce(async ({ id, label, from, weekdayMask, quantity }) => {
+    expect(quantity).toEqual({ target: 2500, unit: 'L', increment: 1250 });
+    habits = [...habits, { id, label, archived: false, quantity, schedule: [{ from, weekdayMask, target: quantity?.target }] }];
+    return habits;
+  });
+  saveHabit.mockImplementationOnce(async ({ id, from, weekdayMask, quantity }) => {
+    expect(quantity).toEqual({ target: 4000, unit: 'L', increment: 500 });
+    habits = habits.map((habit) => habit.id === id
+      ? { ...habit, quantity, schedule: [...habit.schedule, { from, weekdayMask, target: quantity?.target }] }
+      : habit);
+    return habits;
+  });
+  const persist: typeof localCheckIns.saveQuantity = async ({ dateKey, habitId, entry }) => {
+    quantityEntries = setQuantityEntry(quantityEntries, dateKey, habitId, entry);
+  };
+  saveQuantity.mockImplementationOnce(persist).mockImplementationOnce(persist).mockImplementationOnce(persist);
+  jest.mocked(localCheckIns.changeHabitLifecycle).mockImplementationOnce(async ({ action, id }) => {
+    expect(action).toBe('archive');
+    habits = habits.map((habit) => habit.id === id ? { ...habit, archived: true } : habit);
+    return { data: { habits, checkIns: mockSavedCheckIns, quantityEntries } };
+  });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const enter = async (name: string, text: string) => { await fireEvent.changeText(screen.getByLabelText(name), text); };
+  const readAmount = (progress: string, status: string) => screen.getByLabelText(`Water, ${todayLabel}, ${progress}, ${status}`);
+  const addAmount = (value: string) => press(`Add ${value} L, Water, ${todayLabel}`);
+
+  await press('Manage habits');
+  await press('Add habit');
+  await user.press(screen.getByRole('radio', { name: 'Quantity' }));
+  await enter('Habit name', 'Water');
+  await enter('Quantity unit', 'L');
+  await enter('Daily target', '2.5');
+  await enter('Amount per tap', '1,25');
+  await press('Save habit');
+  expect(readAmount('0 of 2.5 L', 'Open')).toBeOnTheScreen();
+  await addAmount('1.25');
+  expect(readAmount('1.25 of 2.5 L', 'Partial')).toBeOnTheScreen();
+  await addAmount('1.25');
+  expect(readAmount('2.5 of 2.5 L', 'Done')).toBeOnTheScreen();
+  await press('Review week');
+  expect(screen.getByRole('button', { name: 'Water history, 1 of 1 due days completed' })).toBeOnTheScreen();
+  await press('Back to habits');
+
+  await press('Manage habits');
+  await press('Edit Water');
+  expect(screen.queryByLabelText('Quantity unit')).toBeNull();
+  await enter('Daily target', '4');
+  await enter('Amount per tap', '0.5');
+  await press('Save habit');
+  expect(screen.getByRole('button', { name: `Add 0.5 L, Water, ${todayLabel}` })).toBeEnabled();
+  await press(`Undo last amount, Water, ${todayLabel}`);
+  expect(readAmount('1.25 of 2.5 L', 'Partial')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: `Undo last amount, Water, ${todayLabel}` })).toBeNull();
+  expect(saveQuantity.mock.calls.at(-1)?.[0].entry).toMatchObject({ amount: 1250, previousAmount: null });
+
+  await press('Month overview');
+  await press(`${plannerDateLabel(today)}, today, 0 of 5 due completed`);
+  expect(screen.getByLabelText('Water, 1.25 of 2.5 L, Partial')).toBeOnTheScreen();
+  await press('Done');
+  await press('Manage habits');
+  await press('Edit Water');
+  await press('Archive habit');
+  await press('Month overview');
+  await press(`${plannerDateLabel(today)}, today, 0 of 4 due completed`);
+  expect(screen.getByLabelText('Water, 1.25 of 2.5 L, Archived check-in')).toBeOnTheScreen();
 });
 
 test.each(appThemes)('logs known nutrients and repeats a favorite with one tap in the picker in $name', async ({ scheme, palette }) => {

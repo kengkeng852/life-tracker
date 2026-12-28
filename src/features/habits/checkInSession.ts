@@ -1,18 +1,22 @@
-import type { CheckInChange, CheckInStorage, HabitData } from '../../storage/checkInStorage';
-import { type CheckIns, countHabitCheckIns, type Habit, habitScheduleMask, localDateKey, setCheckIn, toggleCheckIn } from './checkIns.ts';
+import type { CheckInChange, CheckInStorage, HabitData, QuantityChange } from '../../storage/checkInStorage';
+import {
+  type CheckIns, checkInStatus, countHabitCheckIns, type Habit, habitScheduleFor, localDateKey, setCheckIn, toggleCheckIn,
+} from './checkIns.ts';
 import {
   archiveBeforeDeleteError, checkInsChangedError, type HabitChange, type HabitDraft, type HabitLifecycleChange,
-  habitNameKey, habitScheduleStart, liftingManagementError, validateHabitDraft,
+  habitNameKey, habitScheduleStart, habitTypeError, liftingManagementError, validateHabitDraft,
 } from './habitChanges.ts';
 import { liftingId } from './lifting.ts';
+import { isQuantityAmount, setQuantityEntry } from './quantity.ts';
 
 type PendingSave =
   | { kind: 'checkIn'; change: CheckInChange; next: CheckIns }
+  | { kind: 'quantity'; change: QuantityChange }
   | { kind: 'habit'; change: HabitChange }
   | { kind: 'lifecycle'; change: HabitLifecycleChange };
 type HabitSaveResult = { saved: boolean; error?: string };
 type Snapshot =
-  | { phase: 'idle' | 'loading' | 'loadError'; checkIns?: undefined; habits?: undefined }
+  | { phase: 'idle' | 'loading' | 'loadError'; checkIns?: undefined; habits?: undefined; quantityEntries?: undefined }
   | ({ phase: 'ready' } & HabitData)
   | ({ phase: 'saving' | 'saveError'; pending: PendingSave } & HabitData);
 
@@ -39,9 +43,9 @@ export function createCheckInSession(storage: CheckInStorage) {
     publish({ phase: 'ready', ...data });
   }
 
-  async function save({ checkIns, habits }: HabitData, pending: PendingSave): Promise<HabitSaveResult> {
+  async function save({ checkIns, habits, quantityEntries }: HabitData, pending: PendingSave): Promise<HabitSaveResult> {
     // Publish synchronously so rapid taps see the write lock before React re-renders.
-    publish({ phase: 'saving', checkIns, habits, pending });
+    publish({ phase: 'saving', checkIns, habits, ...(quantityEntries && { quantityEntries }), pending });
     try {
       if (pending.kind === 'habit') {
         habits = await storage.saveHabit(pending.change);
@@ -49,19 +53,27 @@ export function createCheckInSession(storage: CheckInStorage) {
         const { data, error } = await storage.changeHabitLifecycle(pending.change);
         publish({ phase: 'ready', ...data });
         return error ? { saved: false, error } : { saved: true };
-      } else {
+      } else if (pending.kind === 'checkIn') {
         const rejection = await storage.save(pending.change);
         if (rejection) {
           publish({ phase: 'ready', ...rejection.conflict });
           return { saved: false };
         }
         checkIns = pending.next;
+      } else {
+        const { dateKey, habitId, entry } = pending.change;
+        const rejection = await storage.saveQuantity(pending.change);
+        if (rejection) {
+          publish({ phase: 'ready', ...rejection.conflict });
+          return { saved: false, error: 'Saved progress changed. Review the new amount and try again.' };
+        }
+        quantityEntries = setQuantityEntry(quantityEntries, dateKey, habitId, entry);
       }
     } catch {
-      publish({ phase: 'saveError', checkIns, habits, pending });
+      publish({ phase: 'saveError', checkIns, habits, ...(quantityEntries && { quantityEntries }), pending });
       return { saved: false };
     }
-    publish({ phase: 'ready', checkIns, habits });
+    publish({ phase: 'ready', checkIns, habits, ...(quantityEntries && { quantityEntries }) });
     return { saved: true };
   }
 
@@ -96,12 +108,35 @@ export function createCheckInSession(storage: CheckInStorage) {
 
       await save(snapshot, { kind: 'checkIn', change: { dateKey, habitId: liftingId, done }, next });
     },
+    async changeQuantity(date: Date, habitId: string, action: 'add' | 'undo', today: Date): Promise<HabitSaveResult> {
+      if (snapshot.phase !== 'ready') return { saved: false };
+      const { habits, checkIns, quantityEntries } = snapshot;
+      const habit = habits.find(({ id, archived }) => id === habitId && !archived);
+      if (!habit?.quantity) return { saved: false };
+      const status = checkInStatus(checkIns, date, habit, today, quantityEntries);
+      if (status === 'Rest' || status === 'Later') return { saved: false };
+      const dateKey = localDateKey(date);
+      const record = quantityEntries?.get(dateKey)?.get(habitId);
+      const current = record?.amount ?? 0;
+      const amount = action === 'add' ? current + habit.quantity.increment : record?.previousAmount;
+      if (!isQuantityAmount(amount, 0)) return { saved: false };
+      const revision = `q-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      return save(snapshot, {
+        kind: 'quantity',
+        change: {
+          dateKey, habitId, expectedRevision: record?.revision ?? null,
+          entry: { amount, previousAmount: action === 'add' ? current : null, revision },
+        },
+      });
+    },
     async saveHabit(draft: HabitDraft, habitId: string | null, today: Date): Promise<HabitSaveResult> {
       if (snapshot.phase !== 'ready') return { saved: false };
       const error = validateHabitDraft(draft);
       if (error) return { saved: false, error };
-      if (habitId !== null && !snapshot.habits.some(({ id, archived }) => id === habitId && !archived)) {
-        return { saved: false, error: 'This habit is no longer available.' };
+      if (habitId !== null) {
+        const habit = snapshot.habits.find(({ id, archived }) => id === habitId && !archived);
+        if (!habit) return { saved: false, error: 'This habit is no longer available.' };
+        if (habit.quantity?.unit !== draft.quantity?.unit.trim()) return { saved: false, error: habitTypeError };
       }
       const nameKey = habitNameKey(draft.label);
       if (snapshot.habits.some(({ id, label }) => id !== habitId && habitNameKey(label) === nameKey)) {
@@ -120,7 +155,7 @@ export function createCheckInSession(storage: CheckInStorage) {
       if (!habit) return { saved: false, error: 'This habit is no longer available.' };
       if (change.action === 'delete') {
         if (!habit.archived) return { saved: false, error: archiveBeforeDeleteError };
-        if (countHabitCheckIns(snapshot.checkIns, habit.id) !== change.confirmedCheckIns) {
+        if (countHabitCheckIns(snapshot.checkIns, habit.id, snapshot.quantityEntries) !== change.confirmedCheckIns) {
           return { saved: false, error: checkInsChangedError };
         }
       }
@@ -131,14 +166,14 @@ export function createCheckInSession(storage: CheckInStorage) {
       return save(snapshot, snapshot.pending);
     },
     async retrySave() {
-      if (snapshot.phase !== 'saveError' || snapshot.pending.kind !== 'checkIn') return false;
+      if (snapshot.phase !== 'saveError' || snapshot.pending.kind === 'habit' || snapshot.pending.kind === 'lifecycle') return false;
       return (await save(snapshot, snapshot.pending)).saved;
     },
     async retryHabitSave(today: Date): Promise<HabitSaveResult> {
       if (snapshot.phase !== 'saveError' || snapshot.pending.kind !== 'habit') return { saved: false };
       const previous = snapshot;
       const { pending } = snapshot;
-      const { id, creating, from, label, weekdayMask } = pending.change;
+      const { id, creating, from, label, weekdayMask, quantity } = pending.change;
       if (from === habitScheduleStart(today, creating)) {
         return save(previous, pending);
       }
@@ -155,7 +190,9 @@ export function createCheckInSession(storage: CheckInStorage) {
       }
       publish({ phase: 'ready', ...data });
       const habit = data.habits.find((item) => item.id === id);
-      if (habit && habit.label === label.trim() && habitScheduleMask(habit, from) === weekdayMask) {
+      const schedule = habit && habitScheduleFor(habit, from);
+      if (habit && habit.label === label.trim() && schedule?.weekdayMask === weekdayMask && schedule.target === quantity?.target
+        && habit.quantity?.unit === quantity?.unit.trim() && habit.quantity?.increment === quantity?.increment) {
         return { saved: true };
       }
       return { saved: false, error: 'The start date changed. Check the date and save again.' };
