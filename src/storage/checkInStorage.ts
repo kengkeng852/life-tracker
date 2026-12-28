@@ -228,6 +228,7 @@ async function applyQuantityChange(db: CheckInDatabase, { dateKey, habitId, expe
 export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase>): CheckInStorage & {
   habitsForReminders: () => Promise<readonly Habit[]>;
   completedLifting: (dateKey: string, sourceDateKey?: string) => Promise<ReadonlySet<string>>;
+  liftingHistory: () => Promise<string[]>;
   readBackup: () => Promise<HabitBackup>;
   withRestoreDatabase: (work: (db: CheckInDatabase) => Promise<void>) => Promise<void>;
 } {
@@ -265,6 +266,11 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
         SELECT date_key FROM habit_check_ins WHERE date_key IN (?, ?) AND habit_id = ?
       `, dateKey, sourceDateKey, liftingId);
       return new Set(rows.map(({ date_key }) => date_key));
+    }),
+    liftingHistory: () => withDatabase(async (db) => {
+      const rows = await db.getAllAsync<Pick<CheckInDayRow, 'date_key'>>(
+        'SELECT date_key FROM habit_check_ins WHERE habit_id = ?', liftingId);
+      return rows.map(({ date_key }) => date_key);
     }),
     save: (change) => withDatabase(async (db) => {
       if (change.habitId === liftingId) return writeCheckIn(db, change);

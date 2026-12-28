@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, Vie
 
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
-import { localNutrition } from '../../storage/local-nutrition';
+import { configuredNutritionPresets, localNutrition } from '../../storage/local-nutrition';
 import { localCheckIns } from '../../storage/localCheckIns';
 import { NutritionNameConflictError } from '../../storage/nutrition-storage';
 import { palettes } from '../../theme/palette';
@@ -14,13 +14,19 @@ import {
   type Meal, type MealEntry, type RecipePart, type SavedIngredient,
 } from './meal';
 import { NutritionSummary } from './nutrition-summary';
-import { defaultTargets, type NutritionTargets } from './targets';
+import { defaultTargets, nutritionModes, type DayTarget, type NutritionMode, type NutritionTargets } from './targets';
 
 type Editor = 'favorites' | 'known' | 'ingredient' | 'recipe' | 'targets' | 'date' | 'details' | 'edit' | 'delete';
 type CreateDestination =
   | { subject: 'meal'; dateKey: string; next: null }
   | { subject: 'ingredient'; next: 'favorites' | 'recipe' };
 type PendingCreate = CreateDestination & { write: () => Promise<void> };
+
+const modeLabels = { rest: 'Rest', weights: 'Weights', cardio: 'Run / incline walk' };
+
+function draftFor(targets: NutritionTargets) {
+  return { rest: targets.rest.map(String), weights: targets.weights.map(String), cardio: targets.cardio.map(String) };
+}
 
 function Action({ label, onPress, primary = false, disabled, colors }: {
   label: string;
@@ -47,6 +53,7 @@ export function NutritionScreen() {
   const [favorites, setFavorites] = useState<MealEntry[]>([]);
   const [ingredients, setIngredients] = useState<SavedIngredient[]>([]);
   const [targets, setTargets] = useState(defaultTargets);
+  const [dayTarget, setDayTarget] = useState<DayTarget>({ mode: 'rest', target: defaultTargets.rest });
   const [workout, setWorkout] = useState<'planned' | 'completed' | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [name, setName] = useState('');
@@ -61,7 +68,8 @@ export function NutritionScreen() {
   const [ingredientId, setIngredientId] = useState('');
   const [grams, setGrams] = useState('');
   const [dateInput, setDateInput] = useState('');
-  const [targetDraft, setTargetDraft] = useState({ rest: [''], workout: [''] });
+  const [targetDraft, setTargetDraft] = useState(() => draftFor(defaultTargets));
+  const [reviewingPresets, setReviewingPresets] = useState(false);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState(false);
   const [loadedRequest, setLoadedRequest] = useState('');
@@ -77,15 +85,16 @@ export function NutritionScreen() {
   useFocusEffect(useCallback(() => {
     let current = true;
     Promise.all([
-      localNutrition.listMeals(dateKey), localNutrition.listFavorites(), localNutrition.listIngredients(), localNutrition.readTargets(),
-      localNutrition.listPlans(dateKey), localCheckIns.completedLifting(dateKey),
-    ]).then(([logs, saved, pantry, savedTargets, plans, completed]) => {
+      localNutrition.listMeals(dateKey), localNutrition.listFavorites(), localNutrition.listIngredients(), localNutrition.readPlanning(dateKey),
+      localNutrition.listPlans(dateKey).catch(() => []), localCheckIns.completedLifting(dateKey).catch(() => null),
+    ]).then(([logs, saved, pantry, planning, plans, completed]) => {
       if (!current) return;
       setMeals(logs);
       setFavorites(saved);
       setIngredients(pantry);
-      setTargets(savedTargets);
-      setWorkout(completed.has(dateKey) ? 'completed' : plans.length ? 'planned' : null);
+      setTargets(planning.targets);
+      setDayTarget(planning.day);
+      setWorkout(completed?.has(dateKey) ? 'completed' : plans.length ? 'planned' : null);
       setLoadError(false);
     }).catch(() => {
       if (!current) return;
@@ -214,14 +223,28 @@ export function NutritionScreen() {
   }
 
   function openTargets() {
-    setTargetDraft({ rest: targets.rest.map(String), workout: targets.workout.map(String) });
+    setTargetDraft(draftFor(targets));
+    setReviewingPresets(false);
     setError('');
     setEditor('targets');
   }
 
   function saveTargets() {
-    const next: NutritionTargets = { rest: readNutrients(targetDraft.rest), workout: readNutrients(targetDraft.workout) };
+    const next: NutritionTargets = {
+      rest: readNutrients(targetDraft.rest), weights: readNutrients(targetDraft.weights), cardio: readNutrients(targetDraft.cardio),
+    };
     void submit(() => localNutrition.saveTargets(next), null, 'Could not save targets. Try again.');
+  }
+
+  function applyLocalPresets() {
+    if (!configuredNutritionPresets) return;
+    setTargetDraft(draftFor(configuredNutritionPresets));
+    setReviewingPresets(true);
+    setError('');
+  }
+
+  function saveMode(mode: NutritionMode) {
+    void submit(() => localNutrition.saveDayMode(dateKey, mode), null, 'Could not save nutrition mode. Try again.');
   }
 
   function editEntry(meal: MealEntry) {
@@ -264,11 +287,13 @@ export function NutritionScreen() {
   const favoriteResults = favorites.filter((meal) => meal.name.toLowerCase().includes(favoriteQuery.trim().toLowerCase()));
   const editingLocked = saving || retryingCreate;
   const actionProps = { colors, disabled: editingLocked };
+  const dataUnavailable = editingLocked || loading || loadError;
+  const dayWritesDisabled = dataUnavailable || dateKey > todayKey;
 
   return <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
     <View style={styles.heading}>
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Nutrition</Text>
-      {editor === null && <Action {...actionProps} disabled={loading || loadError} label="Targets" onPress={openTargets} />}
+      {editor === null && <Action {...actionProps} disabled={dataUnavailable} label="Targets" onPress={openTargets} />}
     </View>
     {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
     {loadError && <View style={styles.heading}>
@@ -283,16 +308,29 @@ export function NutritionScreen() {
           setError('');
           setEditor('date');
         }} />
-        <Action {...actionProps} disabled={dateKey >= todayKey} label="Next day" onPress={() => moveDay(1)} />
+        <Action {...actionProps} disabled={editingLocked || dateKey >= todayKey} label="Next day" onPress={() => moveDay(1)} />
       </View>
-      {!loading && !loadError && <NutritionSummary colors={colors} eaten={sumNutrients(meals.map((meal) => meal.nutrients))} targets={targets} workout={workout} />}
+      <View accessibilityRole="radiogroup" accessibilityLabel="Nutrition mode" style={styles.modes}>
+        {nutritionModes.map((mode) => {
+          const selected = !loading && !loadError && dayTarget.mode === mode;
+          return <Pressable key={mode} accessibilityRole="radio" accessibilityLabel={modeLabels[mode]}
+            accessibilityState={{ checked: selected, disabled: dayWritesDisabled }} disabled={dayWritesDisabled} onPress={() => saveMode(mode)}
+            style={[styles.action, styles.mode, { backgroundColor: selected ? colors.text : colors.surface, borderColor: colors.border }]}>
+            <Text style={{ color: selected ? colors.background : colors.text }}>{modeLabels[mode]}</Text>
+          </Pressable>;
+        })}
+      </View>
+      {!loading && !loadError && <>
+        {workout && <Text style={{ color: colors.muted }}>{workout === 'completed' ? 'Lifting logged in Habits' : 'Lifting planned in Habits'}</Text>}
+        <NutritionSummary colors={colors} eaten={sumNutrients(meals.map((meal) => meal.nutrients))} target={dayTarget.target} />
+      </>}
       <View style={styles.heading}>
         <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Meals</Text>
-        <Action {...actionProps} disabled={loading || loadError || dateKey > todayKey} label="Log food" primary onPress={startLog} />
+        <Action {...actionProps} disabled={dayWritesDisabled} label="Log food" primary onPress={startLog} />
       </View>
       {loading || loadError ? <Text style={{ color: colors.muted }}>{loading ? 'Loading meals…' : 'Meals unavailable.'}</Text>
         : meals.length === 0 ? <Text style={{ color: colors.muted }}>No meals logged for this day.</Text>
-        : meals.map((meal) => <Pressable key={meal.id} accessibilityRole="button" accessibilityLabel={`Meal details, ${meal.name}`}
+        : meals.map((meal) => <Pressable key={meal.id} accessibilityRole="button" accessibilityLabel={`Meal details, ${meal.name}`} disabled={editingLocked}
           style={[styles.row, { borderColor: colors.border }]} onPress={() => {
             setEntry(meal);
             setCaptureDate(dateKey);
@@ -315,10 +353,12 @@ export function NutritionScreen() {
     </>}
     {editor === 'targets' && <>
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Daily targets</Text>
-      {(['rest', 'workout'] as const).map((mode) => {
-        const day = mode === 'rest' ? 'Rest' : 'Workout';
+      {configuredNutritionPresets && <Action {...actionProps} label="Apply local presets" onPress={applyLocalPresets} />}
+      {reviewingPresets && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>Review the local presets below, then save your targets.</Text>}
+      {nutritionModes.map((mode) => {
+        const day = modeLabels[mode];
         return <View key={mode} style={styles.field}>
-          <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>{day} day</Text>
+          <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>{day}</Text>
           {nutrientLabels.map((label, index) => <View key={label} style={styles.field}>
             <Text style={{ color: colors.text }}>{label}</Text>
             <TextInput accessibilityLabel={`${day} ${label}`} value={targetDraft[mode][index]} keyboardType="decimal-pad" editable={!saving}
@@ -428,6 +468,8 @@ const styles = StyleSheet.create({
   screen: { padding: 20, paddingBottom: 32, gap: 12 },
   title: { fontSize: 34, fontWeight: '700' },
   heading: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  modes: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  mode: { flexGrow: 1, flexShrink: 1 },
   headingText: { fontSize: 17, fontWeight: '600' },
   favoriteName: { flexShrink: 1 },
   row: { minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 8, gap: 3 },

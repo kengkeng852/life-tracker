@@ -2,20 +2,17 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { palettes } from '../../theme/palette';
 import { formatNutrient, type Nutrients } from './meal';
-import { targetStatus, type NutritionTargets } from './targets';
+import { targetStatus } from './targets';
 
 const radius = 59;
 const diameter = radius * 2;
 
-export function NutritionSummary({ eaten, targets, workout, colors }: {
+export function NutritionSummary({ eaten, target, colors }: {
   eaten: Nutrients;
-  targets: NutritionTargets;
-  workout: 'planned' | 'completed' | null;
+  target: Nutrients;
   colors: typeof palettes.ink;
 }) {
-  const target = workout === 'completed' ? targets.workout : targets.rest;
-  const scale = workout ? Math.max(targets.rest[0], targets.workout[0]) : target[0];
-  const rotation = Math.min(1, eaten[0] / scale) * 360;
+  const rotation = Math.min(1, eaten[0] / target[0]) * 360;
   return <View style={styles.summary}>
     <View style={styles.hero}>
       <View style={[styles.dial, { backgroundColor: colors.border }]}>
@@ -32,24 +29,11 @@ export function NutritionSummary({ eaten, targets, workout, colors }: {
           <Text adjustsFontSizeToFit numberOfLines={1} style={[styles.total, { color: colors.text }]}>{formatNutrient(eaten[0])}</Text>
           <Text style={{ color: colors.muted }}>kcal eaten</Text>
         </View>
-        {workout && [targets.rest[0], targets.workout[0]].map((goal, index) => {
-          const angle = 2 * Math.PI * goal / scale;
-          const distance = radius - 3.5;
-          const size = index === 0 ? 7 : 5;
-          return <View key={index} style={[styles.marker, { width: size, height: size, borderRadius: size / 2,
-            left: radius + Math.sin(angle) * distance - size / 2, top: radius - Math.cos(angle) * distance - size / 2,
-            backgroundColor: index === 0 ? colors.text : colors.background, borderColor: colors.text }]} />;
-        })}
       </View>
       <View style={styles.metric}>
-        <Text style={{ color: colors.muted }}>{workout === 'completed' ? 'Rest' : 'Rest · Active'}</Text>
-        <Text style={[styles.number, { color: colors.text }]}>{targetStatus(eaten[0], targets.rest[0])}</Text>
-        <Text style={{ color: colors.muted }}>of {formatNutrient(targets.rest[0])} kcal</Text>
-        {workout && <>
-          <Text style={{ color: colors.muted }}>{workout === 'planned' ? 'Workout · Planned' : 'Workout · Active'}</Text>
-          <Text style={[styles.number, { color: colors.text }]}>{targetStatus(eaten[0], targets.workout[0])}</Text>
-          <Text style={{ color: colors.muted }}>of {formatNutrient(targets.workout[0])} kcal</Text>
-        </>}
+        <Text style={{ color: colors.muted }}>Daily energy</Text>
+        <Text style={[styles.number, { color: colors.text }]}>{targetStatus(eaten[0], target[0])}</Text>
+        <Text style={{ color: colors.muted }}>of {formatNutrient(target[0])} kcal</Text>
       </View>
     </View>
     <View style={styles.macros}>
@@ -77,7 +61,6 @@ const styles = StyleSheet.create({
   clip: { position: 'absolute', width: radius, height: diameter, overflow: 'hidden' },
   disk: { width: diameter, height: diameter, borderRadius: radius, overflow: 'hidden' },
   half: { width: radius, height: diameter },
-  marker: { position: 'absolute', borderWidth: 1 },
   dialCenter: { position: 'absolute', top: 7, right: 7, bottom: 7, left: 7, borderRadius: radius, alignItems: 'center', justifyContent: 'center', padding: 4 },
   total: { fontSize: 24, fontWeight: '700' },
   number: { fontSize: 17, fontWeight: '600' },

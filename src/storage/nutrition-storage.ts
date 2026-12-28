@@ -1,6 +1,9 @@
-import { parseLocalDate } from '../dates/local-date.ts';
+import { localDateKey, parseLocalDate } from '../dates/local-date.ts';
 import { normalizeIngredient, normalizeMeal, type Ingredient, type Meal, type MealEntry, type SavedIngredient } from '../features/nutrition/meal.ts';
-import { defaultTargets, validateTargets, type NutritionTargets } from '../features/nutrition/targets.ts';
+import {
+  defaultTargets, isNutritionMode, legacyBaseline, validateTargets,
+  type DayTarget, type LegacyNutritionTargets, type NutritionMode, type NutritionTargets, type TargetBaseline,
+} from '../features/nutrition/targets.ts';
 import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './planner-database.ts';
 
 type StoredMeal = { id: string; meal: string };
@@ -11,7 +14,15 @@ function readMeals(rows: StoredMeal[]): MealEntry[] {
   return rows.map(({ id, meal }) => ({ ...(JSON.parse(meal) as Meal), id }));
 }
 
-export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
+type TargetOptions = {
+  localPresets?: NutritionTargets | null;
+  today?: () => string;
+  legacyLifting?: () => Promise<string[]>;
+};
+
+export function createNutritionStorage(open: () => Promise<PlannerDatabase>, {
+  localPresets, today = () => localDateKey(new Date()), legacyLifting = async () => [],
+}: TargetOptions = {}) {
   const database = preparePlannerTable(open, `
     CREATE TABLE IF NOT EXISTS meal_favorites (
       id TEXT PRIMARY KEY NOT NULL,
@@ -26,6 +37,14 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
     CREATE TABLE IF NOT EXISTS nutrition_targets (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       targets TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS nutrition_target_baseline (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      baseline TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS nutrition_day_modes (
+      date_key TEXT PRIMARY KEY NOT NULL,
+      mode TEXT NOT NULL CHECK (mode IN ('rest', 'weights', 'cardio'))
     );
     CREATE TABLE IF NOT EXISTS lifting_plans (
       id TEXT PRIMARY KEY NOT NULL,
@@ -45,8 +64,57 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
     END;
   `);
 
+  let initializingTargets: Promise<void> | undefined;
+
+  function prepareTargets() {
+    initializingTargets ??= initializeTargets().finally(() => { initializingTargets = undefined; });
+    return initializingTargets;
+  }
+
+  async function initializeTargets() {
+    const db = await database();
+    const [row] = await db.getAllAsync<{ baseline: string }>('SELECT baseline FROM nutrition_target_baseline WHERE id = 1');
+    if (row) return;
+    const before = today();
+    const [existing] = await db.getAllAsync<{ targets: string | null; usedNutrition: number }>(`
+      SELECT (SELECT targets FROM nutrition_targets WHERE id = 1) AS targets,
+        EXISTS (SELECT 1 FROM meal_logs UNION ALL SELECT 1 FROM meal_favorites
+          UNION ALL SELECT 1 FROM food_ingredients UNION ALL SELECT 1 FROM lifting_plans) AS usedNutrition
+    `);
+    const saved = existing.targets ? JSON.parse(existing.targets) as LegacyNutritionTargets | NutritionTargets : null;
+    const lifted = await legacyLifting();
+    const baseline = saved && 'weights' in saved
+      ? { defaults: saved, legacy: null }
+      : saved || existing.usedNutrition || lifted.length
+        ? legacyBaseline(before, saved, lifted)
+        : { defaults: localPresets ?? defaultTargets, legacy: null };
+    await db.runAsync('INSERT INTO nutrition_target_baseline (id, baseline) VALUES (1, ?) ON CONFLICT (id) DO NOTHING', JSON.stringify(baseline));
+  }
+
+  async function readPlanning(dateKey: string) {
+    await prepareTargets();
+    const [row] = await (await database()).getAllAsync<{ baseline: string; targets: string | null; mode: NutritionMode | null }>(`
+      SELECT baseline, (SELECT targets FROM nutrition_targets WHERE id = 1) AS targets,
+        (SELECT mode FROM nutrition_day_modes WHERE date_key = ?) AS mode
+      FROM nutrition_target_baseline WHERE id = 1
+    `, dateKey);
+    const baseline = JSON.parse(row.baseline) as TargetBaseline;
+    const saved = row.targets ? JSON.parse(row.targets) as LegacyNutritionTargets | NutritionTargets : null;
+    const targets = saved && 'weights' in saved ? saved : baseline.defaults;
+    const { legacy } = baseline;
+    let day: DayTarget = { mode: row.mode ?? 'rest', target: targets[row.mode ?? 'rest'] };
+    if (!row.mode && legacy && dateKey && dateKey < legacy.before) {
+      day = legacy.lifted.includes(dateKey)
+        ? { mode: 'weights', target: legacy.targets.workout }
+        : { mode: 'rest', target: legacy.targets.rest };
+    }
+    return { targets, day };
+  }
+
   return {
     prepareDatabase: database,
+    prepareTargets,
+    readPlanning,
     async newId() { return newPlannerId(await database()); },
     async listMeals(dateKey: string) {
       return readMeals(await (await database()).getAllAsync<StoredMeal>(
@@ -62,11 +130,19 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>) {
       return rows.map(({ id, ingredient }) => ({ ...(JSON.parse(ingredient) as Ingredient), id }));
     },
     async readTargets(): Promise<NutritionTargets> {
-      const [row] = await (await database()).getAllAsync<{ targets: string }>('SELECT targets FROM nutrition_targets WHERE id = 1');
-      return row ? JSON.parse(row.targets) as NutritionTargets : defaultTargets;
+      return (await readPlanning('')).targets;
+    },
+    async saveDayMode(dateKey: string, mode: NutritionMode) {
+      if (!parseLocalDate(dateKey) || !isNutritionMode(mode)) throw new RangeError('Choose a valid date and nutrition mode.');
+      await prepareTargets();
+      await (await database()).runAsync(`
+        INSERT INTO nutrition_day_modes (date_key, mode) VALUES (?, ?)
+        ON CONFLICT (date_key) DO UPDATE SET mode = excluded.mode
+      `, dateKey, mode);
     },
     async saveTargets(targets: NutritionTargets) {
       validateTargets(targets);
+      await prepareTargets();
       await (await database()).runAsync(`
         INSERT INTO nutrition_targets (id, targets) VALUES (1, ?)
         ON CONFLICT (id) DO UPDATE SET targets = excluded.targets

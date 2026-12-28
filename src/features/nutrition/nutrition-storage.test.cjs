@@ -7,7 +7,7 @@ const { test } = require('node:test');
 
 const { createNutritionStorage, NutritionNameConflictError } = require('../../storage/nutrition-storage.ts');
 const { readNutrients, weighIngredient } = require('./meal.ts');
-const { defaultTargets, targetStatus } = require('./targets.ts');
+const { defaultTargets, parseLocalPresets, targetStatus } = require('./targets.ts');
 
 function databaseFixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kengy-nutrition-'));
@@ -100,11 +100,11 @@ test('keeps saved recipes and past logs separate when building a new recipe', as
   assert.deepEqual(await reopened.listMeals('2027-01-01'), [two]);
 });
 
-test('persists both target sets and distinguishes below, exact and above target', async (t) => {
+test('persists all three target sets and distinguishes below, exact and above target', async (t) => {
   const { open, failNextWrite } = databaseFixture(t);
   const storage = createNutritionStorage(open);
   assert.deepEqual(await storage.readTargets(), defaultTargets);
-  const target = { rest: [900, 55, 100, 30], workout: [1200, 80, 120, 45] };
+  const target = { rest: [900, 55, 100, 30], weights: [1200, 80, 120, 45], cardio: [1100, 70, 120, 40] };
   await assert.rejects(storage.saveTargets({ ...target, rest: [0, 55, 100, 30] }), /positive amount/);
   failNextWrite();
   await assert.rejects(storage.saveTargets(target), /failed after writing/);
@@ -113,6 +113,65 @@ test('persists both target sets and distinguishes below, exact and above target'
   assert.equal(targetStatus(875, 900), '25 left');
   assert.equal(targetStatus(900, 900), 'Goal met');
   assert.equal(targetStatus(925, 900), '25 over');
+});
+
+test('accepts local defaults only as three complete positive rows and stores a fresh installation seed', async (t) => {
+  const { open } = databaseFixture(t);
+  const input = '901,55,100,30|1201,80,120,45|1101.5,70,120,40';
+  const presets = { rest: [901, 55, 100, 30], weights: [1201, 80, 120, 45], cardio: [1101.5, 70, 120, 40] };
+  assert.deepEqual(parseLocalPresets(input), presets);
+  for (const invalid of [undefined, '', input + '|1,2,3,4', '1,2,3,4|1,2,3,4', '1,2,3,4|1,0,3,4|1,2,3,4', '1,2,3,4|1,2,,4|1,2,3,4', '1,2,3,4|1,2,3,4,5|1,2,3,4']) {
+    assert.equal(parseLocalPresets(invalid), null);
+  }
+  assert.deepEqual(await createNutritionStorage(open, { localPresets: presets }).readTargets(), presets);
+  const reopened = createNutritionStorage(open);
+  assert.deepEqual(await reopened.readTargets(), presets);
+  await reopened.saveTargets(defaultTargets);
+  assert.deepEqual(await createNutritionStorage(open, { localPresets: presets }).readTargets(), defaultTargets);
+});
+
+test('freezes legacy targets before the local migration date and persists explicit dated modes', async (t) => {
+  const { open, failNextWrite } = databaseFixture(t);
+  const yesterday = '2026-12-30';
+  const today = '2026-12-31';
+  const tomorrow = '2027-01-01';
+  const oldTargets = { rest: [910, 55, 100, 30], workout: [1210, 80, 120, 45] };
+  const db = await open();
+  await db.execAsync('CREATE TABLE nutrition_targets (id INTEGER PRIMARY KEY, targets TEXT NOT NULL)');
+  await db.runAsync('INSERT INTO nutrition_targets VALUES (1, ?)', JSON.stringify(oldTargets));
+  const options = { today: () => today, legacyLifting: async () => [yesterday, today], localPresets: defaultTargets };
+  const storage = createNutritionStorage(open, options);
+  assert.deepEqual(await storage.readTargets(), { rest: oldTargets.rest, weights: oldTargets.workout, cardio: defaultTargets.cardio });
+  assert.deepEqual((await storage.readPlanning(yesterday)).day, { mode: 'weights', target: oldTargets.workout });
+  assert.deepEqual((await storage.readPlanning(today)).day, { mode: 'rest', target: oldTargets.rest });
+  await storage.saveTargets(defaultTargets);
+  assert.deepEqual((await storage.readPlanning(yesterday)).day, { mode: 'weights', target: oldTargets.workout });
+  assert.deepEqual((await storage.readPlanning('2026-12-29')).day, { mode: 'rest', target: oldTargets.rest });
+  await storage.saveDayMode(yesterday, 'rest');
+  await storage.saveDayMode(today, 'weights');
+  failNextWrite();
+  await assert.rejects(storage.saveDayMode(today, 'cardio'), /failed after writing/);
+  await storage.saveDayMode(today, 'cardio');
+  const reopened = createNutritionStorage(open, { today: () => tomorrow, legacyLifting: async () => [] });
+  assert.deepEqual((await reopened.readPlanning(yesterday)).day, { mode: 'rest', target: defaultTargets.rest });
+  assert.deepEqual((await reopened.readPlanning(today)).day, { mode: 'cardio', target: defaultTargets.cardio });
+  assert.deepEqual((await reopened.readPlanning(tomorrow)).day, { mode: 'rest', target: defaultTargets.rest });
+  await reopened.saveDayMode(today, 'weights');
+  assert.deepEqual((await reopened.readPlanning(today)).day, { mode: 'weights', target: defaultTargets.weights });
+});
+
+test('requires review for local presets when upgrading a log or plan without saved targets', async (t) => {
+  const { open } = databaseFixture(t);
+  const planned = '2026-12-30';
+  const storage = createNutritionStorage(open);
+  await storage.savePlan('plan', planned);
+  const localPresets = parseLocalPresets('900,55,100,30|1200,80,120,45|1100,70,120,40');
+  const upgraded = createNutritionStorage(open, { today: () => '2026-12-31', localPresets });
+  assert.deepEqual(await upgraded.readTargets(), defaultTargets);
+  await upgraded.saveTargets(localPresets);
+  assert.deepEqual((await upgraded.readPlanning(planned)).day, { mode: 'rest', target: defaultTargets.rest });
+  assert.deepEqual((await upgraded.readPlanning('2026-12-31')).day, { mode: 'rest', target: localPresets.rest });
+  assert.equal((await upgraded.listPlans(planned)).length, 1);
 });
 
 test('moves one lifting plan atomically, rejects occupied dates and survives retry and reopen', async (t) => {

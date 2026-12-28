@@ -1,3 +1,4 @@
+import { localDateKey } from '../dates/local-date.ts';
 import { allWeekdays, presetHabits } from '../features/habits/checkIns.ts';
 import { habitNameKey, habitNameLimit } from '../features/habits/habitChanges.ts';
 import { liftingId } from '../features/habits/lifting.ts';
@@ -5,7 +6,10 @@ import { isQuantityAmount, isQuantityEntry, isQuantityUnit } from '../features/h
 import { isTransactionKind, isValidSatang, moneyCategoryLimit, normalizeMoneyCategory, type Transaction } from '../features/money/transaction.ts';
 import { normalizeFolderName } from '../features/notes/note.ts';
 import { recipeNutrients, type Ingredient, type Meal, type Nutrients, type RecipePart } from '../features/nutrition/meal.ts';
-import { type NutritionTargets } from '../features/nutrition/targets.ts';
+import {
+  isNutritionMode, isNutritionTargets, legacyBaseline,
+  type LegacyNutritionTargets, type NutritionMode, type NutritionTargets, type TargetBaseline,
+} from '../features/nutrition/targets.ts';
 import { appointmentTitleLimit } from '../features/planner/appointment.ts';
 import { taskTitleLimit, taskVisibilityLabels, type TaskVisibility } from '../features/planner/task.ts';
 import type { PlannerDatabase } from './planner-database.ts';
@@ -40,16 +44,22 @@ type BackupV2 = Omit<BackupV1, 'version'> & {
   };
 };
 
-type NutritionBackup = {
+type LegacyNutritionBackup = {
   logs: { id: string; date_key: string; meal: Meal }[];
   favorites: { id: string; meal: Meal }[];
   ingredients: { id: string; ingredient: Ingredient }[];
   plans: { id: string; date_key: string }[];
-  targets: NutritionTargets | null;
+  targets: LegacyNutritionTargets | null;
 };
 
-type BackupV3 = Omit<BackupV2, 'version'> & { version: 3; nutrition: NutritionBackup };
-const emptyNutrition: NutritionBackup = { logs: [], favorites: [], ingredients: [], plans: [], targets: null };
+type NutritionBackup = Omit<LegacyNutritionBackup, 'targets'> & {
+  targets: NutritionTargets | null;
+  baseline: TargetBaseline;
+  dayModes: { date_key: string; mode: NutritionMode }[];
+};
+
+type BackupV3 = Omit<BackupV2, 'version'> & { version: 3; nutrition: LegacyNutritionBackup };
+const emptyNutrition: LegacyNutritionBackup = { logs: [], favorites: [], ingredients: [], plans: [], targets: null };
 type MoneyBackup = { entries: (Omit<Transaction, 'dateKey'> & { date_key: string })[] };
 type BackupV4 = Omit<BackupV3, 'version'> & { version: 4; money: MoneyBackup };
 const emptyMoney: MoneyBackup = { entries: [] };
@@ -60,6 +70,7 @@ type QuantityBackup = {
 };
 export type HabitBackup = Pick<BackupV1, 'habits'> & { habitQuantities: QuantityBackup };
 type BackupV5 = Omit<BackupV4, 'version'> & HabitBackup & { version: 5 };
+type BackupV6 = Omit<BackupV5, 'version' | 'nutrition'> & { version: 6; nutrition: NutritionBackup };
 const emptyQuantities: QuantityBackup = { settings: [], targets: [], entries: [] };
 
 type SnapshotDatabase = Pick<PlannerDatabase, 'getAllAsync'>;
@@ -97,7 +108,7 @@ export async function readHabitBackup(db: SnapshotDatabase, version = 3): Promis
   };
 }
 
-async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV4, 'planner' | 'notes' | 'nutrition' | 'money'>> {
+async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV6, 'planner' | 'notes' | 'nutrition' | 'money'>> {
   const [row] = await db.getAllAsync<{ tasks: string; taskOccurrences: string; appointments: string; folders: string; notes: string; nutrition: string; moneyEntries: string }>(`
     SELECT
       (SELECT json_group_array(json_object(
@@ -121,12 +132,16 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV4, '
         'favorites', (SELECT json_group_array(json_object('id', id, 'meal', json(meal)) ORDER BY id) FROM meal_favorites),
         'ingredients', (SELECT json_group_array(json_object('id', id, 'ingredient', json(ingredient)) ORDER BY id) FROM food_ingredients),
         'plans', (SELECT json_group_array(json_object('id', id, 'date_key', date_key) ORDER BY date_key) FROM lifting_plans),
-        'targets', json((SELECT targets FROM nutrition_targets WHERE id = 1))
+        'targets', json((SELECT targets FROM nutrition_targets WHERE id = 1)),
+        'baseline', json((SELECT baseline FROM nutrition_target_baseline WHERE id = 1)),
+        'dayModes', (SELECT json_group_array(json_object('date_key', date_key, 'mode', mode) ORDER BY date_key) FROM nutrition_day_modes)
       ) AS nutrition,
       (SELECT json_group_array(json_object(
         'id', id, 'date_key', date_key, 'category', category, 'satang', satang, 'kind', kind
       ) ORDER BY rowid) FROM money_entries) AS moneyEntries
   `);
+  const nutrition: Omit<NutritionBackup, 'targets'> & { targets: LegacyNutritionTargets | NutritionTargets | null } = JSON.parse(row.nutrition);
+  const { targets } = nutrition;
   return {
     planner: {
       tasks: JSON.parse(row.tasks),
@@ -134,7 +149,7 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV4, '
       appointments: JSON.parse(row.appointments),
     },
     notes: { folders: JSON.parse(row.folders), notes: JSON.parse(row.notes) },
-    nutrition: JSON.parse(row.nutrition),
+    nutrition: { ...nutrition, targets: targets && !('weights' in targets) ? nutrition.baseline.defaults : targets },
     money: { entries: JSON.parse(row.moneyEntries) },
   };
 }
@@ -152,7 +167,7 @@ export async function exportBackup(
   tasks: { prepareDatabase: () => Promise<SnapshotDatabase> },
   appointments: { prepareDatabase: () => Promise<SnapshotDatabase> },
   notes: { prepareDatabase: () => Promise<SnapshotDatabase> },
-  nutrition: { prepareDatabase: () => Promise<SnapshotDatabase> },
+  nutrition: { prepareDatabase: () => Promise<SnapshotDatabase>; prepareTargets: () => Promise<void> },
   money: { prepareDatabase: () => Promise<SnapshotDatabase> },
 ): Promise<string> {
   const habitSnapshot = await habits.readBackup();
@@ -170,8 +185,9 @@ export async function exportBackup(
   if (moneyDb !== plannerDb && await databasePath(moneyDb) !== await databasePath(plannerDb)) {
     throw new Error('Money and Planner must share a database.');
   }
+  await nutrition.prepareTargets();
   const plannerSnapshot = await readPlannerBackup(plannerDb);
-  const backup: BackupV5 = { version: 5, ...habitSnapshot, ...plannerSnapshot };
+  const backup: BackupV6 = { version: 6, ...habitSnapshot, ...plannerSnapshot };
   return JSON.stringify(backup);
 }
 
@@ -257,7 +273,11 @@ function isSavedMeal(value: unknown): value is Meal {
   }
 }
 
-function nutritionData(value: unknown): NutritionBackup {
+function isLegacyNutritionTargets(value: unknown): value is LegacyNutritionTargets {
+  return isRecord(value) && isNutrients(value.rest, true) && isNutrients(value.workout, true);
+}
+
+function nutritionData(value: unknown, legacyLifted: string[] | null): NutritionBackup {
   requireBackup(isRecord(value), 'nutrition section');
   const logIds = new Set<string>();
   const favoriteIds = new Set<string>();
@@ -285,8 +305,30 @@ function nutritionData(value: unknown): NutritionBackup {
     addKey(planIds, 'lifting plan', id);
     addKey(planDates, 'lifting plan date', date_key);
   }
-  requireBackup(value.targets === null || (isRecord(value.targets)
-    && isNutrients(value.targets.rest, true) && isNutrients(value.targets.workout, true)), 'nutrition targets');
+  if (legacyLifted) {
+    requireBackup(!Object.hasOwn(value, 'baseline') && !Object.hasOwn(value, 'dayModes'), 'legacy nutrition planning');
+    requireBackup(value.targets === null || isLegacyNutritionTargets(value.targets), 'nutrition targets');
+    const baseline = legacyBaseline(localDateKey(new Date()), value.targets, legacyLifted);
+    return { ...(value as LegacyNutritionBackup), targets: value.targets ? baseline.defaults : null, baseline, dayModes: [] };
+  }
+
+  requireBackup(value.targets === null || isNutritionTargets(value.targets), 'nutrition targets');
+  const { baseline } = value;
+  requireBackup(isRecord(baseline) && isNutritionTargets(baseline.defaults), 'nutrition baseline');
+  if (baseline.legacy !== null) {
+    const { legacy } = baseline;
+    requireBackup(isRecord(legacy) && isDate(legacy.before) && isLegacyNutritionTargets(legacy.targets) && Array.isArray(legacy.lifted), 'legacy nutrition targets');
+    const liftedDates = new Set<string>();
+    for (const date of legacy.lifted) {
+      requireBackup(isDate(date) && date < legacy.before, 'legacy lifting date');
+      addKey(liftedDates, 'legacy lifting date', date);
+    }
+  }
+  const modeDates = new Set<string>();
+  for (const { date_key, mode } of backupRows(value.dayModes, 'nutrition mode selections')) {
+    requireBackup(isDate(date_key) && isNutritionMode(mode), 'nutrition mode selection');
+    addKey(modeDates, 'nutrition mode date', date_key);
+  }
   return value as NutritionBackup;
 }
 
@@ -331,14 +373,14 @@ function quantityData(value: unknown, habits: BackupV1['habits'], habitIds: Set<
   return value as QuantityBackup;
 }
 
-function parseBackup(json: string): BackupV5 {
+function parseBackup(json: string): BackupV6 {
   let value: unknown;
   try {
     value = JSON.parse(json);
   } catch {
     throw new InvalidBackupError('Invalid backup JSON.');
   }
-  requireBackup(isRecord(value) && (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4 || value.version === 5), 'version');
+  requireBackup(isRecord(value) && (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4 || value.version === 5 || value.version === 6), 'version');
   if (value.version < 3) requireBackup(!Object.hasOwn(value, 'nutrition'), 'legacy nutrition section');
   if (value.version < 4) requireBackup(!Object.hasOwn(value, 'money'), 'legacy money section');
   if (value.version < 5) requireBackup(!Object.hasOwn(value, 'habitQuantities'), 'legacy habit quantities');
@@ -370,10 +412,12 @@ function parseBackup(json: string): BackupV5 {
   requireBackup(unscheduledHabits.size === 0, 'habit missing schedule');
 
   const checkInKeys = new Set<string>();
+  const legacyLifted: string[] = [];
   for (const { date_key, habit_id } of backupRows(habits.checkIns, 'check-ins')) {
     // Check-in history may include Lifting and IDs without a current definition.
     requireBackup(isDate(date_key) && isId(habit_id), 'check-in');
     addKey(checkInKeys, 'check-in', date_key, habit_id);
+    if (habit_id === liftingId) legacyLifted.push(date_key);
   }
 
   const recurringTaskIds = new Set<string>();
@@ -405,8 +449,8 @@ function parseBackup(json: string): BackupV5 {
   if (value.version === 1) {
     requireBackup(!Object.hasOwn(value, 'notes'), 'version 1 notes section');
     return {
-      ...(value as BackupV1), version: 5, habitQuantities: emptyQuantities,
-      notes: { folders: [], notes: [] }, nutrition: emptyNutrition, money: emptyMoney,
+      ...(value as BackupV1), version: 6, habitQuantities: emptyQuantities,
+      notes: { folders: [], notes: [] }, nutrition: nutritionData(emptyNutrition, legacyLifted), money: emptyMoney,
     };
   }
 
@@ -428,9 +472,9 @@ function parseBackup(json: string): BackupV5 {
   }
 
   return {
-    ...(value as BackupV2 | BackupV3 | BackupV4 | BackupV5), version: 5,
-    habitQuantities: value.version === 5 ? quantityData(value.habitQuantities, habits as BackupV1['habits'], habitIds, scheduleKeys) : emptyQuantities,
-    nutrition: value.version >= 3 ? nutritionData(value.nutrition) : emptyNutrition,
+    ...(value as BackupV2 | BackupV3 | BackupV4 | BackupV5 | BackupV6), version: 6,
+    habitQuantities: value.version >= 5 ? quantityData(value.habitQuantities, habits as BackupV1['habits'], habitIds, scheduleKeys) : emptyQuantities,
+    nutrition: nutritionData(value.version >= 3 ? value.nutrition : emptyNutrition, value.version === 6 ? null : legacyLifted),
     money: value.version >= 4 ? moneyData(value.money) : emptyMoney,
   };
 }
@@ -466,7 +510,8 @@ export async function assertPristineHabitsBeforeMigration(db: SnapshotDatabase) 
 }
 
 const noteTables = ['note_folders', 'notes'];
-const nutritionTables = ['meal_logs', 'meal_favorites', 'food_ingredients', 'nutrition_targets', 'lifting_plans'];
+// Untouched target defaults can be replaced by an imported backup on a clean installation.
+const nutritionTables = ['meal_logs', 'meal_favorites', 'food_ingredients', 'nutrition_targets', 'lifting_plans', 'nutrition_day_modes'];
 const moneyTables = ['money_entries'];
 const plannerTables = ['planner_tasks', 'planner_task_occurrences', 'planner_appointments', ...noteTables, ...nutritionTables, ...moneyTables];
 
@@ -528,7 +573,7 @@ export async function restoreBackup(
   });
 }
 
-async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, planner, notes, nutrition, money }: BackupV5) {
+async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, planner, notes, nutrition, money }: BackupV6) {
   await db.execAsync('DELETE FROM main.habit_schedules; DELETE FROM main.habits;');
   // JSON escapes embedded NULs so the iOS native string binder passes all bytes to SQLite.
   await db.runAsync(`
@@ -607,6 +652,14 @@ async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, plann
   if (nutrition.targets) {
     await db.runAsync('INSERT INTO restore_planner.nutrition_targets (id, targets) VALUES (1, ?)', JSON.stringify(nutrition.targets));
   }
+  await db.runAsync(`
+    INSERT INTO restore_planner.nutrition_target_baseline (id, baseline) VALUES (1, ?)
+    ON CONFLICT (id) DO UPDATE SET baseline = excluded.baseline
+  `, JSON.stringify(nutrition.baseline));
+  await db.runAsync(`
+    INSERT INTO restore_planner.nutrition_day_modes (date_key, mode)
+    SELECT value ->> '$.date_key', value ->> '$.mode' FROM json_each(?)
+  `, JSON.stringify(nutrition.dayModes));
   await db.runAsync(`
     INSERT INTO restore_planner.money_entries (id, date_key, category, satang, kind)
     SELECT value ->> '$.id', value ->> '$.date_key', value ->> '$.category', value ->> '$.satang', value ->> '$.kind'
