@@ -4,8 +4,10 @@ import { type Habit, habitScheduleMask, localDateKey } from './checkIns.ts';
 export const habitReminderPrefix = 'kengy-habits-reminder:';
 export const habitReminderDays = 35;
 
-type ReminderSettings = { time: string | null; skippedDate: string | null };
-type Snapshot = ReminderSettings & { phase: 'loading' | 'saving' | 'ready' | 'blocked' | 'error' | 'unsupported' };
+type ReminderSettings = { time: string | null; skippedDate: string | null; queuedIds: readonly string[] };
+type Snapshot = Pick<ReminderSettings, 'time' | 'skippedDate'> & {
+  phase: 'loading' | 'saving' | 'ready' | 'blocked' | 'error' | 'unsupported';
+};
 type ReminderDevice = {
   supported: boolean;
   now: () => Date;
@@ -18,7 +20,7 @@ type ReminderDevice = {
   schedule: (id: string, date: Date) => Promise<void>;
 };
 
-const defaultSettings: ReminderSettings = { time: null, skippedDate: null };
+const defaultSettings: ReminderSettings = { time: null, skippedDate: null, queuedIds: [] };
 
 export function isHabitReminderTime(time: string) {
   return /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(time);
@@ -42,28 +44,51 @@ export function habitReminderDates(habits: readonly Habit[], time: string, now: 
 }
 
 export function createHabitReminderService(device: ReminderDevice) {
-  const initial: Snapshot = { phase: device.supported ? 'loading' : 'unsupported', ...defaultSettings };
+  const initial: Snapshot = { phase: device.supported ? 'loading' : 'unsupported', time: null, skippedDate: null };
   const listeners = new Set<() => void>();
   let snapshot = initial;
   let queue = Promise.resolve();
 
-  function publish(phase: Snapshot['phase'], settings: ReminderSettings) {
+  function publish(phase: Snapshot['phase'], settings: Pick<ReminderSettings, 'time' | 'skippedDate'>) {
     snapshot = { phase, time: settings.time, skippedDate: settings.skippedDate };
     listeners.forEach((listener) => listener());
   }
 
   async function reconcile(settings: ReminderSettings, hasPermission: boolean) {
-    const dates = settings.time && hasPermission
-      ? habitReminderDates(await device.readHabits(), settings.time, device.now(), settings.skippedDate)
-      : [];
-    const wanted = new Map(dates.map((date) => [`${habitReminderPrefix}${date.getTime()}`, date]));
     const pending = new Set((await device.list()).filter((id) => id.startsWith(habitReminderPrefix)));
-    for (const id of pending) {
-      if (!wanted.has(id)) await device.cancel(id);
+    const habits = settings.time && hasPermission ? await device.readHabits() : [];
+    const now = device.now();
+    const today = localDateKey(now);
+    // The OS can remove due notifications from its pending list while the app is closed.
+    const alreadyDue = [...settings.queuedIds, ...pending].some((id) => {
+      const date = new Date(Number(id.slice(habitReminderPrefix.length)));
+      return date <= now && localDateKey(date) === today;
+    });
+    const skippedDate = alreadyDue || settings.skippedDate === today ? today : null;
+    const dates = settings.time ? habitReminderDates(habits, settings.time, now, skippedDate) : [];
+    const wanted = new Map(dates.map((date) => [`${habitReminderPrefix}${date.getTime()}`, date]));
+
+    try {
+      for (const id of pending) {
+        if (!wanted.has(id)) {
+          await device.cancel(id);
+          pending.delete(id);
+        }
+      }
+      for (const [id, date] of wanted) {
+        if (!pending.has(id) && date > device.now()) {
+          await device.schedule(id, date);
+          pending.add(id);
+        }
+      }
+    } finally {
+      const queuedIds = [...pending].sort();
+      // Save successful operations even when reconciliation has to be retried.
+      if (skippedDate !== settings.skippedDate || queuedIds.join() !== settings.queuedIds.join()) {
+        await device.saveSettings({ ...settings, skippedDate, queuedIds });
+      }
     }
-    for (const [id, date] of wanted) {
-      if (!pending.has(id) && date > device.now()) await device.schedule(id, date);
-    }
+    return { ...settings, skippedDate };
   }
 
   function enqueue(work: () => Promise<void>) {
@@ -88,8 +113,8 @@ export function createHabitReminderService(device: ReminderDevice) {
         }
         publish('saving', settings);
         const allowed = settings.time !== null && await device.permission(false);
-        await reconcile(settings, allowed);
-        publish(settings.time && !allowed ? 'blocked' : 'ready', settings);
+        const reconciled = await reconcile(settings, allowed);
+        publish(settings.time && !allowed ? 'blocked' : 'ready', reconciled);
       });
     },
     setTime(time: string | null) {
@@ -99,20 +124,16 @@ export function createHabitReminderService(device: ReminderDevice) {
         publish('saving', current);
         const allowed = time !== null && await device.permission(true);
         if (time !== null && !allowed) {
-          await reconcile(current, false);
-          publish('blocked', current);
+          const reconciled = await reconcile(current, false);
+          publish('blocked', reconciled);
           return;
         }
 
-        const now = device.now();
-        const key = localDateKey(now);
-        const wallClock = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-        const alreadyDue = current.time !== null && current.time !== time && current.time <= wallClock;
-        const settings = { time, skippedDate: alreadyDue || current.skippedDate === key ? key : null };
+        const settings = { ...current, time };
         await device.saveSettings(settings);
         publish('saving', settings);
-        await reconcile(settings, allowed);
-        publish('ready', settings);
+        const reconciled = await reconcile(settings, allowed);
+        publish('ready', reconciled);
       });
     },
   };

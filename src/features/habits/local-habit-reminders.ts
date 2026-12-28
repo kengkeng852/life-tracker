@@ -15,9 +15,14 @@ function preferences() {
       CREATE TABLE IF NOT EXISTS habit_reminder_settings (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         time TEXT,
-        skipped_date TEXT
+        skipped_date TEXT,
+        queued_ids TEXT NOT NULL DEFAULT ''
       )
     `);
+    const columns = await connection.getAllAsync<{ name: string }>('PRAGMA table_info(habit_reminder_settings)');
+    if (!columns.some(({ name }) => name === 'queued_ids')) {
+      await connection.execAsync("ALTER TABLE habit_reminder_settings ADD COLUMN queued_ids TEXT NOT NULL DEFAULT ''");
+    }
     return connection;
   }).catch((error) => {
     database = undefined;
@@ -47,18 +52,22 @@ export const localHabitReminders = createHabitReminderService({
   now: () => new Date(),
   async readSettings() {
     const db = await preferences();
-    const row = await db.getFirstAsync<{ time: string | null; skipped_date: string | null }>(
-      'SELECT time, skipped_date FROM habit_reminder_settings WHERE id = 1',
+    const row = await db.getFirstAsync<{ time: string | null; skipped_date: string | null; queued_ids: string }>(
+      'SELECT time, skipped_date, queued_ids FROM habit_reminder_settings WHERE id = 1',
     );
     if (!row) return null;
-    return { time: row.time && isHabitReminderTime(row.time) ? row.time : null, skippedDate: row.skipped_date };
+    return {
+      time: row.time && isHabitReminderTime(row.time) ? row.time : null,
+      skippedDate: row.skipped_date,
+      queuedIds: row.queued_ids ? row.queued_ids.split(',') : [],
+    };
   },
-  async saveSettings({ time, skippedDate }) {
+  async saveSettings({ time, skippedDate, queuedIds }) {
     const db = await preferences();
     await db.runAsync(`
-      INSERT INTO habit_reminder_settings (id, time, skipped_date) VALUES (1, ?, ?)
-      ON CONFLICT (id) DO UPDATE SET time = excluded.time, skipped_date = excluded.skipped_date
-    `, time, skippedDate);
+      INSERT INTO habit_reminder_settings (id, time, skipped_date, queued_ids) VALUES (1, ?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET time = excluded.time, skipped_date = excluded.skipped_date, queued_ids = excluded.queued_ids
+    `, time, skippedDate, queuedIds.join());
   },
   readHabits: localCheckIns.habitsForReminders,
   async permission(ask) {

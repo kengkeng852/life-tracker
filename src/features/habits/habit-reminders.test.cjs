@@ -21,6 +21,56 @@ test('reminder dates use the effective schedule and local wall clock over the ye
   assert.equal(habitReminderDates(habits, '25:30', now).length, 0);
 });
 
+test('only a reminder actually queued before its due time suppresses rescheduling today', async () => {
+  let settings = null;
+  const scheduled = new Map();
+  const now = new Date(2026, 11, 31, 10);
+  const device = {
+    supported: true,
+    now: () => now,
+    readSettings: async () => settings,
+    saveSettings: async (next) => { settings = next; },
+    readHabits: async () => [{ id: 'daily', archived: false, schedule: [{ from: '2026-01-01', weekdayMask: 127 }] }],
+    permission: async () => true,
+    list: async () => [...scheduled.keys()],
+    cancel: async (id) => { scheduled.delete(id); },
+    schedule: async (id, date) => { scheduled.set(id, date); },
+  };
+  const scheduledToday = () => [...scheduled.values()].find((date) => localDateKey(date) === localDateKey(now));
+  let service = createHabitReminderService(device);
+  await service.setTime('08:00');
+  assert.equal(scheduledToday(), undefined);
+  await service.setTime('18:00');
+  assert.equal(scheduledToday()?.getHours(), 18);
+
+  // Simulate the OS removing the delivered notification and a subsequent process restart.
+  now.setHours(19);
+  for (const [id, date] of scheduled) if (date <= now) scheduled.delete(id);
+  service = createHabitReminderService(device);
+  await service.setTime('20:00');
+  await service.refresh();
+  assert.equal(scheduledToday(), undefined);
+  now.setDate(now.getDate() + 1);
+  await service.refresh();
+  assert.equal(scheduledToday()?.getHours(), 20);
+
+  // Canceling a pending reminder before it is due leaves the date available.
+  await service.setTime(null);
+  now.setHours(21);
+  await service.setTime('22:00');
+  assert.equal(scheduledToday()?.getHours(), 22);
+
+  // The next day's prequeued reminder can also fire without any intervening refresh.
+  now.setDate(now.getDate() + 1);
+  now.setHours(23);
+  for (const [id, date] of scheduled) if (date <= now) scheduled.delete(id);
+  service = createHabitReminderService(device);
+  await service.refresh();
+  await service.setTime(null);
+  await service.setTime('23:30');
+  assert.equal(scheduledToday(), undefined);
+});
+
 test('permission denial stays off, then refresh, reschedule and archive reconcile only owned notifications', async () => {
   const now = new Date(2026, 11, 31, 7);
   let settings = null;

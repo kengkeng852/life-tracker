@@ -35,7 +35,7 @@ const mockIngredients = new Map<string, SavedIngredient>();
 const mockLiftingPlans = new Map<string, string>();
 const mockHabitReminderRequests: boolean[] = [];
 const mockHabitReminderQueue = new Map<string, Date>();
-let mockHabitReminderSettings: { time: string | null; skippedDate: string | null } | null;
+let mockHabitReminderSettings: { time: string | null; skippedDate: string | null; queuedIds: readonly string[] } | null;
 let mockHabitReminderPermission: boolean;
 let mockTargets: NutritionTargets | undefined;
 let mockSavedCheckIns: CheckIns;
