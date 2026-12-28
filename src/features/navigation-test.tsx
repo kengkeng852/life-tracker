@@ -873,6 +873,58 @@ test('loads local presets into a reviewable Targets draft and retains saved edit
   expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2175');
 });
 
+test.each(appThemes)('reviews the maintenance estimate and saves only manually reviewed Nutrition targets in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  const write = jest.mocked(localNutrition.saveTargets);
+  write.mockClear();
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  const change = (name: string, value: string) => fireEvent.changeText(screen.getByLabelText(name), value);
+
+  await press('Targets');
+  await change('Rest Energy (kcal)', '2060');
+  await press('Estimate maintenance');
+  await press('Calculate estimate');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Enter a whole age from 19 to 120 years.');
+  expect(screen.queryByRole('button', { name: 'Apply to targets' })).toBeNull();
+  await change('Age (years)', '37');
+  await press('Cancel');
+  expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('2060');
+  expect(write).not.toHaveBeenCalled();
+
+  await press('Estimate maintenance');
+  expect(screen.getByLabelText('Age (years)')).toHaveDisplayValue('');
+  await change('Age (years)', '37');
+  await change('Height (cm)', '172');
+  await change('Weight (kg)', '74');
+  await user.press(screen.getByRole('radio', { name: 'Female' }));
+  await user.press(screen.getByRole('radio', { name: 'Active' }));
+  await change('Weights days', '3');
+  await change('Run / incline walk days', '2');
+  await press('Calculate estimate');
+  expect(await screen.findByText('About 2,489 kcal/day on average')).toBeOnTheScreen();
+  expect(screen.getByText('Rest · 2 days')).toBeOnTheScreen();
+  expect(write).not.toHaveBeenCalled();
+  await change('Run / incline walk days', '5');
+  expect(screen.queryByRole('button', { name: 'Apply to targets' })).toBeNull();
+  await press('Calculate estimate');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/totaling 0 to 7/);
+  await change('Run / incline walk days', '2');
+  await press('Calculate estimate');
+  await press('Apply to targets');
+  expect(screen.getByText('Review and edit the estimated targets below before saving.')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('2360');
+  expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2600');
+  expect(screen.getByLabelText('Run / incline walk Energy (kcal)')).toHaveDisplayValue('2450');
+  expect(write).not.toHaveBeenCalled();
+  await change('Run / incline walk Protein (g)', '125');
+  await press('Save targets');
+  expect(await screen.findByText('of 2,360 kcal')).toBeOnTheScreen();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenLastCalledWith({ rest: [2360, 118, 295, 78.7], weights: [2600, 130, 325, 86.7], cardio: [2450, 125, 306.3, 81.7] });
+});
+
 test('cannot move a lifting plan after its source was marked completed while the move form was open', async () => {
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   mockLiftingPlans.set('existing', '2026-12-30');

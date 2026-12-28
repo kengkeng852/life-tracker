@@ -1,6 +1,7 @@
 import { formatNutrient, readNutrients, type Nutrients } from './meal.ts';
 
 export const nutritionModes = ['rest', 'weights', 'cardio'] as const;
+export const nutritionModeLabels = { rest: 'Rest', weights: 'Weights', cardio: 'Run / incline walk' };
 export type NutritionMode = typeof nutritionModes[number];
 export type NutritionTargets = Record<NutritionMode, Nutrients>;
 export type LegacyNutritionTargets = { rest: Nutrients; workout: Nutrients };

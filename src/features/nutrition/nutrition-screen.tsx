@@ -9,36 +9,27 @@ import { localCheckIns } from '../../storage/localCheckIns';
 import { NutritionNameConflictError } from '../../storage/nutrition-storage';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
+import { MaintenanceEstimator } from './maintenance-estimator';
 import {
   formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, recipeNutrients, sumNutrients, weighIngredient,
   type Meal, type MealEntry, type RecipePart, type SavedIngredient,
 } from './meal';
+import { Action, nutritionActionStyle } from './nutrition-action';
 import { NutritionSummary } from './nutrition-summary';
-import { defaultTargets, nutritionModes, type DayTarget, type NutritionMode, type NutritionTargets } from './targets';
+import { defaultTargets, nutritionModeLabels, nutritionModes, type DayTarget, type NutritionMode, type NutritionTargets } from './targets';
 
-type Editor = 'favorites' | 'known' | 'ingredient' | 'recipe' | 'targets' | 'date' | 'details' | 'edit' | 'delete';
+type Editor = 'favorites' | 'known' | 'ingredient' | 'recipe' | 'targets' | 'estimate' | 'date' | 'details' | 'edit' | 'delete';
 type CreateDestination =
   | { subject: 'meal'; dateKey: string; next: null }
   | { subject: 'ingredient'; next: 'favorites' | 'recipe' };
 type PendingCreate = CreateDestination & { write: () => Promise<void> };
 
-const modeLabels = { rest: 'Rest', weights: 'Weights', cardio: 'Run / incline walk' };
-
 function draftFor(targets: NutritionTargets) {
   return { rest: targets.rest.map(String), weights: targets.weights.map(String), cardio: targets.cardio.map(String) };
 }
 
-function Action({ label, onPress, primary = false, disabled, colors }: {
-  label: string;
-  onPress: () => void;
-  primary?: boolean;
-  disabled: boolean;
-  colors: typeof palettes.ink;
-}) {
-  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
-    style={[styles.action, { backgroundColor: primary ? colors.text : colors.surface, borderColor: colors.border }]}>
-    <Text style={{ color: primary ? colors.background : colors.text }}>{label}</Text>
-  </Pressable>;
+function readTargetDraft(draft: ReturnType<typeof draftFor>): NutritionTargets {
+  return { rest: readNutrients(draft.rest), weights: readNutrients(draft.weights), cardio: readNutrients(draft.cardio) };
 }
 
 export function NutritionScreen() {
@@ -69,7 +60,7 @@ export function NutritionScreen() {
   const [grams, setGrams] = useState('');
   const [dateInput, setDateInput] = useState('');
   const [targetDraft, setTargetDraft] = useState(() => draftFor(defaultTargets));
-  const [reviewingPresets, setReviewingPresets] = useState(false);
+  const [reviewingPresets, setReviewingPresets] = useState<'local' | 'estimate' | null>(null);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState(false);
   const [loadedRequest, setLoadedRequest] = useState('');
@@ -224,23 +215,27 @@ export function NutritionScreen() {
 
   function openTargets() {
     setTargetDraft(draftFor(targets));
-    setReviewingPresets(false);
+    setReviewingPresets(null);
     setError('');
     setEditor('targets');
   }
 
   function saveTargets() {
-    const next: NutritionTargets = {
-      rest: readNutrients(targetDraft.rest), weights: readNutrients(targetDraft.weights), cardio: readNutrients(targetDraft.cardio),
-    };
+    const next = readTargetDraft(targetDraft);
     void submit(() => localNutrition.saveTargets(next), null, 'Could not save targets. Try again.');
   }
 
   function applyLocalPresets() {
     if (!configuredNutritionPresets) return;
     setTargetDraft(draftFor(configuredNutritionPresets));
-    setReviewingPresets(true);
+    setReviewingPresets('local');
     setError('');
+  }
+
+  function applyEstimatedPresets(estimated: NutritionTargets) {
+    setTargetDraft(draftFor(estimated));
+    setReviewingPresets('estimate');
+    setEditor('targets');
   }
 
   function saveMode(mode: NutritionMode) {
@@ -279,6 +274,7 @@ export function NutritionScreen() {
       setRefresh((count) => count + 1);
     }
     if (editor === 'ingredient') setEditor(ingredientReturn);
+    else if (editor === 'estimate') setEditor('targets');
     else if (editor === 'edit' || editor === 'delete') setEditor('details');
     else setEditor(null);
   }
@@ -290,7 +286,8 @@ export function NutritionScreen() {
   const dataUnavailable = editingLocked || loading || loadError;
   const dayWritesDisabled = dataUnavailable || dateKey > todayKey;
 
-  return <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
+  return <ScrollView key={editor === 'estimate' ? 'estimate' : 'nutrition'} style={{ backgroundColor: colors.background }}
+    contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
     <View style={styles.heading}>
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Nutrition</Text>
       {editor === null && <Action {...actionProps} disabled={dataUnavailable} label="Targets" onPress={openTargets} />}
@@ -313,10 +310,10 @@ export function NutritionScreen() {
       <View accessibilityRole="radiogroup" accessibilityLabel="Nutrition mode" style={styles.modes}>
         {nutritionModes.map((mode) => {
           const selected = !loading && !loadError && dayTarget.mode === mode;
-          return <Pressable key={mode} accessibilityRole="radio" accessibilityLabel={modeLabels[mode]}
+          return <Pressable key={mode} accessibilityRole="radio" accessibilityLabel={nutritionModeLabels[mode]}
             accessibilityState={{ checked: selected, disabled: dayWritesDisabled }} disabled={dayWritesDisabled} onPress={() => saveMode(mode)}
-            style={[styles.action, styles.mode, { backgroundColor: selected ? colors.text : colors.surface, borderColor: colors.border }]}>
-            <Text style={{ color: selected ? colors.background : colors.text }}>{modeLabels[mode]}</Text>
+            style={[nutritionActionStyle, styles.mode, { backgroundColor: selected ? colors.text : colors.surface, borderColor: colors.border }]}>
+            <Text style={{ color: selected ? colors.background : colors.text }}>{nutritionModeLabels[mode]}</Text>
           </Pressable>;
         })}
       </View>
@@ -353,10 +350,13 @@ export function NutritionScreen() {
     </>}
     {editor === 'targets' && <>
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Daily targets</Text>
+      <Action {...actionProps} label="Estimate maintenance" onPress={() => { setError(''); setEditor('estimate'); }} />
       {configuredNutritionPresets && <Action {...actionProps} label="Apply local presets" onPress={applyLocalPresets} />}
-      {reviewingPresets && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>Review the local presets below, then save your targets.</Text>}
+      {reviewingPresets && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>
+        {reviewingPresets === 'local' ? 'Review the local presets below, then save your targets.' : 'Review and edit the estimated targets below before saving.'}
+      </Text>}
       {nutritionModes.map((mode) => {
-        const day = modeLabels[mode];
+        const day = nutritionModeLabels[mode];
         return <View key={mode} style={styles.field}>
           <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>{day}</Text>
           {nutrientLabels.map((label, index) => <View key={label} style={styles.field}>
@@ -369,6 +369,7 @@ export function NutritionScreen() {
       })}
       <Action {...actionProps} label="Save targets" primary onPress={saveTargets} />
     </>}
+    {editor === 'estimate' && <MaintenanceEstimator key={revision} previous={readTargetDraft(targetDraft)} colors={colors} onApply={applyEstimatedPresets} />}
     {editor === 'favorites' && <>
       <Text style={{ color: colors.muted }}>{captureDate}</Text>
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Favorites</Text>
@@ -473,7 +474,6 @@ const styles = StyleSheet.create({
   headingText: { fontSize: 17, fontWeight: '600' },
   favoriteName: { flexShrink: 1 },
   row: { minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 8, gap: 3 },
-  action: { minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 14, borderWidth: 1, borderRadius: 22 },
   field: { gap: 5 },
   input: { minHeight: 44, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10 },
   toggle: { minHeight: 44, justifyContent: 'center' },
