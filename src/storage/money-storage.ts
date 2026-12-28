@@ -1,21 +1,23 @@
 import { isMoneyMonth, type MonthlyBudget } from '../features/money/money-period.ts';
+import { isSlipId } from '../features/money/slip.ts';
 import { isValidSatang, validateTransaction, type Transaction } from '../features/money/transaction.ts';
 import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './planner-database.ts';
 
 const kindColumn = "kind TEXT NOT NULL DEFAULT 'expense' CHECK (kind IN ('expense', 'income'))";
+const nameColumn = 'name TEXT';
 
-async function hasKindColumn(db: PlannerDatabase) {
+async function hasColumn(db: PlannerDatabase, column: string) {
   const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(money_entries)');
-  return columns.some(({ name }) => name === 'kind');
+  return columns.some(({ name }) => name === column);
 }
 
-async function migrateMoneyEntries(db: PlannerDatabase) {
-  if (await hasKindColumn(db)) return;
+async function ensureColumn(db: PlannerDatabase, column: string, definition: string) {
+  if (await hasColumn(db, column)) return;
   try {
-    await db.execAsync(`ALTER TABLE money_entries ADD COLUMN ${kindColumn}`);
+    await db.execAsync(`ALTER TABLE money_entries ADD COLUMN ${definition}`);
   } catch (error) {
     // Another connection may have added the column after we read the schema.
-    if (!await hasKindColumn(db)) throw error;
+    if (!await hasColumn(db, column)) throw error;
   }
 }
 
@@ -30,23 +32,29 @@ export function createMoneyStorage(open: () => Promise<PlannerDatabase>) {
       date_key TEXT NOT NULL,
       category TEXT NOT NULL,
       satang INTEGER NOT NULL CHECK(satang > 0),
-      ${kindColumn}
+      ${kindColumn},
+      ${nameColumn}
     );
     CREATE INDEX IF NOT EXISTS money_entries_by_date ON money_entries(date_key);
     CREATE TABLE IF NOT EXISTS money_monthly_limits (
       month_key TEXT PRIMARY KEY NOT NULL,
       satang INTEGER NOT NULL CHECK(typeof(satang) = 'integer' AND satang > 0)
     );
-  `, migrateMoneyEntries);
+  `, async (db) => {
+    await ensureColumn(db, 'kind', kindColumn);
+    await ensureColumn(db, 'name', nameColumn);
+  });
   return {
     prepareDatabase: database,
     async newId() { return newPlannerId(await database()); },
     async list(start: string, end = start): Promise<Transaction[]> {
-      const rows = await (await database()).getAllAsync<Omit<Transaction, 'id' | 'category'> & { idJson: string; categoryJson: string }>(`
-        SELECT json_quote(id) AS idJson, date_key AS dateKey, json_quote(category) AS categoryJson, satang, kind
+      const rows = await (await database()).getAllAsync<Omit<Transaction, 'id' | 'category' | 'name'> & { idJson: string; categoryJson: string; nameJson: string }>(`
+        SELECT json_quote(id) AS idJson, date_key AS dateKey, json_quote(category) AS categoryJson, satang, kind, json_quote(name) AS nameJson
         FROM money_entries WHERE date_key BETWEEN ? AND ? ORDER BY date_key DESC, rowid DESC
       `, start, end);
-      return rows.map(({ idJson, categoryJson, ...row }) => ({ ...row, id: JSON.parse(idJson), category: JSON.parse(categoryJson) }));
+      return rows.map(({ idJson, categoryJson, nameJson, ...row }) => ({
+        ...row, id: JSON.parse(idJson), category: JSON.parse(categoryJson), ...(nameJson === 'null' ? {} : { name: JSON.parse(nameJson) }),
+      }));
     },
     async readMonthlyBudget(month: string): Promise<MonthlyBudget> {
       validateMonth(month);
@@ -71,17 +79,39 @@ export function createMoneyStorage(open: () => Promise<PlannerDatabase>) {
       }
     },
     async add(entry: Transaction) {
-      const { id, dateKey, category, satang, kind } = validateTransaction(entry);
+      const { id, dateKey, category, satang, kind, name } = validateTransaction(entry);
       await (await database()).runAsync(`
-        INSERT INTO money_entries (id, date_key, category, satang, kind) VALUES (? ->> '$', ?, ? ->> '$', ?, ?)
+        INSERT INTO money_entries (id, date_key, category, satang, kind, name) VALUES (? ->> '$', ?, ? ->> '$', ?, ?, ? ->> '$')
         ON CONFLICT (id) DO NOTHING
-      `, JSON.stringify(id), dateKey, JSON.stringify(category), satang, kind);
+      `, JSON.stringify(id), dateKey, JSON.stringify(category), satang, kind, JSON.stringify(name ?? null));
+    },
+    async existingSlipIds(ids: readonly string[]) {
+      const rows = await (await database()).getAllAsync<{ id: string }>(`
+        SELECT id FROM money_entries WHERE id IN (SELECT value FROM json_each(?))
+      `, JSON.stringify(ids));
+      return new Set(rows.map(({ id }) => id));
+    },
+    async addSlipExpenses(entries: readonly Transaction[]) {
+      const expenses = entries.map((entry) => {
+        if (!isSlipId(entry.id) || entry.kind !== 'expense' || entry.name === undefined) {
+          throw new RangeError('Every slip needs an expense name.');
+        }
+        return validateTransaction(entry);
+      });
+      // One statement commits the entire reviewed batch. A matching photo ID is safe to retry.
+      const { changes } = await (await database()).runAsync(`
+        INSERT INTO money_entries (id, date_key, category, satang, kind, name)
+        SELECT value ->> '$.id', value ->> '$.dateKey', value ->> '$.category', value ->> '$.satang', 'expense', value ->> '$.name'
+        FROM json_each(?) WHERE true ON CONFLICT (id) DO NOTHING
+      `, JSON.stringify(expenses));
+      return changes;
     },
     async update(entry: Transaction) {
-      const { id, dateKey, category, satang, kind } = validateTransaction(entry);
+      const { id, dateKey, category, satang, kind, name } = validateTransaction(entry);
       const { changes } = await (await database()).runAsync(`
-        UPDATE money_entries SET date_key = ?, category = ? ->> '$', satang = ?, kind = ? WHERE id = ? ->> '$'
-      `, dateKey, JSON.stringify(category), satang, kind, JSON.stringify(id));
+        UPDATE money_entries SET date_key = ?, category = ? ->> '$', satang = ?, kind = ?, name = COALESCE(? ->> '$', name)
+        WHERE id = ? ->> '$'
+      `, dateKey, JSON.stringify(category), satang, kind, JSON.stringify(name ?? null), JSON.stringify(id));
       if (changes === 0) throw new RangeError('This transaction is no longer available.');
     },
     async remove(id: string) {

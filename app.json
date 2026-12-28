@@ -24,7 +24,10 @@
     "plugins": [
       "expo-sqlite",
       "expo-router",
-      ["expo-notifications", { "enableRemoteNotifications": false }]
+      ["expo-notifications", { "enableRemoteNotifications": false }],
+      ["expo-image-picker", { "cameraPermission": false, "microphonePermission": false,
+        "photosPermission": "Allow $(PRODUCT_NAME) to select payment slips for import." }],
+      ["react-native-glyph-ocr", { "embedPacks": ["th"] }]
     ],
     "scheme": "life-tracker"
   }

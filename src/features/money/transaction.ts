@@ -1,9 +1,10 @@
 import { parseLocalDate } from '../../dates/local-date.ts';
 
 export type TransactionKind = 'expense' | 'income';
-export type Transaction = { id: string; dateKey: string; category: string; satang: number; kind: TransactionKind };
+export type Transaction = { id: string; dateKey: string; category: string; satang: number; kind: TransactionKind; name?: string };
 const maxSatang = 99_999_999_900;
 export const moneyCategoryLimit = 64;
+export const moneyNameLimit = 100;
 
 export function isTransactionKind(value: unknown): value is TransactionKind {
   return value === 'expense' || value === 'income';
@@ -32,7 +33,10 @@ export function validateTransaction(entry: Transaction): Transaction {
   if (!category || category.length > moneyCategoryLimit) throw new RangeError('Enter a category of 1 to 64 characters.');
   if (!parseLocalDate(entry.dateKey)) throw new RangeError('Enter a date in YYYY-MM-DD format.');
   if (!isValidSatang(entry.satang)) throw new RangeError('Enter a valid THB amount.');
-  return { ...entry, category };
+  if (entry.name === undefined) return { ...entry, category };
+  const name = normalizeMoneyCategory(entry.name);
+  if (entry.kind !== 'expense' || !name || name.length > moneyNameLimit) throw new RangeError('Enter an expense name of 1 to 100 characters.');
+  return { ...entry, category, name };
 }
 
 export function formatBaht(satang: number) {

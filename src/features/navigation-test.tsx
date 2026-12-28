@@ -1,6 +1,8 @@
 import { act, fireEvent, screen, userEvent, within } from '@testing-library/react-native';
+import { digest } from 'expo-crypto';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
+import { launchImageLibraryAsync, type ImagePickerAsset } from 'expo-image-picker';
 import { renderRouter, testRouter } from 'expo-router/testing-library';
 import { shareAsync } from 'expo-sharing';
 import * as ReactNative from 'react-native';
@@ -22,6 +24,7 @@ import type { Note, NoteFolder } from './notes/note';
 import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
 import type { NutritionMode, NutritionTargets, TargetBaseline } from './nutrition/targets';
 import type { Transaction } from './money/transaction';
+import { createSlipReader } from './money/read-slip-text';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
@@ -90,12 +93,26 @@ jest.mock('../storage/local-money', () => ({ localMoney: {
   }),
   newId: jest.fn(async () => `transaction-${++mockMoneySequence}`),
   add: jest.fn(async (entry: Transaction) => { mockMoneyEntries.set(entry.id, entry); }),
+  existingSlipIds: jest.fn(async (ids: string[]) => new Set(ids.filter((id) => mockMoneyEntries.has(id)))),
+  addSlipExpenses: jest.fn(async (expenses: Transaction[]) => {
+    let added = 0;
+    for (const entry of expenses) {
+      if (mockMoneyEntries.has(entry.id)) continue;
+      mockMoneyEntries.set(entry.id, entry);
+      added += 1;
+    }
+    return added;
+  }),
   update: jest.fn(async (entry: Transaction) => {
     if (!mockMoneyEntries.has(entry.id)) throw new RangeError('This transaction is no longer available.');
     mockMoneyEntries.set(entry.id, entry);
   }),
   remove: jest.fn(async (id: string) => { mockMoneyEntries.delete(id); }),
 } }));
+
+jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), UIImagePickerPreferredAssetRepresentationMode: { Current: 'current' } }));
+jest.mock('expo-crypto', () => ({ digest: jest.fn(), CryptoDigestAlgorithm: { SHA256: 'SHA-256' } }));
+jest.mock('./money/read-slip-text', () => ({ createSlipReader: jest.fn() }));
 
 jest.mock('../storage/local-nutrition', () => {
   let sequence = 0;
@@ -1402,6 +1419,66 @@ test('keeps Money transactions available after a budget read failure and refresh
   expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm the monthly limit was saved/);
   await press('Cancel');
   expect(await screen.findByText('฿50 remaining')).toBeOnTheScreen();
+});
+
+test.each(appThemes)('reviews a batch of Money slips, corrects unreadable fields, and skips the same photo in $name', async ({ scheme, palette }) => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  const photo = (uri: string, byte: number): ImagePickerAsset => ({
+    uri, width: 600, height: 800,
+    file: { arrayBuffer: async () => Uint8Array.of(byte).buffer } as ImagePickerAsset['file'],
+  });
+  const first = photo('file:///line-man.png', 1);
+  const duplicate = photo('file:///line-man-copy.png', 1);
+  const unreadable = photo('file:///unclear.png', 2);
+  const pick = jest.mocked(launchImageLibraryAsync);
+  pick.mockResolvedValueOnce({ canceled: false, assets: [first, duplicate, unreadable] });
+  pick.mockResolvedValueOnce({ canceled: false, assets: [duplicate] });
+  jest.mocked(digest).mockImplementation(async (_algorithm, data) => {
+    const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    return new Uint8Array(32).fill(bytes[0]).buffer;
+  });
+  const read = jest.fn(async (uri: string) => uri === first.uri ? 'Paid to: LINE MAN\nAmount: 87.00 THB\nFee: 0.00 THB' : null);
+  jest.mocked(createSlipReader).mockResolvedValueOnce(read);
+
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const field = (name: string) => screen.getByLabelText(name);
+  await press('Money');
+  await press('Import slips');
+  await press('Choose slip photos');
+  expect(await screen.findByRole('header', { name: 'Review payment slips' })).toHaveStyle({ color: palette.text });
+  expect(pick).toHaveBeenLastCalledWith(expect.objectContaining({ mediaTypes: ['images'], allowsMultipleSelection: true }));
+  expect(read.mock.calls).toEqual([[first.uri], [unreadable.uri]]);
+  expect(screen.getByText('1 duplicate photo skipped.')).toBeOnTheScreen();
+  expect(field('Slip 1 Expense name')).toHaveDisplayValue('LINE MAN');
+  expect(field('Slip 1 Amount (THB)')).toHaveDisplayValue('87.00');
+  expect(field('Slip 1 Category')).toHaveDisplayValue('');
+  expect(field('Slip 2 Expense name')).toHaveDisplayValue('');
+  await press('Save 2 expenses');
+  expect(screen.getByRole('alert')).toHaveTextContent(/Slip 1.*category/);
+  expect(mockMoneyEntries.size).toBe(0);
+
+  await fireEvent.changeText(field('Slip 1 Category'), 'Food');
+  await fireEvent.changeText(field('Slip 2 Expense name'), 'Manual entry');
+  await fireEvent.changeText(field('Slip 2 Amount (THB)'), '13');
+  await fireEvent.changeText(field('Slip 2 Category'), 'Travel');
+  await press('Save 2 expenses');
+  expect(await screen.findByText('1 duplicate photo skipped. 2 expenses imported.')).toBeOnTheScreen();
+  expect(await screen.findByText('Spent ฿100')).toBeOnTheScreen();
+  await press('Edit expense, LINE MAN, Food, ฿87, 2027-01-04');
+  expect(field('Expense name')).toHaveDisplayValue('LINE MAN');
+  await fireEvent.changeText(field('Expense name'), 'Lunch delivery');
+  await press('Save expense');
+  expect(await screen.findByRole('button', { name: 'Edit expense, Lunch delivery, Food, ฿87, 2027-01-04' })).toBeOnTheScreen();
+
+  await press('Import slips');
+  await press('Choose slip photos');
+  expect(await screen.findByText('1 duplicate photo skipped.')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: /^Save \d/ })).toBeNull();
+  await press('Cancel import');
+  expect(mockMoneyEntries.size).toBe(2);
 });
 
 test('records Money income separately and updates net without adding spending', async () => {

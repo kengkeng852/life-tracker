@@ -136,7 +136,7 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
   const source = fixture(t);
   await populateFixture(source);
   assert.deepEqual(JSON.parse(await source.exportJson()), {
-    version: 7,
+    version: 8,
     habitQuantities: emptyQuantities,
     habits: {
       habits: [...seedHabits, { id: 'habit-z', label: 'Café', name_key: 'café', archived: 1 }],
@@ -174,7 +174,7 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
 test('initializes unused databases and exports arrays for empty tables', async (t) => {
   const { exportJson, habitsDb } = fixture(t);
   assert.deepEqual(JSON.parse(await exportJson()), {
-    version: 7,
+    version: 8,
     habitQuantities: emptyQuantities,
     habits: { habits: seedHabits, schedules: seedSchedules, checkIns: [] },
     planner: { tasks: [], taskOccurrences: [], appointments: [] },
@@ -373,7 +373,7 @@ test('restores a version 1 backup without Notes into a clean installation', asyn
   await target.restoreJson(legacy);
   const exported = await target.exportJson();
   assert.equal(versionOneBackup(exported), legacy);
-  assert.equal(JSON.parse(exported).version, 7);
+  assert.equal(JSON.parse(exported).version, 8);
   assert.deepEqual(JSON.parse(exported).notes, { folders: [], notes: [] });
 });
 
@@ -410,7 +410,7 @@ test('restores versions 2 to 5 with frozen legacy targets and their original sec
   assert.deepEqual(restoredThree.money, { entries: [], monthlyLimits: [] });
   assert.deepEqual(restoredThree.habitQuantities, emptyQuantities);
   assert.deepEqual(restoredThree.nutrition.targets, migratedTargets);
-  assert.equal(restoredThree.version, 7);
+  assert.equal(restoredThree.version, 8);
   for (const version of [4, 5]) {
     const target = fixture(t, fixtureDirectory(t));
     await target.restoreJson(JSON.stringify({ ...old, nutrition: legacyNutrition, money: { entries: money.entries }, version, ...(version === 5 ? { habitQuantities } : {}) }));
@@ -530,6 +530,8 @@ test('rejects malformed backups before opening either store', async (t) => {
     (data) => { data.money.entries[0].satang = 100_000_000_000; },
     (data) => { data.money.entries[0].kind = 'transfer'; },
     (data) => { data.money.entries[0].category = ' Food '; },
+    (data) => { data.money.entries[0].name = ' Formatted improperly '; },
+    (data) => { data.money.entries[1].name = 'Income did not support names'; },
     (data) => { data.money.entries.push(data.money.entries[0]); },
     (data) => { delete data.money.monthlyLimits; },
     (data) => { data.money.monthlyLimits = [{ month_key: '2027-00', satang: 10000 }]; },
@@ -613,7 +615,7 @@ test('round-trips monthly limits and restores version 6 without a limit', async 
   await source.money.setMonthlyLimit('2099-12', 25000);
   const json = await source.exportJson();
   const current = JSON.parse(json);
-  assert.equal(current.version, 7);
+  assert.equal(current.version, 8);
   assert.deepEqual(current.money.monthlyLimits, [{ month_key: month, satang: 12345 }, { month_key: '2099-12', satang: 25000 }]);
 
   const directory = fixtureDirectory(t);
@@ -629,6 +631,22 @@ test('round-trips monthly limits and restores version 6 without a limit', async 
   await oldTarget.restoreJson(legacy);
   assert.deepEqual(await oldTarget.money.readMonthlyBudget(month), { limit: null, spent: expense.satang });
   assert.deepEqual(await oldTarget.money.list(firstDay), [expense]);
+  const versionSeven = fixture(t, fixtureDirectory(t));
+  await versionSeven.restoreJson(JSON.stringify({ ...current, version: 7 }));
+  assert.deepEqual(await versionSeven.money.readMonthlyBudget(month), { limit: 12345, spent: expense.satang });
+});
+
+test('restores imported expense names and their duplicate safeguards', async (t) => {
+  const source = fixture(t, fixtureDirectory(t));
+  const slip = { ...expense, id: `slip:${'a'.repeat(64)}`, name: 'อาหาร\0กลางวัน' };
+  await source.money.addSlipExpenses([slip]);
+  const exported = await source.exportJson();
+  const target = fixture(t, fixtureDirectory(t), { truncateTextBindings: true });
+  await target.restoreJson(exported);
+  assert.deepEqual(await target.money.list(firstDay), [slip]);
+  assert.deepEqual(await target.money.existingSlipIds([slip.id]), new Set([slip.id]));
+  assert.equal(await target.money.addSlipExpenses([{ ...slip, satang: 1 }]), 0);
+  assert.equal(await target.exportJson(), exported);
 });
 
 test('refuses current and legacy backups when a monthly limit is the only saved record', async (t) => {

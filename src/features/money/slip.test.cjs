@@ -1,0 +1,37 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { parseSlipText, reviewSlip, slipExpense } = require('./slip.ts');
+
+test('uses LINE MAN and 87 THB from a slip with zero fee and no note', () => {
+  const text = 'Transfer successful\n0 LINE MAN (QR by Demo Bank)\nAmount: 87.00 THB\nFee: 0.00 THB\nNote: —';
+  assert.deepEqual(parseSlipText(text), { note: '', recipient: 'LINE MAN', amount: '87.00' });
+  assert.equal(reviewSlip(`slip:${'a'.repeat(64)}`, text).name, 'LINE MAN');
+});
+
+test('uses Thai and English notes ahead of the named recipient and keeps fees separate', () => {
+  const id = `slip:${'b'.repeat(64)}`;
+  const thai = 'ผู้รับเงิน: ร้านตัวอย่าง\nจำนวนเงิน: ๑,๒๓๔.๕๐ บาท ค่าธรรมเนียม: ๑๐.๐๐ บาท\nบันทึกช่วยจํา: อาหารกลางวัน';
+  const review = reviewSlip(id, thai);
+  assert.deepEqual(review, { id, name: 'อาหารกลางวัน', recipient: 'ร้านตัวอย่าง', amount: '1234.50', category: '', warning: undefined });
+  const english = 'Paid to\nDemo Café\nAmount paid\n120.00 THB\nTransfer fee: 5.00 THB\nMemo: Lunch with a friend';
+  assert.deepEqual(parseSlipText(english), { recipient: 'Demo Café', note: 'Lunch with a friend', amount: '120.00' });
+});
+
+test('leaves ambiguous amounts, fee-only text and unreadable details for manual review', () => {
+  for (const text of ['Amount: 10.00\nAmount: 20.00', 'Fee: 5.00 THB', 'Fee:\n5.00 THB', 'Total: 125.00 THB',
+    'Amount: unreadable\n100.00 THB', 'Amount: 1,23.45', 'Seller and 45.00 in unrelated text']) {
+    assert.equal(parseSlipText(text).amount, '', text);
+  }
+  const id = `slip:${'c'.repeat(64)}`;
+  const unreadable = reviewSlip(id, null);
+  assert.equal(unreadable.name, '');
+  assert.equal(unreadable.amount, '');
+  assert.match(unreadable.warning, /manually/);
+  assert.throws(() => slipExpense(unreadable, '2027-01-01'), /positive THB/);
+  assert.throws(() => slipExpense({ ...unreadable, name: 'Demo', amount: '87' }, '2027-01-01'), /category/i);
+  assert.throws(() => slipExpense({ ...unreadable, category: 'Food', amount: '87' }, '2027-01-01'), /expense name/i);
+  assert.deepEqual(slipExpense({ ...unreadable, name: ' Demo ', category: ' Food ', amount: '87' }, '2027-01-01'), {
+    id, name: 'Demo', category: 'Food', dateKey: '2027-01-01', satang: 8700, kind: 'expense',
+  });
+});
