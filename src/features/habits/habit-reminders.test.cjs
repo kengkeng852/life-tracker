@@ -71,6 +71,62 @@ test('only a reminder actually queued before its due time suppresses reschedulin
   assert.equal(scheduledToday(), undefined);
 });
 
+test('refresh preserves a late native reminder and permits replacement after cancellation', async () => {
+  let settings = null;
+  const scheduled = new Map();
+  const now = new Date(2026, 11, 31, 7, 59);
+  const daily = { id: 'daily', archived: false, schedule: [{ from: '2026-01-01', weekdayMask: 127 }] };
+  let habits = [daily];
+  let allowed = true;
+  let failCancel = false;
+  const service = createHabitReminderService({
+    supported: true,
+    now: () => now,
+    readSettings: async () => settings,
+    saveSettings: async (next) => { settings = next; },
+    readHabits: async () => habits,
+    permission: async () => allowed,
+    list: async () => [...scheduled.keys()],
+    cancel: async (id) => {
+      if (failCancel) throw new Error('Cancellation failed');
+      scheduled.delete(id);
+    },
+    schedule: async (id, date) => { scheduled.set(id, date); },
+  });
+  const scheduledToday = () => [...scheduled.values()]
+    .filter((date) => localDateKey(date) === localDateKey(now))
+    .map((date) => date.getHours());
+  await service.setTime('08:00');
+  now.setHours(8, 1);
+  await service.refresh();
+  assert.deepEqual(scheduledToday(), [8]);
+  assert.equal(service.getSnapshot().skippedDate, null);
+
+  failCancel = true;
+  await service.setTime('09:00');
+  assert.equal(service.getSnapshot().phase, 'error');
+  assert.deepEqual(scheduledToday(), [8]);
+  failCancel = false;
+  await service.refresh();
+  assert.deepEqual(scheduledToday(), [9]);
+
+  now.setHours(9, 1);
+  habits = [{ ...daily, archived: true }];
+  await service.refresh();
+  assert.deepEqual(scheduledToday(), []);
+  assert.equal(service.getSnapshot().skippedDate, null);
+  habits = [daily];
+  await service.setTime('10:00');
+  assert.deepEqual(scheduledToday(), [10]);
+
+  now.setHours(10, 1);
+  allowed = false;
+  await service.refresh();
+  assert.deepEqual(scheduledToday(), []);
+  assert.equal(service.getSnapshot().phase, 'blocked');
+  assert.equal(service.getSnapshot().skippedDate, null);
+});
+
 test('permission denial stays off, then refresh, reschedule and archive reconcile only owned notifications', async () => {
   const now = new Date(2026, 11, 31, 7);
   let settings = null;
@@ -113,6 +169,7 @@ test('permission denial stays off, then refresh, reschedule and archive reconcil
   assert.equal(ours().length, 35);
   assert.ok(ours().every((date) => date.getHours() === 9 && date.getMinutes() === 15));
   now.setHours(10);
+  for (const [id, date] of scheduled) if (date <= now) scheduled.delete(id);
   await service.setTime('10:30');
   await service.refresh();
   assert.equal(ours().length, 34);

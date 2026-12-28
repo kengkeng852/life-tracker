@@ -26,7 +26,7 @@ export function isHabitReminderTime(time: string) {
   return /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(time);
 }
 
-export function habitReminderDates(habits: readonly Habit[], time: string, now: Date, skippedDate?: string | null) {
+function scheduledReminderDates(habits: readonly Habit[], time: string, now: Date, skippedDate?: string | null) {
   if (!isHabitReminderTime(time)) return [];
   const [hour, minute] = time.split(':').map(Number);
   const dates = new Map<string, Date>();
@@ -36,11 +36,15 @@ export function habitReminderDates(habits: readonly Habit[], time: string, now: 
     if (key === skippedDate || !habits.some((habit) => !habit.archived && (habitScheduleMask(habit, key) & (1 << date.getDay())))) continue;
     date.setHours(hour, minute, 0, 0);
     // A skipped local clock time during a daylight-saving jump has no matching trigger.
-    if (date > now && date.getHours() === hour && date.getMinutes() === minute && localDateKey(date) === key) {
+    if (date.getHours() === hour && date.getMinutes() === minute && localDateKey(date) === key) {
       dates.set(key, date);
     }
   }
   return [...dates.values()];
+}
+
+export function habitReminderDates(habits: readonly Habit[], time: string, now: Date, skippedDate?: string | null) {
+  return scheduledReminderDates(habits, time, now, skippedDate).filter((date) => date > now);
 }
 
 export function createHabitReminderService(device: ReminderDevice) {
@@ -55,18 +59,23 @@ export function createHabitReminderService(device: ReminderDevice) {
   }
 
   async function reconcile(settings: ReminderSettings, hasPermission: boolean) {
-    const pending = new Set((await device.list()).filter((id) => id.startsWith(habitReminderPrefix)));
     const habits = settings.time && hasPermission ? await device.readHabits() : [];
+    const pending = new Set((await device.list()).filter((id) => id.startsWith(habitReminderPrefix)));
     const now = device.now();
     const today = localDateKey(now);
-    // The OS can remove due notifications from its pending list while the app is closed.
-    const alreadyDue = [...settings.queuedIds, ...pending].some((id) => {
+    // Only an elapsed reminder missing from the native queue may already have fired.
+    const mayHaveFired = settings.queuedIds.some((id) => {
       const date = new Date(Number(id.slice(habitReminderPrefix.length)));
-      return date <= now && localDateKey(date) === today;
+      return !pending.has(id) && date <= now && localDateKey(date) === today;
     });
-    const skippedDate = alreadyDue || settings.skippedDate === today ? today : null;
-    const dates = settings.time ? habitReminderDates(habits, settings.time, now, skippedDate) : [];
-    const wanted = new Map(dates.map((date) => [`${habitReminderPrefix}${date.getTime()}`, date]));
+    const skippedDate = mayHaveFired || settings.skippedDate === today ? today : null;
+    const dates = settings.time && hasPermission ? scheduledReminderDates(habits, settings.time, now, skippedDate) : [];
+    const wanted = new Map<string, Date>();
+    for (const date of dates) {
+      const id = `${habitReminderPrefix}${date.getTime()}`;
+      // Inexact native alarms may still be pending after the requested time.
+      if (date > now || pending.has(id)) wanted.set(id, date);
+    }
 
     try {
       for (const id of pending) {
