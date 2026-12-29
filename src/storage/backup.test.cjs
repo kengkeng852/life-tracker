@@ -17,6 +17,7 @@ const { createPrivateSync } = require('./private-sync.ts');
 const { defaultTargets } = require('../features/nutrition/targets.ts');
 const { catalogMeal, findThaiFoods } = require('../features/nutrition/thai-foods.ts');
 const { localDateKey } = require('../dates/local-date.ts');
+const { addEntry, parseEntry } = require('../../dashboard/lib/money-sync.ts');
 
 function fixture(t, directory, { truncateTextBindings = false } = {}) {
   const connections = [];
@@ -817,6 +818,7 @@ function mockSyncRemote() {
     pushCount: 0,
     pullCount: 0,
     sections,
+    operations,
     async pull(known) {
       this.pullCount++;
       return [...sections].filter(([section, version]) => version.revision > (known[section] ?? 0))
@@ -838,6 +840,31 @@ function mockSyncRemote() {
     },
   };
 }
+
+test('an exact dashboard Money entry syncs into mobile storage and survives a backup restore', async (t) => {
+  const device = fixture(t, fixtureDirectory(t));
+  const restored = fixture(t, fixtureDirectory(t));
+  const remote = mockSyncRemote();
+  const desktopDraft = parseEntry({
+    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    date: '2026-12-29', kind: 'expense', category: 'Food', amount: '13.07', name: 'Sample lunch',
+  });
+
+  await device.money.setMonthlyLimit('2026-12', 250_001);
+  await device.sync.setEnabled(remote, true);
+  await device.sync.sync(remote, () => {});
+  await addEntry({
+    read: async () => remote.sections.get('money') ?? null,
+    receipt: async (id) => remote.operations.get(id)?.revision ?? null,
+    push: (baseRevision, id, payload) => remote.push('money', { baseRevision, id, payload }),
+  }, desktopDraft);
+  await device.sync.sync(remote, (areas) => assert.deepEqual(areas, ['money']));
+
+  assert.deepEqual(await device.money.list('2026-12-29'), [desktopDraft]);
+  await restored.restoreJson(await device.exportJson());
+  assert.deepEqual(await restored.money.list('2026-12-29'), [desktopDraft]);
+  assert.deepEqual(await restored.money.readMonthlyBudget('2026-12'), { limit: 250_001, spent: 1307 });
+});
 
 test('private sync starts disabled, retains an uncertain upload across reopen, and syncs only changed sections', async (t) => {
   const directory = fixtureDirectory(t);

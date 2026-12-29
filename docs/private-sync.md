@@ -8,7 +8,7 @@ While syncing or applying a cloud version, the app shows a progress screen. A do
 
 ## Configure a disposable project
 
-1. Start a local Supabase development stack and apply both SQL files in `supabase/migrations/` in filename order. You can also apply them to a disposable test project after reviewing their contents.
+1. Start a local Supabase development stack and apply the SQL files in `supabase/migrations/` in filename order. You can also apply them to a disposable test project after reviewing their contents.
 2. Enable email and password sign-in. Turn off public signup and anonymous sign-in. Create and confirm an owner account in Supabase Auth. Copy its user UUID.
 3. From a trusted SQL editor, set the single sync owner. Replace the placeholder with the UUID from step 2.
 
@@ -20,7 +20,7 @@ While syncing or applying a cloud version, the app shows a progress screen. A do
 4. Copy `.env.example` to `.env.local`. Enter the project origin and its `sb_publishable_…` key. Restart Expo after changing the environment. Keep account credentials in Supabase Auth and enter them into the app's sign-in form. Use the publishable key with the mobile app and any owner-scoped dashboard.
 5. In the app, use **Check cloud connection** to verify the deployment and sign in as the owner. Enable sync and test with fictional records. A second installation signed in as that owner can download those records after it enables sync too.
 
-Dashboard queries can read `public.kengy_sync_sections` with the owner's Auth session. RLS scopes reads to the provisioned owner. The table exposes one latest version 9 JSON payload per area. Keep `kengy_private` out of the exposed Data API schemas.
+The [desktop dashboard](../dashboard/README.md) reads the latest version 9 Money payload from `public.kengy_sync_sections` with the owner's Auth session. It uses the same revision-checked write RPC as mobile. An owner-only receipt RPC lets the dashboard confirm a retried save even after another device removes the entry. Keep `kengy_private` out of the exposed Data API schemas.
 
 ## Verify without a hosted project
 
