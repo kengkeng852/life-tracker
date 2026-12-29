@@ -4,6 +4,7 @@ import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, St
 import { localAppointments } from '../../storage/local-appointments';
 import { localTasks } from '../../storage/local-tasks';
 import type { palettes } from '../../theme/palette';
+import { useSyncEdit } from '../backup/restore-context';
 import { type Appointment, type AppointmentDraft, appointmentTitleLimit, normalizeAppointment } from './appointment';
 import { type PlannerTask, type TaskVisibility, normalizeChecklist, normalizeTask, officeMorningTasks,
   oneTimeConversionError, taskTitleLimit, taskVisibilityLabels, taskWeekdayOrder, taskWeekdays, workweekMask } from './task';
@@ -17,6 +18,7 @@ type Props = {
 };
 
 export function PlannerItemEditor({ selection, dateKey, colors, onClose, onSaved }: Props) {
+  useSyncEdit('planner', true);
   const { kind, item } = selection;
   const isChecklist = kind === 'preset';
   const itemName = isChecklist ? 'checklist' : kind;

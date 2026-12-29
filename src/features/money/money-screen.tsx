@@ -1,12 +1,12 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useContext, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
 import { localDateKey } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { localMoney } from '../../storage/local-money';
 import { palettes } from '../../theme/palette';
-import { RestoreContext } from '../backup/restore-context';
+import { useStorageRevision, useSyncEdit } from '../backup/restore-context';
 import { moneyPeriod, periodOptions, summarizeMoney, type MonthlyBudget, type Period } from './money-period';
 import { SlipImport } from './slip-import';
 import { formatBaht, moneyCategoryLimit, moneyNameLimit, parseBaht, validateTransaction, type Transaction, type TransactionKind } from './transaction';
@@ -38,7 +38,8 @@ export function MoneyScreen() {
   const [importing, setImporting] = useState(false);
   const [importNotice, setImportNotice] = useState('');
   const [refresh, setRefresh] = useState(0);
-  const { revision } = useContext(RestoreContext);
+  const revision = useStorageRevision('money');
+  useSyncEdit('money', draft !== null || limitDraft !== null || saving || importing);
   const key = `${start}/${end}/${refresh}/${revision}`;
   const month = date.slice(0, 7);
   const budgetKey = `${month}/${refresh}/${revision}`;

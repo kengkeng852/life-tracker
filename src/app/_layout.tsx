@@ -2,8 +2,8 @@ import { router, Tabs, usePathname } from 'expo-router';
 import { BottomTabBar } from 'expo-router/js-tabs';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Modal, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RestoreContext } from '../features/backup/restore-context';
@@ -12,6 +12,7 @@ import { WeekReviewContext, type WeekReviewRequest } from '../features/habits/we
 import { MoreDrawer } from '../features/more/more-drawer';
 import { createMoreSwipeResponder } from '../features/more/more-swipe-responder';
 import { localNutrition } from '../storage/local-nutrition';
+import { SyncDraftOpenError, type SyncSection } from '../storage/private-sync';
 import { palettes } from '../theme/palette';
 
 export default function RootLayout() {
@@ -19,6 +20,9 @@ export default function RootLayout() {
   const colors = dark ? palettes.graphite : palettes.ink;
   const navigationTheme = dark ? DarkTheme : DefaultTheme;
   const [revision, setRevision] = useState(0);
+  const [synced, setSynced] = useState<Partial<Record<SyncSection, number>>>({});
+  const [syncBlocking, setSyncBlocking] = useState(false);
+  const openEdits = useRef(new Map<symbol, SyncSection>());
   const [moreOpen, setMoreOpen] = useState(false);
   const [reviewRequest, setReviewRequest] = useState<WeekReviewRequest | null>(null);
   const pathname = usePathname();
@@ -34,11 +38,31 @@ export default function RootLayout() {
       if (state === 'active') void localHabitReminders.refresh();
     });
     return () => subscription.remove();
-  }, [revision]);
+  }, [revision, synced.habits]);
 
   function onRestored() {
     setRevision((value) => value + 1);
   }
+
+  function onSynced(sections: readonly SyncSection[]) {
+    setSynced((previous) => {
+      const next = { ...previous };
+      for (const section of sections) next[section] = (next[section] ?? 0) + 1;
+      return next;
+    });
+  }
+
+  function beforeSyncApply(sections: readonly SyncSection[]) {
+    if ([...openEdits.current.values()].some((section) => sections.includes(section))) {
+      throw new SyncDraftOpenError('Finish or discard your open edits before applying the cloud version.');
+    }
+  }
+
+  const registerEdit = useCallback((section: SyncSection) => {
+    const id = Symbol();
+    openEdits.current.set(id, section);
+    return () => { openEdits.current.delete(id); };
+  }, []);
 
   function openWeekReview() {
     setReviewRequest({ onOpened: () => setReviewRequest(null) });
@@ -57,11 +81,13 @@ export default function RootLayout() {
         text: colors.text,
       },
     }}>
-      <RestoreContext.Provider value={{ revision, onRestored }}>
+      <RestoreContext.Provider value={{ revision, synced, onRestored, onSynced, beforeSyncApply, setSyncBlocking, registerEdit }}>
         <WeekReviewContext.Provider value={reviewRequest}>
           <SafeAreaView edges={['top', 'left', 'right']} style={[styles.safeArea, { backgroundColor: colors.background }]}
-            accessibilityElementsHidden={moreOpen} importantForAccessibility={moreOpen ? 'no-hide-descendants' : 'auto'}
-            {...moreSwipe.panHandlers}>
+            accessibilityElementsHidden={moreOpen || syncBlocking}
+            importantForAccessibility={moreOpen || syncBlocking ? 'no-hide-descendants' : 'auto'}
+            pointerEvents={syncBlocking ? 'none' : 'auto'}
+            {...(syncBlocking ? {} : moreSwipe.panHandlers)}>
             <StatusBar style={dark ? 'light' : 'dark'} />
             <Tabs tabBar={(props) => (
               <View style={[styles.tabBar, { backgroundColor: colors.surface }]}>
@@ -100,6 +126,16 @@ export default function RootLayout() {
           </SafeAreaView>
         </WeekReviewContext.Provider>
         {moreOpen && <MoreDrawer colors={colors} onClose={() => setMoreOpen(false)} onOpenWeekReview={openWeekReview} />}
+        {syncBlocking && (
+          <Modal presentationStyle="fullScreen" onRequestClose={() => {}} testID="private-sync-progress">
+            <View accessibilityViewIsModal style={[styles.syncProgress, { backgroundColor: colors.background }]}>
+              <ActivityIndicator color={colors.text} />
+              <Text accessibilityLiveRegion="polite" style={[styles.tabLabel, { color: colors.text }]}>
+                Updating private cloud sync…
+              </Text>
+            </View>
+          </Modal>
+        )}
       </RestoreContext.Provider>
     </ThemeProvider>
   );
@@ -112,4 +148,5 @@ const styles = StyleSheet.create({
   moreTab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth },
   hiddenIcon: { display: 'none' },
   tabLabel: { fontSize: 15, textAlign: 'center' },
+  syncProgress: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20, gap: 12 },
 });

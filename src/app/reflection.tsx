@@ -1,9 +1,7 @@
-import { useContext } from 'react';
-
-import { RestoreContext } from '../features/backup/restore-context';
+import { useStorageRevision } from '../features/backup/restore-context';
 import { ReflectionScreen } from '../features/reflection/reflection-screen';
 
 export default function ReflectionRoute() {
-  const { revision } = useContext(RestoreContext);
+  const revision = useStorageRevision('reflections');
   return <ReflectionScreen key={revision} />;
 }

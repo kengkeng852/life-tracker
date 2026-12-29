@@ -4,6 +4,8 @@ Kengy keeps the working copy in SQLite. More → Backup offers a manual sync for
 
 Each changed area has its own cloud revision. An interrupted upload retries with the same operation ID, including after an app restart. Deleting a record changes the area's next revision. If two devices change the same area independently, open **Review versions** in Backup. Compare the device and cloud copies before choosing which version to keep. Backups imported from Files still require a clean installation.
 
+While syncing or applying a cloud version, the app shows a progress screen. A downloaded update refreshes only the screens that use that area. If an editor is open for that area, finish or discard the edit before applying the cloud version. Drafts in other areas remain open.
+
 ## Configure a disposable project
 
 1. Start a local Supabase development stack and apply both SQL files in `supabase/migrations/` in filename order. You can also apply them to a disposable test project after reviewing their contents.

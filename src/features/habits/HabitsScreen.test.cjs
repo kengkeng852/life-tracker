@@ -20,6 +20,7 @@ function appFixture() {
   };
   const { default: HabitsScreen } = loadComponent(require.resolve('./habits-screen.tsx'), {
     '../../dates/use-today': { useToday: () => new Date() },
+    '../backup/restore-context': { useSyncEdit: () => {} },
     'react-native': {
       Platform: { OS: 'ios' },
       Pressable: 'Pressable',

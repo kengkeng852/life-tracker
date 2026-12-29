@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
 import { localPrivateSync } from '../../storage/local-private-sync';
-import { SyncBindingError, SyncConflictChangedError, type SyncConflict, type SyncSection } from '../../storage/private-sync';
+import { SyncBindingError, SyncConflictChangedError, SyncDraftOpenError, type SyncConflict, type SyncSection } from '../../storage/private-sync';
 import { CloudSignInError, signInPrivateSync, type PrivateSyncSession } from '../../storage/supabase-private-sync';
 import { palettes } from '../../theme/palette';
+import { RestoreContext } from './restore-context';
 
 const sectionLabels: Record<SyncSection, string> = {
   habits: 'Habits', planner: 'Planner', notes: 'Notes',
@@ -36,11 +37,11 @@ function SyncButton({ label, onPress, disabled }: { label: string; onPress: () =
   );
 }
 
-export function PrivateSyncSettings({ disabled, onBusyChange, onApplied }: {
+export function PrivateSyncSettings({ disabled, onBusyChange }: {
   disabled: boolean;
   onBusyChange: (busy: boolean) => void;
-  onApplied: () => void;
 }) {
+  const { beforeSyncApply, onSynced, setSyncBlocking } = useContext(RestoreContext);
   const colors = useColorScheme() === 'dark' ? palettes.graphite : palettes.ink;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -63,16 +64,18 @@ export function PrivateSyncSettings({ disabled, onBusyChange, onApplied }: {
     return () => { mounted = false; };
   }, []);
 
-  async function run(label: string, work: () => Promise<Feedback>) {
+  async function run(label: string, work: () => Promise<Feedback>, canReplaceLocal = false) {
     if (running.current || disabled) return;
     running.current = true;
+    if (canReplaceLocal) setSyncBlocking(true);
     onBusyChange(true);
     setOperation(label);
     setFeedback(null);
     try {
       setFeedback(await work());
     } catch (error) {
-      const known = error instanceof CloudSignInError || error instanceof SyncBindingError || error instanceof SyncConflictChangedError;
+      const known = error instanceof CloudSignInError || error instanceof SyncBindingError
+        || error instanceof SyncConflictChangedError || error instanceof SyncDraftOpenError;
       setFeedback({
         error: true,
         text: known ? error.message : 'Could not finish cloud sync. Changes remain on this device. Try again.',
@@ -84,6 +87,7 @@ export function PrivateSyncSettings({ disabled, onBusyChange, onApplied }: {
         setFeedback({ text: 'Could not read sync settings. Try reopening Backup.', error: true });
       }
       running.current = false;
+      if (canReplaceLocal) setSyncBlocking(false);
       onBusyChange(false);
       setOperation(null);
     }
@@ -117,10 +121,10 @@ export function PrivateSyncSettings({ disabled, onBusyChange, onApplied }: {
           {status?.enabled ? (
             <>
               <SyncButton label="Sync now" disabled={locked} onPress={() => void run('Syncing…', async () => {
-                await localPrivateSync.sync(session, onApplied);
+                await localPrivateSync.sync(session, onSynced, beforeSyncApply);
                 const { conflicts } = await localPrivateSync.status();
                 return { text: conflicts.length ? 'Review the conflicting versions below.' : 'Cloud sync finished.' };
-              })} />
+              }, true)} />
               <SyncButton label="Pause sync" disabled={locked} onPress={() => void run('Pausing sync…', async () => {
                 await localPrivateSync.setEnabled(session, false);
                 return { text: 'Cloud sync paused.' };
@@ -173,10 +177,10 @@ export function PrivateSyncSettings({ disabled, onBusyChange, onApplied }: {
                     <SyncButton label="Cancel" disabled={locked} onPress={() => setResolution(null)} />
                     <SyncButton label="Confirm version" disabled={locked} onPress={() => void run('Saving choice…', async () => {
                       setResolution(null);
-                      await localPrivateSync.resolve(session, confirming.conflict, confirming.keep, onApplied);
+                      await localPrivateSync.resolve(session, confirming.conflict, confirming.keep, onSynced, beforeSyncApply);
                       setReviewed(null);
                       return { text: confirming.keep === 'device' ? 'Device version queued. Tap Sync now to upload it.' : 'Cloud version saved on this device.' };
-                    })} />
+                    }, confirming.keep === 'cloud')} />
                   </>
                 ) : (
                   <>

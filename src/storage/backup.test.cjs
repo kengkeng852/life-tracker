@@ -916,6 +916,43 @@ test('cloud changes made during a pull preserve the concurrent device edit and r
   assert.deepEqual((await second.sync.status()).conflicts, []);
 });
 
+test('an open editor can defer a cloud replacement during sync or confirmed conflict resolution', async (t) => {
+  const remote = mockSyncRemote();
+  const source = fixture(t, fixtureDirectory(t));
+  const target = fixture(t, fixtureDirectory(t));
+  const applied = [];
+  const onApplied = (sections) => applied.push(sections);
+  const protectDraft = (sections) => {
+    assert.deepEqual(sections, ['reflections']);
+    throw new Error('Finish editing first.');
+  };
+  await source.sync.setEnabled(remote, true);
+  await source.reflections.saveMood(firstDay, 'good');
+  await source.sync.sync(remote, () => {});
+  await target.sync.setEnabled(remote, true);
+
+  const before = await target.exportJson();
+  await assert.rejects(target.sync.sync(remote, onApplied, protectDraft), /Finish editing first/);
+  assert.equal(await target.exportJson(), before);
+  assert.deepEqual(applied, []);
+  await target.sync.sync(remote, onApplied);
+  assert.deepEqual(applied, [['reflections']]);
+  assert.deepEqual(await target.reflections.read(firstDay), { mood: 'good', text: null });
+
+  await source.reflections.remove(firstDay);
+  await source.sync.sync(remote, () => {});
+  await target.reflections.saveText(firstDay, 'Kept on this device');
+  await target.sync.sync(remote, onApplied);
+  const { conflicts: [conflict] } = await target.sync.status();
+  await assert.rejects(target.sync.resolve(remote, conflict, 'cloud', onApplied, protectDraft), /Finish editing first/);
+  assert.deepEqual((await target.sync.status()).conflicts, [conflict]);
+  assert.deepEqual(await target.reflections.read(firstDay), { mood: 'good', text: 'Kept on this device' });
+  assert.deepEqual(applied, [['reflections']]);
+  await target.sync.resolve(remote, conflict, 'cloud', onApplied);
+  assert.equal(await target.reflections.read(firstDay), null);
+  assert.deepEqual(applied, [['reflections'], ['reflections']]);
+});
+
 test('a rejected cloud write pulls the winning revision and a kept device version stays queued while paused', async (t) => {
   const remote = mockSyncRemote();
   const source = fixture(t, fixtureDirectory(t));

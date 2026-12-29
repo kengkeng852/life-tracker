@@ -1,5 +1,5 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useContext, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
@@ -8,7 +8,7 @@ import { configuredNutritionPresets, localNutrition } from '../../storage/local-
 import { localCheckIns } from '../../storage/localCheckIns';
 import { NutritionNameConflictError } from '../../storage/nutrition-storage';
 import { palettes } from '../../theme/palette';
-import { RestoreContext } from '../backup/restore-context';
+import { useStorageRevision, useSyncEdit } from '../backup/restore-context';
 import { MaintenanceEstimator } from './maintenance-estimator';
 import {
   formatNutrient, normalizeIngredient, normalizeMeal, nutrientLabels, readDecimal, readNutrients, recipeNutrients, sourceAfterEdit, sumNutrients, weighIngredient,
@@ -55,7 +55,7 @@ export function NutritionScreen() {
   const todayKey = localDateKey(today);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const dateKey = selectedDay ?? todayKey;
-  const { revision } = useContext(RestoreContext);
+  const revision = useStorageRevision('nutrition', 'habits');
   const [refresh, setRefresh] = useState(0);
   const [meals, setMeals] = useState<MealEntry[]>([]);
   const [favorites, setFavorites] = useState<MealEntry[]>([]);
@@ -88,6 +88,7 @@ export function NutritionScreen() {
   const pending = useRef<PendingCreate | null>(null);
   const unconfirmedMode = useRef<DatedMode | null>(null);
   const [captureDate, setCaptureDate] = useState(dateKey);
+  useSyncEdit('nutrition', editor !== null || saving || retryingCreate);
   const request = `${dateKey}/${revision}/${refresh}`;
   const loading = request !== loadedRequest;
   const chosenIngredient = ingredients.find((ingredient) => ingredient.id === ingredientId) ?? ingredients[0];

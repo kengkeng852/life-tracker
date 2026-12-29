@@ -2568,7 +2568,10 @@ test('Backup waits for explicit opt-in and Sync now, then asks before replacing 
   jest.mocked(localPrivateSync.sync).mockImplementationOnce(async () => {
     status.mockResolvedValue({ enabled: true, conflicts: [conflict] });
   });
+  let finishResolution!: () => void;
+  const pendingResolution = new Promise<void>((resolve) => { finishResolution = resolve; });
   jest.mocked(localPrivateSync.resolve).mockImplementationOnce(async () => {
+    await pendingResolution;
     status.mockResolvedValue({ enabled: true, conflicts: [] });
   });
   try {
@@ -2586,7 +2589,7 @@ test('Backup waits for explicit opt-in and Sync now, then asks before replacing 
     expect(localPrivateSync.setEnabled).toHaveBeenCalledWith(session, true);
     expect(localPrivateSync.sync).not.toHaveBeenCalled();
     await user.press(await screen.findByRole('button', { name: 'Sync now' }));
-    expect(localPrivateSync.sync).toHaveBeenCalledWith(session, expect.any(Function));
+    expect(localPrivateSync.sync).toHaveBeenCalledWith(session, expect.any(Function), expect.any(Function));
     await user.press(await screen.findByRole('button', { name: 'Review Notes versions' }));
     await press('Keep cloud version');
     expect(localPrivateSync.resolve).not.toHaveBeenCalled();
@@ -2594,10 +2597,74 @@ test('Backup waits for explicit opt-in and Sync now, then asks before replacing 
     expect(localPrivateSync.resolve).not.toHaveBeenCalled();
     await press('Keep cloud version');
     await press('Confirm version');
-    expect(localPrivateSync.resolve).toHaveBeenCalledWith(session, conflict, 'cloud', expect.any(Function));
+    expect(localPrivateSync.resolve).toHaveBeenCalledWith(session, conflict, 'cloud', expect.any(Function), expect.any(Function));
+    await fireEvent(screen.getByTestId('private-sync-progress'), 'requestClose');
+    expect(screen.getByText('Updating private cloud sync…')).toBeOnTheScreen();
+    expect(screen).toHavePathname('/backup');
+    await act(async () => finishResolution());
     expect(await screen.findByText('Cloud version saved on this device.')).toBeOnTheScreen();
   } finally {
+    await act(async () => finishResolution());
     configured.mockReturnValue(false);
+  }
+});
+
+test.each(['notes', 'reflections'] as const)('a pending %s cloud update protects the app and an open Reflection draft', async (section) => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 1, 12) });
+  mockReflectionRows.set('2027-01-01', { mood: 'good', text: null });
+  jest.mocked(hasCloudConfig).mockReturnValue(true);
+  jest.mocked(signInPrivateSync).mockResolvedValueOnce({
+    endpoint: 'https://sync.example.invalid', owner: 'synthetic-owner',
+    pull: jest.fn(async () => []), push: jest.fn(async () => 1), signOut: jest.fn(async () => true),
+  });
+  jest.mocked(localPrivateSync.status).mockResolvedValue({ enabled: true, conflicts: [] });
+  let finishPull!: () => void;
+  const pendingPull = new Promise<void>((resolve) => { finishPull = resolve; });
+  jest.mocked(localPrivateSync.sync).mockImplementationOnce(async (_, onApplied, beforeApply) => {
+    await pendingPull;
+    beforeApply?.([section]);
+    if (section === 'reflections') throw new Error('The open Reflection draft should have blocked replacement.');
+    mockNoteRows.set('cloud-note', {
+      id: 'cloud-note', text: 'Note from the cloud', folderId: null, dateKey: '2027-01-01', createdAt: Date.now(),
+    });
+    onApplied([section]);
+  });
+
+  try {
+    await renderRouter('./src/app', { initialUrl: '/notes' });
+    const user = userEvent.setup();
+    const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+    const openMore = async (name: string) => { await press('More'); await press(name); };
+    expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
+    await openMore('Reflection');
+    await press('Add reflection');
+    await user.type(screen.getByLabelText('Reflection (optional)'), 'Still working on this');
+    await openMore('Backup');
+    await fireEvent.changeText(screen.getByLabelText('Owner email'), 'owner@example.invalid');
+    await fireEvent.changeText(screen.getByLabelText('Owner password'), 'synthetic-test-password');
+    await press('Sign in to private sync');
+    await press('Sync now');
+
+    expect(screen.getByText('Updating private cloud sync…')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Habits' })).toBeNull();
+    if (section === 'notes') {
+      await testRouter.navigate('/notes');
+      expect(screen.queryByRole('button', { name: 'New note' })).toBeNull();
+    }
+    await act(async () => finishPull());
+    if (section === 'notes') {
+      expect(await screen.findByRole('button', { name: 'Edit Note from the cloud' })).toBeOnTheScreen();
+    } else {
+      expect(screen.getByRole('alert')).toHaveTextContent('Finish or discard your open edits before applying the cloud version.');
+    }
+    await openMore('Reflection');
+    expect(screen.getByLabelText('Reflection (optional)')).toHaveDisplayValue('Still working on this');
+    await press('Save reflection');
+    expect(await screen.findByText('Still working on this')).toBeOnTheScreen();
+  } finally {
+    await act(async () => finishPull());
+    jest.mocked(hasCloudConfig).mockReturnValue(false);
   }
 });
 

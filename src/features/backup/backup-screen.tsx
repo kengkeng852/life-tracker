@@ -138,7 +138,7 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
           {feedback.text}
         </Text>
       )}
-      {hasCloudConfig() && <PrivateSyncSettings disabled={operation !== null} onBusyChange={setCloudBusy} onApplied={onRestored} />}
+      {hasCloudConfig() && <PrivateSyncSettings disabled={operation !== null} onBusyChange={setCloudBusy} />}
     </ScrollView>
   );
 }

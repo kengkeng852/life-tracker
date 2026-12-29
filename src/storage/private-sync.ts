@@ -33,6 +33,9 @@ export type SyncRemote = Binding & {
 
 export class SyncBindingError extends Error {}
 export class SyncConflictChangedError extends Error {}
+export class SyncDraftOpenError extends Error {}
+
+type ApplyCallback = (sections: readonly SyncSection[]) => void;
 
 function checkBinding(state: SyncState | null, binding: Binding): asserts state is SyncState {
   if (!state?.enabled || state.endpoint !== binding.endpoint || state.owner !== binding.owner) {
@@ -91,7 +94,7 @@ export function createPrivateSync(store: SyncStore) {
     return stale;
   }
 
-  async function pull(remote: SyncRemote, onApplied: () => void) {
+  async function pull(remote: SyncRemote, onApplied: ApplyCallback, beforeApply?: ApplyCallback) {
     const known = await store.transaction(async ({ state }) => {
       checkBinding(state, remote);
       return Object.fromEntries(syncSections.map((section) => [section, state.sections[section]?.base?.revision ?? 0]));
@@ -119,6 +122,7 @@ export function createPrivateSync(store: SyncStore) {
       }
       const applied = syncSections.filter((section) => replacements[section] !== undefined);
       if (applied.length) {
+        beforeApply?.(applied);
         await replace(replacements);
         const installed = await read();
         for (const section of applied) {
@@ -126,19 +130,19 @@ export function createPrivateSync(store: SyncStore) {
         }
       }
       await save(state);
-      return applied.length > 0;
+      return applied;
     });
-    if (applied) onApplied();
+    if (applied.length) onApplied(applied);
   }
 
   let running = false;
-  async function sync(remote: SyncRemote, onApplied: () => void) {
+  async function sync(remote: SyncRemote, onApplied: ApplyCallback, beforeApply?: ApplyCallback) {
     if (running) throw new Error('Cloud sync is already running.');
     running = true;
     try {
       // Replay uncertain uploads before reading revisions from other devices.
       await pushPending(remote);
-      await pull(remote, onApplied);
+      await pull(remote, onApplied, beforeApply);
       await store.transaction(async ({ state, save, read, newId }) => {
         checkBinding(state, remote);
         const local = await read();
@@ -152,13 +156,14 @@ export function createPrivateSync(store: SyncStore) {
         await save(state);
       });
       // A rejected upload raced a second device after the first pull.
-      if (await pushPending(remote)) await pull(remote, onApplied);
+      if (await pushPending(remote)) await pull(remote, onApplied, beforeApply);
     } finally {
       running = false;
     }
   }
 
-  async function resolve(binding: Binding, compared: SyncConflict, keep: 'device' | 'cloud', onApplied: () => void) {
+  async function resolve(binding: Binding, compared: SyncConflict, keep: 'device' | 'cloud',
+    onApplied: ApplyCallback, beforeApply?: ApplyCallback) {
     await store.transaction(async ({ state, save, read, replace, newId }) => {
       checkBinding(state, binding);
       const local = await read();
@@ -172,13 +177,14 @@ export function createPrivateSync(store: SyncStore) {
         version.base = cloud;
         version.pending = { id: await newId(), baseRevision: cloud.revision, payload: device };
       } else {
+        beforeApply?.([section]);
         await replace({ [section]: cloud.payload });
         version.base = { revision: cloud.revision, payload: (await read())[section].payload };
       }
       delete version.conflict;
       await save(state);
     });
-    if (keep === 'cloud') onApplied();
+    if (keep === 'cloud') onApplied([compared.section]);
   }
 
   return { setEnabled, status, sync, resolve };

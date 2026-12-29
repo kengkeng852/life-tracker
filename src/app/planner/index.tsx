@@ -1,9 +1,7 @@
-import { useContext } from 'react';
-
-import { RestoreContext } from '../../features/backup/restore-context';
+import { useStorageRevision } from '../../features/backup/restore-context';
 import PlannerScreen from '../../features/planner/planner-screen';
 
 export default function PlannerRoute() {
-  const { revision } = useContext(RestoreContext);
+  const revision = useStorageRevision('planner');
   return <PlannerScreen key={revision} />;
 }
