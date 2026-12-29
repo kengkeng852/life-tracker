@@ -55,7 +55,8 @@ export function NutritionScreen() {
   const todayKey = localDateKey(today);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const dateKey = selectedDay ?? todayKey;
-  const revision = useStorageRevision('nutrition', 'habits');
+  const restoreRevision = useStorageRevision();
+  const dataRevision = useStorageRevision('nutrition', 'habits');
   const [refresh, setRefresh] = useState(0);
   const [meals, setMeals] = useState<MealEntry[]>([]);
   const [favorites, setFavorites] = useState<MealEntry[]>([]);
@@ -89,7 +90,7 @@ export function NutritionScreen() {
   const unconfirmedMode = useRef<DatedMode | null>(null);
   const [captureDate, setCaptureDate] = useState(dateKey);
   useSyncEdit('nutrition', editor !== null || saving || retryingCreate);
-  const request = `${dateKey}/${revision}/${refresh}`;
+  const request = `${dateKey}/${dataRevision}/${refresh}`;
   const loading = request !== loadedRequest;
   const chosenIngredient = ingredients.find((ingredient) => ingredient.id === ingredientId) ?? ingredients[0];
 
@@ -414,7 +415,8 @@ export function NutritionScreen() {
       })}
       <Action {...actionProps} label="Save targets" primary onPress={saveTargets} />
     </>}
-    {editor === 'estimate' && <MaintenanceEstimator key={revision} previous={readTargetDraft(targetDraft)} colors={colors} onApply={applyEstimatedPresets} />}
+    {editor === 'estimate' && <MaintenanceEstimator key={restoreRevision} previous={readTargetDraft(targetDraft)} colors={colors}
+      onApply={applyEstimatedPresets} />}
     {editor === 'favorites' && <>
       <Text style={{ color: colors.muted }}>{captureDate}</Text>
       <Action {...actionProps} label="Browse Thai foods" onPress={() => { setError(''); setEditor('catalog'); }} />

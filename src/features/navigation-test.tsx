@@ -2668,6 +2668,53 @@ test.each(['notes', 'reflections'] as const)('a pending %s cloud update protects
   }
 });
 
+test('a Habits cloud update preserves the Nutrition estimator and refreshes lifting data', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 1, 12) });
+  const configured = jest.mocked(hasCloudConfig);
+  configured.mockReturnValue(true);
+  jest.mocked(signInPrivateSync).mockResolvedValueOnce({
+    endpoint: 'https://sync.example.invalid', owner: 'synthetic-owner',
+    pull: jest.fn(async () => []), push: jest.fn(async () => 1), signOut: jest.fn(async () => true),
+  });
+  jest.mocked(localPrivateSync.status).mockResolvedValue({ enabled: true, conflicts: [] });
+  jest.mocked(localPrivateSync.sync).mockImplementationOnce(async (_, onApplied, beforeApply) => {
+    beforeApply?.(['habits']);
+    mockSavedCheckIns = new Map([['2027-01-01', new Set(['lifting'])]]);
+    onApplied(['habits']);
+  });
+
+  try {
+    await renderRouter('./src/app', { initialUrl: '/nutrition' });
+    const user = userEvent.setup();
+    const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+    const enter = (label: string, value: string) => fireEvent.changeText(screen.getByLabelText(label), value);
+    expect(screen.queryByText('Lifting logged in Habits')).toBeNull();
+    await press('Targets');
+    await press('Estimate maintenance');
+    await enter('Age (years)', '37');
+    await enter('Height (cm)', '172');
+    await user.press(screen.getByRole('radio', { name: 'Female' }));
+
+    await press('More');
+    await press('Backup');
+    await enter('Owner email', 'owner@example.invalid');
+    await enter('Owner password', 'synthetic-test-password');
+    await press('Sign in to private sync');
+    await press('Sync now');
+    expect(await screen.findByText('Cloud sync finished.')).toBeOnTheScreen();
+    await press('Nutrition');
+
+    expect(screen.getByLabelText('Age (years)')).toHaveDisplayValue('37');
+    expect(screen.getByLabelText('Height (cm)')).toHaveDisplayValue('172');
+    expect(screen.getByRole('radio', { name: 'Female' })).toBeChecked();
+    await press('Cancel');
+    await press('Cancel');
+    expect(await screen.findByText('Lifting logged in Habits')).toBeOnTheScreen();
+  } finally {
+    configured.mockReturnValue(false);
+  }
+});
+
 function pickBackupOnce(json: string) {
   jest.mocked(getDocumentAsync).mockResolvedValueOnce({
     canceled: false,
