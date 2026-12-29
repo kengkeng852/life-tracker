@@ -12,7 +12,7 @@ import {
   isNutritionMode, isNutritionTargets, legacyBaseline,
   type LegacyNutritionTargets, type NutritionMode, type NutritionTargets, type TargetBaseline,
 } from '../features/nutrition/targets.ts';
-import { appointmentTitleLimit } from '../features/planner/appointment.ts';
+import { appointmentTimePattern, appointmentTitleLimit } from '../features/planner/appointment.ts';
 import { taskTitleLimit, taskVisibilityLabels, type TaskVisibility } from '../features/planner/task.ts';
 import { isMood } from '../features/reflection/mood.ts';
 import { reflectionTextLimit, type Reflection } from '../features/reflection/reflection.ts';
@@ -37,7 +37,7 @@ export type BackupV1 = {
       weekday_mask: number;
     }[];
     taskOccurrences: { task_id: string; date_key: string }[];
-    appointments: { id: string; title: string; date_key: string; time: string }[];
+    appointments: { id: string; title: string; date_key: string; time: string; end_time?: string }[];
   };
 };
 
@@ -131,9 +131,11 @@ async function readPlannerBackup(db: SnapshotDatabase, schema: 'main' | 'restore
       (SELECT json_group_array(json_object(
         'task_id', task_id, 'date_key', date_key
       ) ORDER BY task_id, date_key) FROM ${schema}.planner_task_occurrences) AS taskOccurrences,
-      (SELECT json_group_array(json_object(
-        'id', id, 'title', title, 'date_key', date_key, 'time', time
-      ) ORDER BY id) FROM ${schema}.planner_appointments) AS appointments,
+      (SELECT json_group_array(json(CASE WHEN end_time IS NULL THEN
+        json_object('id', id, 'title', title, 'date_key', date_key, 'time', time)
+      ELSE
+        json_object('id', id, 'title', title, 'date_key', date_key, 'time', time, 'end_time', end_time)
+      END) ORDER BY id) FROM ${schema}.planner_appointments) AS appointments,
       (SELECT json_group_array(json_object(
         'id', id, 'name', name, 'name_key', name_key
       ) ORDER BY id) FROM ${schema}.note_folders) AS folders,
@@ -210,7 +212,7 @@ export async function exportBackup(
   }
   await nutrition.prepareTargets();
   const plannerSnapshot = await readPlannerBackup(plannerDb);
-  const backup: BackupV9 = { version: 9, ...habitSnapshot, ...plannerSnapshot };
+  const backup = { version: plannerHasEnds(plannerSnapshot.planner) ? 10 : 9, ...habitSnapshot, ...plannerSnapshot };
   return JSON.stringify(backup);
 }
 
@@ -426,7 +428,8 @@ function parseBackup(json: string): BackupV9 {
     throw new InvalidBackupError('Invalid backup JSON.');
   }
   requireBackup(isRecord(value) && (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4
-    || value.version === 5 || value.version === 6 || value.version === 7 || value.version === 8 || value.version === 9), 'version');
+    || value.version === 5 || value.version === 6 || value.version === 7 || value.version === 8 || value.version === 9
+    || value.version === 10), 'version');
   if (value.version < 3) requireBackup(!Object.hasOwn(value, 'nutrition'), 'legacy nutrition section');
   if (value.version < 4) requireBackup(!Object.hasOwn(value, 'money'), 'legacy money section');
   if (value.version < 5) requireBackup(!Object.hasOwn(value, 'habitQuantities'), 'legacy habit quantities');
@@ -487,9 +490,12 @@ function parseBackup(json: string): BackupV9 {
   }
 
   const appointmentKeys = new Set<string>();
-  for (const { id, title, date_key, time } of backupRows(planner.appointments, 'appointments')) {
+  for (const { id, title, date_key, time, end_time } of backupRows(planner.appointments, 'appointments')) {
     requireBackup(isId(id) && isSavedText(title, appointmentTitleLimit) && isDate(date_key)
-      && typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time), 'appointment');
+      && typeof time === 'string' && appointmentTimePattern.test(time)
+      && (end_time === undefined || (value.version === 10 && typeof end_time === 'string'
+        && appointmentTimePattern.test(end_time) && end_time > time)),
+      'appointment');
     addKey(appointmentKeys, 'appointment', id);
   }
 
@@ -655,11 +661,19 @@ async function readSyncBackup(db: RestoreDatabase): Promise<BackupV9> {
   return { version: 9, ...await readHabitBackup(db), ...await readPlannerBackup(db, 'restore_planner') };
 }
 
+function plannerHasEnds(planner: BackupV9['planner']) {
+  return planner.appointments.some((appointment) => appointment.end_time !== undefined);
+}
+
 function snapshot(backup: BackupV9): LocalSnapshot {
   const { habits, habitQuantities, planner, notes, nutrition, money, reflections } = backup;
+  // Older clients require an appointment array. Fail their validation before they can drop end times.
+  const plannerPayload = plannerHasEnds(planner) ? {
+    ...planner, appointments: { version: 1, rows: planner.appointments },
+  } : planner;
   return {
     habits: { payload: JSON.stringify({ habits, habitQuantities }), pristine: isPristineHabits(backup) },
-    planner: { payload: JSON.stringify(planner), pristine: !planner.tasks.length && !planner.appointments.length },
+    planner: { payload: JSON.stringify(plannerPayload), pristine: !planner.tasks.length && !planner.appointments.length },
     notes: { payload: JSON.stringify(notes), pristine: !notes.folders.length && !notes.notes.length },
     nutrition: {
       payload: JSON.stringify(nutrition),
@@ -673,6 +687,7 @@ function snapshot(backup: BackupV9): LocalSnapshot {
 
 async function replaceSyncSections(db: RestoreDatabase, versions: Partial<Record<SyncSection, string>>) {
   const data = await readSyncBackup(db);
+  let version = plannerHasEnds(data.planner) ? 10 : 9;
   const sections = syncSections.filter((section) => versions[section] !== undefined);
   for (const section of sections) {
     const value: unknown = JSON.parse(versions[section]!);
@@ -680,11 +695,22 @@ async function replaceSyncSections(db: RestoreDatabase, versions: Partial<Record
       requireBackup(isRecord(value), section);
       data.habits = value.habits as BackupV9['habits'];
       data.habitQuantities = value.habitQuantities as BackupV9['habitQuantities'];
+    } else if (section === 'planner') {
+      requireBackup(isRecord(value), section);
+      const { appointments } = value;
+      if (isRecord(appointments)) {
+        requireBackup(appointments.version === 1 && Array.isArray(appointments.rows), 'appointment format');
+        data.planner = { ...value, appointments: appointments.rows } as BackupV9['planner'];
+        version = 10;
+      } else {
+        data.planner = value as BackupV9['planner'];
+        version = 9;
+      }
     } else {
       Object.assign(data, { [section]: value });
     }
   }
-  const checked = parseBackup(JSON.stringify(data));
+  const checked = parseBackup(JSON.stringify({ ...data, version }));
 
   const tables: Record<SyncSection, readonly string[]> = {
     habits: ['habit_quantity_entries', 'habit_check_ins'],
@@ -800,8 +826,8 @@ async function writeBackupPlanner(db: RestoreDatabase, { planner }: BackupV9) {
     FROM json_each(?)
   `, JSON.stringify(planner.taskOccurrences));
   await db.runAsync(`
-    INSERT INTO restore_planner.planner_appointments (id, title, date_key, time)
-    SELECT value ->> '$.id', value ->> '$.title', value ->> '$.date_key', value ->> '$.time'
+    INSERT INTO restore_planner.planner_appointments (id, title, date_key, time, end_time)
+    SELECT value ->> '$.id', value ->> '$.title', value ->> '$.date_key', value ->> '$.time', value ->> '$.end_time'
     FROM json_each(?)
   `, JSON.stringify(planner.appointments));
 }

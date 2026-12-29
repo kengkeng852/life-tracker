@@ -82,7 +82,7 @@ function fixture(directory) {
       const habitDb = connect(habitsPath);
       const plannerDb = connect(plannerPath);
       const checkIn = habitDb.prepare('INSERT INTO habit_check_ins VALUES (?, ?)');
-      const appointment = plannerDb.prepare('INSERT INTO planner_appointments VALUES (?, ?, ?, ?)');
+      const appointment = plannerDb.prepare('INSERT INTO planner_appointments (id, title, date_key, time) VALUES (?, ?, ?, ?)');
       const task = plannerDb.prepare('INSERT INTO planner_tasks (id, title, date_key, completed_on) VALUES (?, ?, ?, ?)');
       const note = plannerDb.prepare('INSERT INTO notes (id, text, date_key, created_at) VALUES (?, ?, ?, ?)');
       const meal = plannerDb.prepare('INSERT INTO meal_logs (id, date_key, meal) VALUES (?, ?, ?)');
