@@ -1,6 +1,8 @@
 import { act, fireEvent, screen, userEvent, within } from '@testing-library/react-native';
+import { digest } from 'expo-crypto';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
+import { launchImageLibraryAsync, type ImagePickerAsset } from 'expo-image-picker';
 import { renderRouter, testRouter } from 'expo-router/testing-library';
 import { shareAsync } from 'expo-sharing';
 import * as ReactNative from 'react-native';
@@ -22,6 +24,7 @@ import type { Note, NoteFolder } from './notes/note';
 import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
 import type { NutritionMode, NutritionTargets, TargetBaseline } from './nutrition/targets';
 import type { Transaction } from './money/transaction';
+import { createSlipReader } from './money/read-slip-text';
 
 const mockReadBackupFile = jest.fn<Promise<string>, []>();
 const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
@@ -43,6 +46,7 @@ let mockTargetBaseline: TargetBaseline | undefined;
 let mockLocalPresets: NutritionTargets | null;
 let mockSavedCheckIns: CheckIns;
 const mockMoneyEntries = new Map<string, Transaction>();
+const mockMonthlyLimits = new Map<string, number>();
 let mockMoneySequence = 0;
 const appThemes = [
   { name: 'Ink', scheme: 'light', palette: palettes.ink },
@@ -68,6 +72,7 @@ beforeEach(() => {
   mockLocalPresets = null;
   mockSavedCheckIns = new Map();
   mockMoneyEntries.clear();
+  mockMonthlyLimits.clear();
   mockMoneySequence = 0;
 });
 
@@ -77,14 +82,37 @@ afterEach(() => {
 
 jest.mock('../storage/local-money', () => ({ localMoney: {
   list: jest.fn(async (start: string, end = start) => [...mockMoneyEntries.values()].filter(({ dateKey }) => dateKey >= start && dateKey <= end)),
+  readMonthlyBudget: jest.fn(async (month: string) => ({
+    limit: mockMonthlyLimits.get(month) ?? null,
+    spent: [...mockMoneyEntries.values()].reduce((total, entry) =>
+      entry.kind === 'expense' && entry.dateKey.slice(0, 7) === month ? total + entry.satang : total, 0),
+  })),
+  setMonthlyLimit: jest.fn(async (month: string, satang: number | null) => {
+    if (satang === null) mockMonthlyLimits.delete(month);
+    else mockMonthlyLimits.set(month, satang);
+  }),
   newId: jest.fn(async () => `transaction-${++mockMoneySequence}`),
   add: jest.fn(async (entry: Transaction) => { mockMoneyEntries.set(entry.id, entry); }),
+  existingSlipIds: jest.fn(async (ids: string[]) => new Set(ids.filter((id) => mockMoneyEntries.has(id)))),
+  addSlipExpenses: jest.fn(async (expenses: Transaction[]) => {
+    let added = 0;
+    for (const entry of expenses) {
+      if (mockMoneyEntries.has(entry.id)) continue;
+      mockMoneyEntries.set(entry.id, entry);
+      added += 1;
+    }
+    return added;
+  }),
   update: jest.fn(async (entry: Transaction) => {
     if (!mockMoneyEntries.has(entry.id)) throw new RangeError('This transaction is no longer available.');
     mockMoneyEntries.set(entry.id, entry);
   }),
   remove: jest.fn(async (id: string) => { mockMoneyEntries.delete(id); }),
 } }));
+
+jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), UIImagePickerPreferredAssetRepresentationMode: { Current: 'current' } }));
+jest.mock('expo-crypto', () => ({ digest: jest.fn(), CryptoDigestAlgorithm: { SHA256: 'SHA-256' } }));
+jest.mock('./money/read-slip-text', () => ({ createSlipReader: jest.fn() }));
 
 jest.mock('../storage/local-nutrition', () => {
   let sequence = 0;
@@ -1312,6 +1340,147 @@ test('shows Money spending and the largest category for the selected day, week, 
   expect(await screen.findByText('Spent ฿5')).toBeOnTheScreen();
 });
 
+test.each(appThemes)('reconciles the Money monthly budget through edits and month changes in $name', async ({ scheme, palette }) => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  mockMoneyEntries.set('other-week', { id: 'other-week', dateKey: '2027-01-23', category: 'Food', satang: 3000, kind: 'expense' });
+  mockMoneyEntries.set('income', { id: 'income', dateKey: '2027-01-04', category: 'Salary', satang: 50000, kind: 'income' });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string | RegExp) => user.press(screen.getByRole('button', { name }));
+  const change = (label: string, value: string) => fireEvent.changeText(screen.getByLabelText(label), value);
+  await press('Money');
+  expect(await screen.findByText('Spent ฿0')).toBeOnTheScreen();
+  expect(await screen.findByText('Monthly budget · 2027-01')).toHaveStyle({ color: palette.text });
+  await press('Set monthly limit');
+  await change('Monthly limit (THB)', '0');
+  await press('Save monthly limit');
+  expect(screen.getByRole('alert')).toHaveTextContent(/positive THB amount/);
+  await change('Monthly limit (THB)', '100.05');
+  await press('Save monthly limit');
+  expect(await screen.findByText('฿30 of ฿100.05 spent')).toBeOnTheScreen();
+  expect(screen.getByText('฿70.05 remaining')).toBeOnTheScreen();
+
+  await press('Add expense');
+  await change('Category', 'Travel');
+  await change('Amount (THB)', '75');
+  await press('Save expense');
+  expect(await screen.findByText('฿4.95 over limit')).toBeOnTheScreen();
+  await press(/^Edit expense, Travel/);
+  await change('Amount (THB)', '60');
+  await press('Save expense');
+  expect(await screen.findByText('฿10.05 remaining')).toBeOnTheScreen();
+  await press(/^Edit expense, Travel/);
+  await change('Date (YYYY-MM-DD)', '2027-02-01');
+  await press('Save expense');
+  expect(await screen.findByText('Monthly budget · 2027-02')).toBeOnTheScreen();
+  expect(await screen.findByText('No monthly limit set')).toBeOnTheScreen();
+
+  await press('Set monthly limit');
+  await change('Monthly limit (THB)', '50');
+  await press('Save monthly limit');
+  expect(await screen.findByText('฿10 over limit')).toBeOnTheScreen();
+  await press(/^Edit expense, Travel/);
+  await press('Delete expense');
+  await press('Confirm delete');
+  expect(await screen.findByText('฿0 of ฿50 spent')).toBeOnTheScreen();
+  await press('Edit monthly limit');
+  expect(screen.getByLabelText('Monthly limit (THB)')).toHaveDisplayValue('50.00');
+  await change('Monthly limit (THB)', '65.25');
+  await press('Save monthly limit');
+  expect(await screen.findByText('฿65.25 remaining')).toBeOnTheScreen();
+  await press('Edit monthly limit');
+  await press('Clear monthly limit');
+  expect(await screen.findByText('No monthly limit set')).toBeOnTheScreen();
+
+  await press('Month');
+  await press('Earlier');
+  expect(await screen.findByText('฿70.05 remaining')).toBeOnTheScreen();
+  expect(screen.getByText('Spent ฿30')).toBeOnTheScreen();
+  expect(mockMonthlyLimits).toEqual(new Map([['2027-01', 10005]]));
+});
+
+test('keeps Money transactions available after a budget read failure and refreshes an unconfirmed limit on Cancel', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  jest.mocked(localMoney.readMonthlyBudget).mockRejectedValueOnce(new Error('Budget read failed'));
+  jest.mocked(localMoney.setMonthlyLimit).mockImplementationOnce(async (month, satang) => {
+    if (satang !== null) mockMonthlyLimits.set(month, satang);
+    throw new Error('Budget write acknowledgement lost');
+  });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  expect(await screen.findByText('No transactions this period.')).toBeOnTheScreen();
+  await user.press(await screen.findByRole('button', { name: 'Retry loading monthly budget' }));
+  await user.press(await screen.findByRole('button', { name: 'Set monthly limit' }));
+  await fireEvent.changeText(screen.getByLabelText('Monthly limit (THB)'), '50');
+  await press('Save monthly limit');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm the monthly limit was saved/);
+  await press('Cancel');
+  expect(await screen.findByText('฿50 remaining')).toBeOnTheScreen();
+});
+
+test.each(appThemes)('reviews a batch of Money slips, corrects unreadable fields, and skips the same photo in $name', async ({ scheme, palette }) => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  const photo = (uri: string, byte: number): ImagePickerAsset => ({
+    uri, width: 600, height: 800,
+    file: { arrayBuffer: async () => Uint8Array.of(byte).buffer } as ImagePickerAsset['file'],
+  });
+  const first = photo('file:///line-man.png', 1);
+  const duplicate = photo('file:///line-man-copy.png', 1);
+  const unreadable = photo('file:///unclear.png', 2);
+  const pick = jest.mocked(launchImageLibraryAsync);
+  pick.mockResolvedValueOnce({ canceled: false, assets: [first, duplicate, unreadable] });
+  pick.mockResolvedValueOnce({ canceled: false, assets: [duplicate] });
+  jest.mocked(digest).mockImplementation(async (_algorithm, data) => {
+    const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    return new Uint8Array(32).fill(bytes[0]).buffer;
+  });
+  const read = jest.fn(async (uri: string) => uri === first.uri ? 'Paid to: LINE MAN\nAmount: 87.00 THB\nFee: 0.00 THB' : null);
+  jest.mocked(createSlipReader).mockResolvedValueOnce(read);
+
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const field = (name: string) => screen.getByLabelText(name);
+  await press('Money');
+  await press('Import slips');
+  await press('Choose slip photos');
+  expect(await screen.findByRole('header', { name: 'Review payment slips' })).toHaveStyle({ color: palette.text });
+  expect(pick).toHaveBeenLastCalledWith(expect.objectContaining({ mediaTypes: ['images'], allowsMultipleSelection: true }));
+  expect(read.mock.calls).toEqual([[first.uri], [unreadable.uri]]);
+  expect(screen.getByText('1 duplicate photo skipped.')).toBeOnTheScreen();
+  expect(field('Slip 1 Expense name')).toHaveDisplayValue('LINE MAN');
+  expect(field('Slip 1 Amount (THB)')).toHaveDisplayValue('87.00');
+  expect(field('Slip 1 Category')).toHaveDisplayValue('');
+  expect(field('Slip 2 Expense name')).toHaveDisplayValue('');
+  await press('Save 2 expenses');
+  expect(screen.getByRole('alert')).toHaveTextContent(/Slip 1.*category/);
+  expect(mockMoneyEntries.size).toBe(0);
+
+  await fireEvent.changeText(field('Slip 1 Category'), 'Food');
+  await fireEvent.changeText(field('Slip 2 Expense name'), 'Manual entry');
+  await fireEvent.changeText(field('Slip 2 Amount (THB)'), '13');
+  await fireEvent.changeText(field('Slip 2 Category'), 'Travel');
+  await press('Save 2 expenses');
+  expect(await screen.findByText('1 duplicate photo skipped. 2 expenses imported.')).toBeOnTheScreen();
+  expect(await screen.findByText('Spent ฿100')).toBeOnTheScreen();
+  await press('Edit expense, LINE MAN, Food, ฿87, 2027-01-04');
+  expect(field('Expense name')).toHaveDisplayValue('LINE MAN');
+  await fireEvent.changeText(field('Expense name'), 'Lunch delivery');
+  await press('Save expense');
+  expect(await screen.findByRole('button', { name: 'Edit expense, Lunch delivery, Food, ฿87, 2027-01-04' })).toBeOnTheScreen();
+
+  await press('Import slips');
+  await press('Choose slip photos');
+  expect(await screen.findByText('1 duplicate photo skipped.')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: /^Save \d/ })).toBeNull();
+  await press('Cancel import');
+  expect(mockMoneyEntries.size).toBe(2);
+});
+
 test('records Money income separately and updates net without adding spending', async () => {
   await renderRouter('./src/app');
   const user = userEvent.setup();
@@ -2189,6 +2358,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(screen.queryByRole('button', { name: 'Draw history' })).toBeNull();
   await press('Money');
   expect(await screen.findByText('Net ฿0')).toBeOnTheScreen();
+  expect(await screen.findByText('No monthly limit set')).toBeOnTheScreen();
   await press('Nutrition');
   expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
   expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
@@ -2202,7 +2372,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(screen).toHavePathname('/planner/all-tasks');
   expect(await screen.findByText('No tasks yet')).toBeOnTheScreen();
 
-  const json = JSON.stringify({ version: 4, habits: {}, planner: {}, notes: {}, nutrition: {}, money: {} });
+  const json = JSON.stringify({ version: 7, habits: {}, planner: {}, notes: {}, nutrition: {}, money: {} });
   pickBackupOnce(json);
   jest.mocked(restoreLocalBackup).mockImplementationOnce(async () => {
     mockSavedCheckIns = new Map([['2026-12-30', new Set(['draw', 'lifting'])]]);
@@ -2218,6 +2388,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
     await localNutrition.saveTargets({ rest: [1900, 115, 220, 60], weights: [2200, 145, 250, 70], cardio: [2100, 130, 240, 65] });
     await localNutrition.saveDayMode('2026-12-30', 'weights');
     await localMoney.add({ id: 'restored-money', kind: 'expense', category: 'Stationery', dateKey: '2026-12-30', satang: 9950 });
+    await localMoney.setMonthlyLimit('2026-12', 25000);
   });
   await press('More');
   await press('Backup');
@@ -2245,6 +2416,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(screen.getByRole('button', { name: 'Edit Ink study' })).toBeOnTheScreen();
   await press('Money');
   expect(await screen.findByText('Net −฿99.5')).toBeOnTheScreen();
+  expect(await screen.findByText('฿150.5 remaining')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Stationery, ฿99.5' })).toBeOnTheScreen();
   await press('Nutrition');
   expect(await screen.findByRole('button', { name: 'Meal details, Training lunch' })).toBeOnTheScreen();

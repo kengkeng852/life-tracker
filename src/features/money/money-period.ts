@@ -4,6 +4,12 @@ import type { Transaction } from './transaction.ts';
 export const periodOptions = ['Day', 'Week', 'Month'] as const;
 export type Period = typeof periodOptions[number];
 
+export function isMoneyMonth(value: unknown): value is string {
+  return typeof value === 'string' && /^(?!0000)\d{4}-(?:0[1-9]|1[0-2])$/.test(value);
+}
+
+export type MonthlyBudget = { limit: number | null; spent: number };
+
 export function moneyPeriod(dateKey: string, period: Period) {
   const date = parseLocalDate(dateKey);
   if (!date) throw new RangeError('Enter a date in YYYY-MM-DD format.');

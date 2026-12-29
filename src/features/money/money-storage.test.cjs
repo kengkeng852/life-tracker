@@ -51,7 +51,7 @@ test('reopens a categorized THB expense as exact satang and rejects invalid amou
 test('migrates and reopens the expense-only database after a failed migration and concurrent retry', async (t) => {
   let attempts = 0;
   const open = moneyDatabaseFixture(t, (sql) => {
-    if (sql.startsWith('ALTER TABLE money_entries') && ++attempts === 1) throw new Error('Migration write failed');
+    if (sql.startsWith('ALTER TABLE money_entries ADD COLUMN kind') && ++attempts === 1) throw new Error('Migration write failed');
   });
   const legacy = await open();
   await legacy.execAsync(`
@@ -105,4 +105,65 @@ test('moves and recategorizes a single entry, then deletes by ID without allowin
   const afterDelete = createMoneyStorage(open);
   assert.deepEqual(await afterDelete.list(second, '2027-01-17'), []);
   assert.deepEqual(await afterDelete.list(first, '2027-01-10'), firstWeek);
+});
+
+test('persists separate calendar-month limits and totals only current expenses after corrections', async (t) => {
+  const open = moneyDatabaseFixture(t);
+  const store = createMoneyStorage(open);
+  assert.deepEqual(await store.readMonthlyBudget('2028-02'), { limit: null, spent: 0 });
+  for (const month of ['0000-02', '2028-2', '2028-13', '2028-02-01']) {
+    await assert.rejects(store.setMonthlyLimit(month, 10000), /month/i);
+  }
+  for (const limit of [0, -1, 1.2, Infinity, 100_000_000_000]) {
+    await assert.rejects(store.setMonthlyLimit('2028-02', limit), /THB/);
+  }
+  await store.setMonthlyLimit('2028-02', 10000);
+  await store.setMonthlyLimit('2028-02', parseBaht('80.05'));
+  await store.setMonthlyLimit('2028-03', 15000);
+  const february = { id: 'food', dateKey: '2028-02-01', category: 'Food', satang: 10000, kind: 'expense' };
+  const leapDay = { ...february, id: 'other', dateKey: '2028-02-29', satang: 2300 };
+  await store.add(february);
+  await store.add(leapDay);
+  await store.add({ ...february, id: 'salary', kind: 'income' });
+  const reopened = createMoneyStorage(open);
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-02'), { limit: 8005, spent: 12300 });
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-03'), { limit: 15000, spent: 0 });
+
+  await reopened.update({ ...february, satang: 7000 });
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-02'), { limit: 8005, spent: 9300 });
+  await reopened.update({ ...leapDay, dateKey: '2028-03-01' });
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-02'), { limit: 8005, spent: 7000 });
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-03'), { limit: 15000, spent: 2300 });
+  await reopened.remove(leapDay.id);
+  await reopened.setMonthlyLimit('2028-02', null);
+  await reopened.setMonthlyLimit('2028-02', null);
+  const afterClear = createMoneyStorage(open);
+  assert.deepEqual(await afterClear.readMonthlyBudget('2028-02'), { limit: null, spent: 7000 });
+  assert.deepEqual(await afterClear.readMonthlyBudget('2028-03'), { limit: 15000, spent: 0 });
+});
+
+test('saves reviewed slips atomically, skips existing photo IDs, and keeps retry names and amounts', async (t) => {
+  const open = moneyDatabaseFixture(t);
+  const store = createMoneyStorage(open);
+  const day = '2028-02-29';
+  const first = { id: `slip:${'a'.repeat(64)}`, dateKey: day, name: 'LINE MAN', category: 'Food', satang: 8700, kind: 'expense' };
+  const second = { ...first, id: `slip:${'b'.repeat(64)}`, name: 'Lunch\0example', satang: 12000 };
+  const db = await store.prepareDatabase();
+  await db.execAsync(`CREATE TRIGGER fail_slip_batch BEFORE INSERT ON money_entries WHEN NEW.satang = 12000
+    BEGIN SELECT raise(ABORT, 'fixture batch failed'); END;`);
+  await assert.rejects(store.addSlipExpenses([first, second]), /fixture batch failed/);
+  assert.deepEqual(await store.list(day), []);
+  await db.execAsync('DROP TRIGGER fail_slip_batch');
+  await assert.rejects(store.addSlipExpenses([first, { ...second, name: '' }]), /expense name/i);
+  assert.deepEqual(await store.list(day), []);
+  assert.equal(await store.addSlipExpenses([first]), 1);
+
+  const reopened = createMoneyStorage(open);
+  assert.deepEqual(await reopened.existingSlipIds([first.id, second.id]), new Set([first.id]));
+  assert.equal(await reopened.addSlipExpenses([{ ...first, satang: 1 }, second]), 1);
+  assert.equal(await reopened.addSlipExpenses([first, second]), 0);
+  assert.deepEqual(await reopened.list(day), [second, first]);
+  assert.deepEqual(await reopened.readMonthlyBudget('2028-02'), { limit: null, spent: 20700 });
+  await reopened.update({ ...second, dateKey: '2028-03-01', name: 'Corrected lunch', category: 'Meals' });
+  assert.deepEqual(await reopened.list('2028-03-01'), [{ ...second, dateKey: '2028-03-01', name: 'Corrected lunch', category: 'Meals' }]);
 });

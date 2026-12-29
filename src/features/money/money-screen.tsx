@@ -7,10 +7,12 @@ import { useToday } from '../../dates/use-today';
 import { localMoney } from '../../storage/local-money';
 import { palettes } from '../../theme/palette';
 import { RestoreContext } from '../backup/restore-context';
-import { moneyPeriod, periodOptions, summarizeMoney, type Period } from './money-period';
-import { formatBaht, moneyCategoryLimit, parseBaht, validateTransaction, type Transaction, type TransactionKind } from './transaction';
+import { moneyPeriod, periodOptions, summarizeMoney, type MonthlyBudget, type Period } from './money-period';
+import { SlipImport } from './slip-import';
+import { formatBaht, moneyCategoryLimit, moneyNameLimit, parseBaht, validateTransaction, type Transaction, type TransactionKind } from './transaction';
 
-type Draft = { amount: string; category: string; dateKey: string; kind: TransactionKind; original?: Transaction };
+type Draft = { amount: string; category: string; dateKey: string; kind: TransactionKind; original?: Transaction; name?: string };
+type LimitDraft = { month: string; amount: string; hasLimit: boolean };
 type Colors = typeof palettes.ink | typeof palettes.graphite;
 
 const transactionTypes = { expense: 'Expense', income: 'Income' } as const;
@@ -24,6 +26,8 @@ export function MoneyScreen() {
   const { start, end, earlier, later } = moneyPeriod(date, period);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [limitDraft, setLimitDraft] = useState<LimitDraft | null>(null);
+  const [budgetResult, setBudgetResult] = useState<{ key: string; budget: MonthlyBudget | null }>();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [entries, setEntries] = useState<Transaction[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
@@ -31,9 +35,13 @@ export function MoneyScreen() {
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [retryingCreate, setRetryingCreate] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importNotice, setImportNotice] = useState('');
   const [refresh, setRefresh] = useState(0);
   const { revision } = useContext(RestoreContext);
   const key = `${start}/${end}/${refresh}/${revision}`;
+  const month = date.slice(0, 7);
+  const budgetKey = `${month}/${refresh}/${revision}`;
   const pendingCreate = useRef<Transaction | null>(null);
   const inFlight = useRef(false);
 
@@ -49,6 +57,16 @@ export function MoneyScreen() {
     return () => { current = false; };
   }, [start, end, key]));
 
+  useFocusEffect(useCallback(() => {
+    let current = true;
+    localMoney.readMonthlyBudget(month).then((budget) => {
+      if (current) setBudgetResult({ key: budgetKey, budget });
+    }).catch(() => {
+      if (current) setBudgetResult({ key: budgetKey, budget: null });
+    });
+    return () => { current = false; };
+  }, [month, budgetKey]));
+
   function movePeriod(nextDate: string | null) {
     if (nextDate === null) return;
     const next = moneyPeriod(nextDate, period);
@@ -62,7 +80,7 @@ export function MoneyScreen() {
 
   function editTransaction(entry: Transaction) {
     setError('');
-    setDraft({ original: entry, kind: entry.kind, dateKey: entry.dateKey, category: entry.category, amount: (entry.satang / 100).toFixed(2) });
+    setDraft({ original: entry, kind: entry.kind, dateKey: entry.dateKey, category: entry.category, name: entry.name, amount: (entry.satang / 100).toFixed(2) });
   }
 
   function closeEditor() {
@@ -88,6 +106,7 @@ export function MoneyScreen() {
       const payload = pendingCreate.current ?? validateTransaction({
         id: current.original?.id ?? '', kind: current.kind, category: current.category,
         dateKey: current.dateKey.trim(), satang: parseBaht(current.amount),
+        ...(current.name === undefined ? {} : { name: current.name }),
       });
       if (current.original) {
         await localMoney.update(payload);
@@ -132,15 +151,51 @@ export function MoneyScreen() {
     }
   }
 
+  function editMonthlyLimit(limit: number | null) {
+    setError('');
+    setLimitDraft({ month, amount: limit === null ? '' : (limit / 100).toFixed(2), hasLimit: limit !== null });
+  }
+
+  function cancelMonthlyLimit() {
+    if (inFlight.current) return;
+    if (error) setRefresh((value) => value + 1);
+    setError('');
+    setLimitDraft(null);
+  }
+
+  async function saveMonthlyLimit(current: LimitDraft, clear = false) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      await localMoney.setMonthlyLimit(current.month, clear ? null : parseBaht(current.amount));
+      setLimitDraft(null);
+      setRefresh((value) => value + 1);
+    } catch (failure) {
+      setError(failure instanceof RangeError ? failure.message
+        : `Could not confirm the monthly limit was ${clear ? 'cleared' : 'saved'}. Try again or cancel to review it.`);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+
   const { income, spent, net, spendingByCategory } = summarizeMoney(entries);
   const periodLabel = start === end ? start : `${start} – ${end}`;
   const categoryEntries = entries.filter(({ kind, category }) => kind === 'expense' && category === selectedCategory);
   const closeCategory = () => setSelectedCategory(null);
+  const currentBudget = budgetResult?.key === budgetKey ? budgetResult.budget : undefined;
+
+  function closeImport(refreshMoney: boolean) {
+    setImporting(false);
+    if (refreshMoney) setRefresh((value) => value + 1);
+  }
 
   return <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
     <View style={styles.row}>
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Money</Text>
-      {!draft && <View style={styles.row}>
+      {!draft && !limitDraft && <View style={styles.row}>
         <Pressable accessibilityRole="button" style={[styles.action, { backgroundColor: colors.text }]} onPress={() => openTransaction('expense')}>
           <Text style={{ color: colors.background }}>Add expense</Text>
         </Pressable>
@@ -149,9 +204,31 @@ export function MoneyScreen() {
         </Pressable>
       </View>}
     </View>
-    {confirmDelete && draft?.original ? <>
+    {limitDraft ? <>
+      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{`Monthly limit · ${limitDraft.month}`}</Text>
+      {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
+      <View style={styles.field}>
+        <Text style={{ color: colors.text }}>Monthly limit (THB)</Text>
+        <TextInput accessibilityLabel="Monthly limit (THB)" value={limitDraft.amount} editable={!saving} keyboardType="decimal-pad" maxLength={16}
+          onChangeText={(amount) => { if (!inFlight.current) setLimitDraft({ ...limitDraft, amount }); }}
+          style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+      </View>
+      <View style={styles.row}>
+        <Pressable accessibilityRole="button" disabled={saving} style={styles.action} onPress={cancelMonthlyLimit}>
+          <Text style={{ color: colors.text }}>Cancel</Text>
+        </Pressable>
+        {limitDraft.hasLimit && <Pressable accessibilityRole="button" disabled={saving} style={styles.action}
+          onPress={() => void saveMonthlyLimit(limitDraft, true)}>
+          <Text style={{ color: colors.text }}>Clear monthly limit</Text>
+        </Pressable>}
+        <Pressable accessibilityRole="button" disabled={saving} style={[styles.action, { backgroundColor: colors.text }]}
+          onPress={() => void saveMonthlyLimit(limitDraft)}>
+          <Text style={{ color: colors.background }}>Save monthly limit</Text>
+        </Pressable>
+      </View>
+    </> : confirmDelete && draft?.original ? <>
       <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{`Delete this ${draft.kind}?`}</Text>
-      <Text style={{ color: colors.text }}>{`${draft.original.category} · ${draft.original.dateKey} · ${formatBaht(draft.original.satang)}`}</Text>
+      <Text style={{ color: colors.text }}>{`${draft.original.name ?? draft.original.category} · ${draft.original.dateKey} · ${formatBaht(draft.original.satang)}`}</Text>
       {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
       <View style={styles.row}>
         <Pressable accessibilityRole="button" disabled={saving} style={styles.action} onPress={() => { setConfirmDelete(false); setError(''); }}>
@@ -166,10 +243,11 @@ export function MoneyScreen() {
       <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{`${draft.original ? 'Edit' : 'New'} ${draft.kind}`}</Text>
       {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
       {([
+        { field: 'name', label: 'Expense name', keyboardType: 'default', length: moneyNameLimit },
         { field: 'amount', label: 'Amount (THB)', keyboardType: 'decimal-pad', length: 16 },
         { field: 'category', label: 'Category', keyboardType: 'default', length: moneyCategoryLimit },
         { field: 'dateKey', label: 'Date (YYYY-MM-DD)', keyboardType: 'default', length: 10 },
-      ] as const).map(({ field, label, keyboardType, length }) => <View key={field} style={styles.field}>
+      ] as const).filter(({ field }) => field !== 'name' || draft.name !== undefined).map(({ field, label, keyboardType, length }) => <View key={field} style={styles.field}>
         <Text style={{ color: colors.text }}>{label}</Text>
         <TextInput accessibilityLabel={label} value={draft[field]} editable={!saving && !retryingCreate} keyboardType={keyboardType} maxLength={length}
           onChangeText={(value) => { if (!inFlight.current && !pendingCreate.current) setDraft({ ...draft, [field]: value }); }}
@@ -188,6 +266,13 @@ export function MoneyScreen() {
         </Pressable>
       </View>
     </> : <>
+      <View style={styles.row}>
+        <Pressable accessibilityRole="button" style={[styles.action, { backgroundColor: colors.surface }]}
+          onPress={() => { setImportNotice(''); setImporting(true); }}>
+          <Text style={{ color: colors.text }}>Import slips</Text>
+        </Pressable>
+      </View>
+      {importNotice !== '' && <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>{importNotice}</Text>}
       <View style={styles.row}>
         {periodOptions.map((option) => <Pressable key={option} accessibilityRole="button"
           accessibilityState={{ selected: option === period }}
@@ -216,6 +301,8 @@ export function MoneyScreen() {
               <Text style={{ color: colors.text }}>Income {formatBaht(income)}</Text>
               <Text style={{ color: colors.text }}>Spent {formatBaht(spent)}</Text>
             </View>
+            <BudgetMeter month={month} budget={currentBudget} colors={colors} onEdit={editMonthlyLimit}
+              onRetry={() => setRefresh((value) => value + 1)} />
           </View>
           <View accessibilityLabel="Spending by category">
             <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Spending by category</Text>
@@ -253,19 +340,54 @@ export function MoneyScreen() {
             : <TransactionList entries={categoryEntries} colors={colors} showDate onEdit={editTransaction} />}
       </ScrollView>
     </Modal>}
+    {importing && <SlipImport initialDate={date} colors={colors} onClose={closeImport} onSave={(expenseDate, message) => {
+      setImportNotice(message);
+      setSelectedDate(expenseDate === today ? null : expenseDate);
+      closeImport(true);
+    }} />}
   </ScrollView>;
+}
+
+function BudgetMeter({ month, budget, colors, onEdit, onRetry }: {
+  month: string; budget: MonthlyBudget | null | undefined; colors: Colors;
+  onEdit: (limit: number | null) => void; onRetry: () => void;
+}) {
+  const limit = budget?.limit ?? null;
+  const spent = budget?.spent ?? 0;
+  const balance = (limit ?? 0) - spent;
+  return <View style={[styles.budget, { borderColor: colors.border }]}>
+    <View style={styles.row}>
+      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{`Monthly budget · ${month}`}</Text>
+      {budget && <Pressable accessibilityRole="button" accessibilityLabel={limit === null ? 'Set monthly limit' : 'Edit monthly limit'}
+        style={[styles.action, { backgroundColor: colors.currentDay }]} onPress={() => onEdit(limit)}>
+        <Text style={{ color: colors.text }}>{limit === null ? 'Set limit' : 'Edit limit'}</Text>
+      </Pressable>}
+    </View>
+    {budget === undefined ? <Text style={{ color: colors.muted }}>Loading monthly budget…</Text>
+      : budget === null ? <Pressable accessibilityRole="button" style={styles.action} onPress={onRetry}>
+        <Text style={{ color: colors.text }}>Retry loading monthly budget</Text>
+      </Pressable> : limit === null ? <Text style={{ color: colors.muted }}>No monthly limit set</Text> : <>
+        <Text style={{ color: colors.text }}>{`${formatBaht(spent)} of ${formatBaht(limit)} spent`}</Text>
+        <View accessible={false} style={[styles.bar, { backgroundColor: colors.currentDay }]}>
+          <View style={[styles.bar, { backgroundColor: colors.text, width: `${Math.min(spent / limit, 1) * 100}%` }]} />
+        </View>
+        <Text style={{ color: balance < 0 ? colors.text : colors.muted }}>
+          {`${formatBaht(Math.abs(balance))} ${balance < 0 ? 'over limit' : 'remaining'}`}
+        </Text>
+      </>}
+  </View>;
 }
 
 function TransactionList({ entries, colors, showDate, onEdit }: {
   entries: Transaction[]; colors: Colors; showDate: boolean; onEdit: (entry: Transaction) => void;
 }) {
   return entries.map((entry) => <Pressable key={entry.id} accessibilityRole="button" onPress={() => onEdit(entry)}
-    accessibilityLabel={`Edit ${entry.kind}, ${entry.category}, ${formatBaht(entry.satang)}, ${entry.dateKey}`}
+    accessibilityLabel={`Edit ${entry.kind}, ${entry.name ? `${entry.name}, ` : ''}${entry.category}, ${formatBaht(entry.satang)}, ${entry.dateKey}`}
     style={[styles.row, styles.entry, { borderColor: colors.border }]}>
     <View style={styles.entryLabel}>
-      <Text style={{ color: colors.text }}>{entry.category}</Text>
+      <Text style={{ color: colors.text }}>{entry.name ?? entry.category}</Text>
       <Text style={{ color: colors.muted }}>
-        {showDate ? `${entry.dateKey} · ${transactionTypes[entry.kind]}` : transactionTypes[entry.kind]}
+        {`${entry.name ? `${entry.category} · ` : ''}${showDate ? `${entry.dateKey} · ` : ''}${transactionTypes[entry.kind]}`}
       </Text>
     </View>
     <Text style={[styles.heading, { color: colors.text }]}>
@@ -283,6 +405,7 @@ const styles = StyleSheet.create({
   periodOption: { flexGrow: 1 },
   periodLabel: { flexShrink: 1, textAlign: 'center' },
   summary: { borderWidth: 1, borderRadius: 8, padding: 14, gap: 6 },
+  budget: { borderTopWidth: StyleSheet.hairlineWidth, marginTop: 4, paddingTop: 6, gap: 6 },
   field: { gap: 5 },
   input: { minHeight: 44, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10 },
   entry: { minHeight: 44, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },

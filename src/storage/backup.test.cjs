@@ -136,7 +136,7 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
   const source = fixture(t);
   await populateFixture(source);
   assert.deepEqual(JSON.parse(await source.exportJson()), {
-    version: 6,
+    version: 8,
     habitQuantities: emptyQuantities,
     habits: {
       habits: [...seedHabits, { id: 'habit-z', label: 'Café', name_key: 'café', archived: 1 }],
@@ -167,20 +167,20 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
       ],
     },
     nutrition: emptyNutrition,
-    money: { entries: [expense, income].map(({ dateKey, ...entry }) => ({ ...entry, date_key: dateKey })) },
+    money: { entries: [expense, income].map(({ dateKey, ...entry }) => ({ ...entry, date_key: dateKey })), monthlyLimits: [] },
   });
 });
 
 test('initializes unused databases and exports arrays for empty tables', async (t) => {
   const { exportJson, habitsDb } = fixture(t);
   assert.deepEqual(JSON.parse(await exportJson()), {
-    version: 6,
+    version: 8,
     habitQuantities: emptyQuantities,
     habits: { habits: seedHabits, schedules: seedSchedules, checkIns: [] },
     planner: { tasks: [], taskOccurrences: [], appointments: [] },
     notes: { folders: [], notes: [] },
     nutrition: emptyNutrition,
-    money: { entries: [] },
+    money: { entries: [], monthlyLimits: [] },
   });
   habitsDb.db.exec('DELETE FROM habit_schedules; DELETE FROM habits;');
   assert.deepEqual(JSON.parse(await exportJson()).habits, { habits: [], schedules: [], checkIns: [] });
@@ -373,7 +373,7 @@ test('restores a version 1 backup without Notes into a clean installation', asyn
   await target.restoreJson(legacy);
   const exported = await target.exportJson();
   assert.equal(versionOneBackup(exported), legacy);
-  assert.equal(JSON.parse(exported).version, 6);
+  assert.equal(JSON.parse(exported).version, 8);
   assert.deepEqual(JSON.parse(exported).notes, { folders: [], notes: [] });
 });
 
@@ -407,13 +407,13 @@ test('restores versions 2 to 5 with frozen legacy targets and their original sec
   target.close();
   const reopened = fixture(t, directory);
   const restoredThree = JSON.parse(await reopened.exportJson());
-  assert.deepEqual(restoredThree.money, { entries: [] });
+  assert.deepEqual(restoredThree.money, { entries: [], monthlyLimits: [] });
   assert.deepEqual(restoredThree.habitQuantities, emptyQuantities);
   assert.deepEqual(restoredThree.nutrition.targets, migratedTargets);
-  assert.equal(restoredThree.version, 6);
+  assert.equal(restoredThree.version, 8);
   for (const version of [4, 5]) {
     const target = fixture(t, fixtureDirectory(t));
-    await target.restoreJson(JSON.stringify({ ...old, nutrition: legacyNutrition, money, version, ...(version === 5 ? { habitQuantities } : {}) }));
+    await target.restoreJson(JSON.stringify({ ...old, nutrition: legacyNutrition, money: { entries: money.entries }, version, ...(version === 5 ? { habitQuantities } : {}) }));
     const restored = JSON.parse(await target.exportJson());
     assert.deepEqual(restored, { ...restoredThree, money });
     assert.deepEqual((await target.nutrition.readPlanning(historicalLift)).day, { mode: 'weights', target: targets.workout });
@@ -530,7 +530,16 @@ test('rejects malformed backups before opening either store', async (t) => {
     (data) => { data.money.entries[0].satang = 100_000_000_000; },
     (data) => { data.money.entries[0].kind = 'transfer'; },
     (data) => { data.money.entries[0].category = ' Food '; },
+    (data) => { data.money.entries[0].name = ' Formatted improperly '; },
+    (data) => { data.money.entries[1].name = 'Income did not support names'; },
     (data) => { data.money.entries.push(data.money.entries[0]); },
+    (data) => { delete data.money.monthlyLimits; },
+    (data) => { data.money.monthlyLimits = [{ month_key: '2027-00', satang: 10000 }]; },
+    (data) => { data.money.monthlyLimits = [{ month_key: '2027-01-01', satang: 10000 }]; },
+    (data) => { data.money.monthlyLimits = [{ month_key: '2027-01', satang: 0 }]; },
+    (data) => { data.money.monthlyLimits = [{ month_key: '2027-01', satang: 98.5 }]; },
+    (data) => { data.money.monthlyLimits = [{ month_key: '2027-01', satang: 100000000000 }]; },
+    (data) => { data.money.monthlyLimits = [{ month_key: '2027-01', satang: 100 }, { month_key: '2027-01', satang: 200 }]; },
     (data) => { data.notes.notes[0].folder_id = 'missing'; },
     (data) => { data.notes.notes[0].date_key = '2027-02-29'; },
     (data) => { data.notes.notes[0].created_at = '1'; },
@@ -598,6 +607,64 @@ test('protects Money-only installations from current and legacy backups', async 
   }
 });
 
+test('round-trips monthly limits and restores version 6 without a limit', async (t) => {
+  const source = fixture(t, fixtureDirectory(t));
+  const month = firstDay.slice(0, 7);
+  await source.money.add(expense);
+  await source.money.setMonthlyLimit(month, 12345);
+  await source.money.setMonthlyLimit('2099-12', 25000);
+  const json = await source.exportJson();
+  const current = JSON.parse(json);
+  assert.equal(current.version, 8);
+  assert.deepEqual(current.money.monthlyLimits, [{ month_key: month, satang: 12345 }, { month_key: '2099-12', satang: 25000 }]);
+
+  const directory = fixtureDirectory(t);
+  const target = fixture(t, directory);
+  await target.restoreJson(json);
+  target.close();
+  const reopened = fixture(t, directory);
+  assert.deepEqual(await reopened.money.readMonthlyBudget(month), { limit: 12345, spent: expense.satang });
+  assert.equal(await reopened.exportJson(), json);
+
+  const legacy = JSON.stringify({ ...current, version: 6, money: { entries: current.money.entries } });
+  const oldTarget = fixture(t, fixtureDirectory(t));
+  await oldTarget.restoreJson(legacy);
+  assert.deepEqual(await oldTarget.money.readMonthlyBudget(month), { limit: null, spent: expense.satang });
+  assert.deepEqual(await oldTarget.money.list(firstDay), [expense]);
+  const versionSeven = fixture(t, fixtureDirectory(t));
+  await versionSeven.restoreJson(JSON.stringify({ ...current, version: 7 }));
+  assert.deepEqual(await versionSeven.money.readMonthlyBudget(month), { limit: 12345, spent: expense.satang });
+});
+
+test('restores imported expense names and their duplicate safeguards', async (t) => {
+  const source = fixture(t, fixtureDirectory(t));
+  const slip = { ...expense, id: `slip:${'a'.repeat(64)}`, name: 'อาหาร\0กลางวัน' };
+  await source.money.addSlipExpenses([slip]);
+  const exported = await source.exportJson();
+  const target = fixture(t, fixtureDirectory(t), { truncateTextBindings: true });
+  await target.restoreJson(exported);
+  assert.deepEqual(await target.money.list(firstDay), [slip]);
+  assert.deepEqual(await target.money.existingSlipIds([slip.id]), new Set([slip.id]));
+  assert.equal(await target.money.addSlipExpenses([{ ...slip, satang: 1 }]), 0);
+  assert.equal(await target.exportJson(), exported);
+});
+
+test('refuses current and legacy backups when a monthly limit is the only saved record', async (t) => {
+  const source = fixture(t);
+  const current = await source.exportJson();
+  const initial = fixture(t, fixtureDirectory(t));
+  const month = firstDay.slice(0, 7);
+  await initial.money.setMonthlyLimit(month, 12345);
+  const populated = await initial.exportJson();
+  const { entries } = JSON.parse(populated).money;
+  assert.deepEqual(entries, []);
+  const { habits, planner } = JSON.parse(current);
+  for (const json of [current, JSON.stringify({ version: 1, habits, planner })]) {
+    await assert.rejects(initial.restoreJson(json), RestoreRequiresCleanInstallationError);
+    assert.equal(await initial.exportJson(), populated);
+  }
+});
+
 test('rejects each populated target without overwriting its saved data', async (t) => {
   const source = fixture(t);
   const backup = await source.exportJson();
@@ -633,6 +700,7 @@ test('rejects legacy targets before migrations can change occupied tables', asyn
 test('rolls back both databases when a Planner, Notes, or Money write fails and allows retry', async (t) => {
   const source = fixture(t);
   await populateFixture(source);
+  await source.money.setMonthlyLimit(firstDay.slice(0, 7), 12345);
   await source.habits.saveHabit({
     id: 'quantity', label: 'Practice', weekdayMask: 127, creating: true, from: firstDay,
     quantity: { unit: 'hr', increment: 125, target: 500 },
@@ -642,7 +710,7 @@ test('rolls back both databases when a Planner, Notes, or Money write fails and 
     entry: { amount: 125, previousAmount: 0, revision: 'q-add' },
   });
   const backup = await source.exportJson();
-  for (const table of ['planner_appointments', 'notes', 'money_entries']) {
+  for (const table of ['planner_appointments', 'notes', 'money_entries', 'money_monthly_limits']) {
     const target = fixture(t, fixtureDirectory(t));
     const before = await target.exportJson();
     target.plannerDb.db.exec(`
