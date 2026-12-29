@@ -1,0 +1,47 @@
+name: Kengy iPhone IPA
+on:
+  push:
+    branches: [feat/iphone-ipa]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 55
+    env:
+      EXPO_NO_DOTENV: '1'
+      CI: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - run: npx expo prebuild --platform ios --no-install
+      - run: pod install --project-directory=ios
+      - name: Build unsigned device release
+        shell: bash
+        run: |
+          set -eo pipefail
+          xcodebuild -version
+          xcodebuild -workspace ios/Kengy.xcworkspace -scheme Kengy \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/kengy" CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO build -quiet
+          app="$RUNNER_TEMP/kengy/Build/Products/Release-iphoneos/Kengy.app"
+          test -s "$app/main.jsbundle"
+          lipo -verify_arch arm64 "$app/Kengy"
+          mkdir Payload
+          ditto "$app" Payload/Kengy.app
+          ditto -c -k --keepParent Payload Kengy.ipa
+          unzip -tq Kengy.ipa
+          shasum -a 256 Kengy.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kengy-unsigned
+          path: Kengy.ipa
+          if-no-files-found: error
+          retention-days: 1

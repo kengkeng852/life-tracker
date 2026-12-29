@@ -1,12 +1,13 @@
 {
   "expo": {
-    "name": "life-tracker",
+    "name": "Kengy",
     "slug": "life-tracker",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
+      "bundleIdentifier": "com.kengkeng852.kengy",
       "supportsTablet": true
     },
     "android": {
