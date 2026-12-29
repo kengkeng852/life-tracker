@@ -6,9 +6,11 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, useColorScheme, View
 
 import { InvalidBackupError, RestoreRequiresCleanInstallationError } from '../../storage/backup';
 import { exportLocalBackup, restoreLocalBackup } from '../../storage/local-backup';
+import { checkCloudConnection, hasCloudConfig } from '../../storage/cloud-connection';
 import { palettes } from '../../theme/palette';
+import { PrivateSyncSettings } from './private-sync-settings';
 
-type Operation = 'export' | 'restore';
+type Operation = 'export' | 'restore' | 'connection';
 type Feedback = { text: string; error?: boolean };
 
 function removeTemporaryFile(file: File) {
@@ -50,16 +52,22 @@ async function chooseBackupFile() {
 export function BackupScreen({ onRestored }: { onRestored: () => void }) {
   const colors = useColorScheme() === 'dark' ? palettes.graphite : palettes.ink;
   const [operation, setOperation] = useState<Operation | null>(null);
+  const [cloudBusy, setCloudBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const busy = useRef(false);
 
   async function run(next: Operation) {
-    if (busy.current) return;
+    if (busy.current || cloudBusy) return;
     busy.current = true;
     setOperation(next);
     setFeedback(null);
     try {
-      if (next === 'export') {
+      if (next === 'connection') {
+        const connected = await checkCloudConnection();
+        setFeedback(connected
+          ? { text: 'Connected to Kengy. Your records are still stored locally.' }
+          : { text: 'Could not reach Kengy. Check your connection and try again.', error: true });
+      } else if (next === 'export') {
         setFeedback(await exportBackupFile() ?? null);
       } else {
         const json = await chooseBackupFile();
@@ -88,7 +96,7 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
   }
 
   function action(label: string, pendingLabel: string, next: Operation) {
-    const disabled = operation !== null;
+    const disabled = operation !== null || cloudBusy;
     return (
       <Pressable accessibilityRole="button" disabled={disabled} onPress={() => void run(next)}
         style={({ pressed }) => [styles.action, {
@@ -104,7 +112,7 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
   }
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Backup</Text>
       {Platform.OS === 'ios' ? (
         <>
@@ -120,15 +128,17 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
             </Text>
             {action('Restore backup', 'Restoring backup…', 'restore')}
           </View>
-          {feedback && (
-            <Text accessibilityRole={feedback.error ? 'alert' : undefined} style={[styles.body, { color: colors.text }]}>
-              {feedback.text}
-            </Text>
-          )}
         </>
       ) : (
         <Text style={[styles.body, { color: colors.muted }]}>Backup controls are available on iPhone and iPad.</Text>
       )}
+      {hasCloudConfig() && action('Check cloud connection', 'Checking connection…', 'connection')}
+      {feedback && (
+        <Text accessibilityRole={feedback.error ? 'alert' : undefined} style={[styles.body, { color: colors.text }]}>
+          {feedback.text}
+        </Text>
+      )}
+      {hasCloudConfig() && <PrivateSyncSettings disabled={operation !== null} onBusyChange={setCloudBusy} onApplied={onRestored} />}
     </ScrollView>
   );
 }

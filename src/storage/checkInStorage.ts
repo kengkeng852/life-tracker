@@ -230,6 +230,7 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
   completedLifting: (dateKey: string, sourceDateKey?: string) => Promise<ReadonlySet<string>>;
   liftingHistory: () => Promise<string[]>;
   readBackup: () => Promise<HabitBackup>;
+  withDataDatabase: <Result>(work: (db: CheckInDatabase) => Promise<Result>) => Promise<Result>;
   withRestoreDatabase: (work: (db: CheckInDatabase) => Promise<void>) => Promise<void>;
 } {
   let database: CheckInDatabase | undefined;
@@ -259,6 +260,7 @@ export function createCheckInStorage(openDatabase: () => Promise<CheckInDatabase
   return {
     habitsForReminders: () => withDatabase(readHabits),
     readBackup: () => withDatabase((db) => readHabitBackup(db)),
+    withDataDatabase: (work) => withDatabase(work),
     withRestoreDatabase: (work) => withDatabase(work, assertPristineHabitsBeforeMigration),
     load: () => withDatabase(readHabitData),
     completedLifting: (dateKey, sourceDateKey = dateKey) => withDatabase(async (db) => {

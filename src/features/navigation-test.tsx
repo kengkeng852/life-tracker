@@ -12,14 +12,17 @@ import { setQuantityEntry, type QuantityEntries } from '../features/habits/quant
 import type { Appointment } from '../features/planner/appointment';
 import type { TaskDraft } from '../features/planner/task';
 import { RestoreRequiresCleanInstallationError } from '../storage/backup';
+import { hasCloudConfig } from '../storage/cloud-connection';
 import { localAppointments } from '../storage/local-appointments';
 import { exportLocalBackup, restoreLocalBackup } from '../storage/local-backup';
 import { localMoney } from '../storage/local-money';
 import { localNotes } from '../storage/local-notes';
+import { localPrivateSync } from '../storage/local-private-sync';
 import { localNutrition } from '../storage/local-nutrition';
 import { localReflection } from '../storage/local-reflection';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
+import { signInPrivateSync } from '../storage/supabase-private-sync';
 import { palettes } from '../theme/palette';
 import type { Note, NoteFolder } from './notes/note';
 import type { Mood } from './reflection/mood';
@@ -176,6 +179,18 @@ jest.mock('expo-file-system', () => ({
 jest.mock('../storage/local-backup', () => ({
   exportLocalBackup: jest.fn(),
   restoreLocalBackup: jest.fn(jest.requireActual('../storage/local-backup').restoreLocalBackup),
+}));
+
+jest.mock('../storage/cloud-connection', () => ({
+  hasCloudConfig: jest.fn(() => false),
+  checkCloudConnection: jest.fn(),
+}));
+jest.mock('../storage/local-private-sync', () => ({
+  localPrivateSync: { status: jest.fn(), setEnabled: jest.fn(), sync: jest.fn(), resolve: jest.fn() },
+}));
+jest.mock('../storage/supabase-private-sync', () => ({
+  ...jest.requireActual('../storage/supabase-private-sync'),
+  signInPrivateSync: jest.fn(),
 }));
 
 jest.mock('../storage/localCheckIns', () => ({
@@ -2535,6 +2550,56 @@ test('adds Office morning and custom checklists, retrying the same payload after
 });
 
 const backupUri = 'file:///cache/DocumentPicker/kengy.json';
+
+test('Backup waits for explicit opt-in and Sync now, then asks before replacing a conflicting version', async () => {
+  const configured = jest.mocked(hasCloudConfig);
+  configured.mockReturnValue(true);
+  const session = {
+    endpoint: 'https://sync.example.invalid', owner: 'synthetic-owner',
+    pull: jest.fn(async () => []), push: jest.fn(async () => 1), signOut: jest.fn(async () => true),
+  };
+  const conflict = { section: 'notes' as const, device: '{"notes":[]}', cloud: { revision: 2, payload: '{"notes":[{}]}' } };
+  const status = jest.mocked(localPrivateSync.status);
+  status.mockResolvedValue({ enabled: false, conflicts: [] });
+  jest.mocked(signInPrivateSync).mockResolvedValueOnce(session);
+  jest.mocked(localPrivateSync.setEnabled).mockImplementationOnce(async () => {
+    status.mockResolvedValue({ enabled: true, conflicts: [] });
+  });
+  jest.mocked(localPrivateSync.sync).mockImplementationOnce(async () => {
+    status.mockResolvedValue({ enabled: true, conflicts: [conflict] });
+  });
+  jest.mocked(localPrivateSync.resolve).mockImplementationOnce(async () => {
+    status.mockResolvedValue({ enabled: true, conflicts: [] });
+  });
+  try {
+    await renderRouter('./src/app', { initialUrl: '/backup' });
+    const user = userEvent.setup();
+    const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+    expect(screen.queryByRole('button', { name: 'Sync now' })).toBeNull();
+    await fireEvent.changeText(screen.getByLabelText('Owner email'), 'owner@example.invalid');
+    await fireEvent.changeText(screen.getByLabelText('Owner password'), 'synthetic-test-password');
+    await press('Sign in to private sync');
+    expect(await screen.findByText('Signed in to the private owner account.')).toBeOnTheScreen();
+    expect(localPrivateSync.setEnabled).not.toHaveBeenCalled();
+    expect(localPrivateSync.sync).not.toHaveBeenCalled();
+    await press('Enable private sync');
+    expect(localPrivateSync.setEnabled).toHaveBeenCalledWith(session, true);
+    expect(localPrivateSync.sync).not.toHaveBeenCalled();
+    await user.press(await screen.findByRole('button', { name: 'Sync now' }));
+    expect(localPrivateSync.sync).toHaveBeenCalledWith(session, expect.any(Function));
+    await user.press(await screen.findByRole('button', { name: 'Review Notes versions' }));
+    await press('Keep cloud version');
+    expect(localPrivateSync.resolve).not.toHaveBeenCalled();
+    await press('Cancel');
+    expect(localPrivateSync.resolve).not.toHaveBeenCalled();
+    await press('Keep cloud version');
+    await press('Confirm version');
+    expect(localPrivateSync.resolve).toHaveBeenCalledWith(session, conflict, 'cloud', expect.any(Function));
+    expect(await screen.findByText('Cloud version saved on this device.')).toBeOnTheScreen();
+  } finally {
+    configured.mockReturnValue(false);
+  }
+});
 
 function pickBackupOnce(json: string) {
   jest.mocked(getDocumentAsync).mockResolvedValueOnce({

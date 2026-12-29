@@ -6,13 +6,14 @@ const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
 const { createAppointmentStorage } = require('./appointment-storage.ts');
-const { exportBackup, restoreBackup, RestoreRequiresCleanInstallationError } = require('./backup.ts');
+const { createSyncBackupStore, exportBackup, restoreBackup, RestoreRequiresCleanInstallationError } = require('./backup.ts');
 const { createCheckInStorage } = require('./checkInStorage.ts');
 const { createMoneyStorage } = require('./money-storage.ts');
 const { createNoteStorage } = require('./note-storage.ts');
 const { createNutritionStorage } = require('./nutrition-storage.ts');
 const { createReflectionStorage } = require('./reflection-storage.ts');
 const { createTaskStorage } = require('./task-storage.ts');
+const { createPrivateSync } = require('./private-sync.ts');
 const { defaultTargets } = require('../features/nutrition/targets.ts');
 const { catalogMeal, findThaiFoods } = require('../features/nutrition/thai-foods.ts');
 const { localDateKey } = require('../dates/local-date.ts');
@@ -63,6 +64,7 @@ function fixture(t, directory, { truncateTextBindings = false } = {}) {
     habitsDb, plannerDb, habits, tasks, appointments, notes, nutrition, money, reflections, close,
     exportJson: () => exportBackup(habits, tasks, appointments, notes, nutrition, money, reflections),
     restoreJson: (json) => restoreBackup(json, habits, tasks, appointments, notes, nutrition, money, reflections),
+    sync: createPrivateSync(createSyncBackupStore(habits, tasks, appointments, notes, nutrition, money, reflections)),
   };
 }
 
@@ -804,4 +806,145 @@ test('refuses a WAL target because both databases must commit together', async (
   target.plannerDb.db.exec('PRAGMA journal_mode = WAL');
   await assert.rejects(target.restoreJson(await source.exportJson()), /durable rollback journals/i);
   assert.equal(await target.exportJson(), before);
+});
+
+function mockSyncRemote() {
+  const sections = new Map();
+  const operations = new Map();
+  return {
+    endpoint: 'https://sync.example.invalid',
+    owner: 'fictional-owner',
+    pushCount: 0,
+    pullCount: 0,
+    sections,
+    async pull(known) {
+      this.pullCount++;
+      return [...sections].filter(([section, version]) => version.revision > (known[section] ?? 0))
+        .map(([section, version]) => ({ section, ...version }));
+    },
+    async push(section, operation) {
+      this.pushCount++;
+      const previous = operations.get(operation.id);
+      if (previous) {
+        assert.deepEqual(previous.operation, operation);
+        assert.equal(previous.section, section);
+        return previous.revision;
+      }
+      if ((sections.get(section)?.revision ?? 0) !== operation.baseRevision) return 0;
+      const revision = operation.baseRevision + 1;
+      sections.set(section, { revision, payload: operation.payload });
+      operations.set(operation.id, { section, operation, revision });
+      return revision;
+    },
+  };
+}
+
+test('private sync starts disabled, retains an uncertain upload across reopen, and syncs only changed sections', async (t) => {
+  const directory = fixtureDirectory(t);
+  const source = fixture(t, directory);
+  const remote = mockSyncRemote();
+  const changed = () => assert.fail('A local upload must not replace device data.');
+  await populateFixture(source);
+  await assert.rejects(source.sync.sync(remote, changed), { name: 'Error', message: /enabled connection/ });
+  assert.equal(remote.pullCount, 0);
+  assert.equal(remote.pushCount, 0);
+  await source.sync.setEnabled(remote, true);
+  assert.equal(remote.pushCount, 0);
+
+  const push = remote.push;
+  let lostAcknowledgement;
+  remote.push = async function (section, operation) {
+    const revision = await push.call(this, section, operation);
+    if (section === 'notes' && !lostAcknowledgement) {
+      lostAcknowledgement = operation.id;
+      throw new Error('Lost acknowledgement');
+    }
+    return revision;
+  };
+  await assert.rejects(source.sync.sync(remote, changed), /Lost acknowledgement/);
+  assert.equal(remote.sections.get('notes').revision, 1);
+  source.close();
+
+  const reopened = fixture(t, directory);
+  await assert.rejects(reopened.sync.sync({ ...remote, owner: 'another-owner' }, changed), /original owner/);
+  await reopened.notes.create({ ...unfiledNote, id: 'note-later' });
+  await reopened.sync.sync(remote, changed);
+  assert.equal(remote.sections.get('notes').revision, 2);
+  const pushCount = remote.pushCount;
+  await reopened.sync.sync(remote, changed);
+  assert.equal(remote.pushCount, pushCount);
+
+  const target = fixture(t, fixtureDirectory(t));
+  await target.sync.setEnabled(remote, true);
+  let applied = 0;
+  await target.sync.sync(remote, () => applied++);
+  assert.equal(applied, 1);
+  assert.equal(await target.exportJson(), await reopened.exportJson());
+  await assert.rejects(target.restoreJson(await reopened.exportJson()), RestoreRequiresCleanInstallationError);
+});
+
+test('cloud changes made during a pull preserve the concurrent device edit and require an explicit choice', async (t) => {
+  const remote = mockSyncRemote();
+  const first = fixture(t, fixtureDirectory(t));
+  const second = fixture(t, fixtureDirectory(t));
+  const applied = () => {};
+  await first.sync.setEnabled(remote, true);
+  await second.sync.setEnabled(remote, true);
+  await first.reflections.saveMood(firstDay, 'good');
+  await first.sync.sync(remote, applied);
+  await second.sync.sync(remote, applied);
+  await first.reflections.remove(firstDay);
+  await first.sync.sync(remote, applied);
+
+  const pull = remote.pull;
+  remote.pull = async function (known) {
+    remote.pull = pull;
+    const updates = await pull.call(this, known);
+    await second.reflections.saveText(firstDay, 'Device edit during pull');
+    return updates;
+  };
+  await second.sync.sync(remote, () => assert.fail('The editing device must retain its change.'));
+  const [conflict] = (await second.sync.status()).conflicts;
+  assert.equal(conflict.section, 'reflections');
+  assert.equal(conflict.cloud.payload, '[]');
+  assert.match(conflict.device, /Device edit during pull/);
+  await second.reflections.saveText(firstDay, 'Newer device edit');
+  await assert.rejects(second.sync.resolve(remote, conflict, 'cloud', applied), /versions changed/);
+  const [latest] = (await second.sync.status()).conflicts;
+  await second.sync.resolve(remote, latest, 'cloud', applied);
+  assert.deepEqual(JSON.parse(await second.exportJson()).reflections, []);
+  assert.deepEqual((await second.sync.status()).conflicts, []);
+});
+
+test('a rejected cloud write pulls the winning revision and a kept device version stays queued while paused', async (t) => {
+  const remote = mockSyncRemote();
+  const source = fixture(t, fixtureDirectory(t));
+  const peer = fixture(t, fixtureDirectory(t));
+  const applied = () => {};
+  await source.sync.setEnabled(remote, true);
+  await peer.sync.setEnabled(remote, true);
+  await source.reflections.saveMood(firstDay, 'good');
+  await source.sync.sync(remote, applied);
+  await peer.sync.sync(remote, applied);
+  await source.reflections.saveMood(firstDay, 'low');
+  await peer.reflections.saveMood(firstDay, 'great');
+
+  const push = remote.push;
+  remote.push = async function (section, operation) {
+    remote.push = push;
+    await peer.sync.sync(remote, applied);
+    return push.call(this, section, operation);
+  };
+  await source.sync.sync(remote, applied);
+  const [conflict] = (await source.sync.status()).conflicts;
+  assert.match(conflict.cloud.payload, /great/);
+  assert.match(conflict.device, /low/);
+  await source.sync.resolve(remote, conflict, 'device', applied);
+  await source.sync.setEnabled(remote, false);
+  await assert.rejects(source.sync.sync(remote, applied), /enabled connection/);
+  assert.match(remote.sections.get('reflections').payload, /great/);
+  await source.sync.setEnabled(remote, true);
+  await source.sync.sync(remote, applied);
+  assert.match(remote.sections.get('reflections').payload, /low/);
+  assert.equal(remote.sections.get('reflections').revision, 3);
 });
