@@ -65,6 +65,7 @@ export function MoreDrawer({ colors, onClose, onOpenWeekReview }: Props) {
                 </Pressable>
               </View>
               {destination('Notes', () => router.navigate('/notes'))}
+              {destination('Reflection', () => router.navigate('/reflection'))}
               {destination('Week review', onOpenWeekReview)}
               {destination('Backup', () => router.navigate('/backup'))}
             </ScrollView>

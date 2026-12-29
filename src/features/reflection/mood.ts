@@ -1,0 +1,11 @@
+export const moodLabels = {
+  'very-low': 'Very low',
+  low: 'Low',
+  okay: 'Okay',
+  good: 'Good',
+  great: 'Great',
+} as const;
+
+export type Mood = keyof typeof moodLabels;
+
+export const moods = Object.keys(moodLabels) as Mood[];

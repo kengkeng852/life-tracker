@@ -17,10 +17,12 @@ import { exportLocalBackup, restoreLocalBackup } from '../storage/local-backup';
 import { localMoney } from '../storage/local-money';
 import { localNotes } from '../storage/local-notes';
 import { localNutrition } from '../storage/local-nutrition';
+import { localReflection } from '../storage/local-reflection';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
 import { palettes } from '../theme/palette';
 import type { Note, NoteFolder } from './notes/note';
+import type { Mood } from './reflection/mood';
 import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
 import type { NutritionMode, NutritionTargets, TargetBaseline } from './nutrition/targets';
 import type { Transaction } from './money/transaction';
@@ -31,6 +33,7 @@ const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
 const mockAppointmentRows = new Map<string, Appointment>();
 const mockTaskRows = new Map<string, TaskDraft & { id: string; completedOn?: string | null; marks?: Set<string> }>();
 const mockNoteRows = new Map<string, Note>();
+const mockMoodRows = new Map<string, Mood>();
 const mockFolderRows = new Map<string, NoteFolder>();
 const mockMealRows = new Map<string, MealEntry & { dateKey: string }>();
 const mockMealFavorites = new Map<string, MealEntry>();
@@ -57,6 +60,7 @@ beforeEach(() => {
   mockAppointmentRows.clear();
   mockTaskRows.clear();
   mockNoteRows.clear();
+  mockMoodRows.clear();
   mockFolderRows.clear();
   mockMealRows.clear();
   mockMealFavorites.clear();
@@ -232,6 +236,13 @@ jest.mock('../storage/local-notes', () => {
     },
   };
 });
+
+jest.mock('../storage/local-reflection', () => ({
+  localReflection: {
+    readMood: jest.fn(async (dateKey: string) => mockMoodRows.get(dateKey) ?? null),
+    saveMood: jest.fn(async (dateKey: string, mood: Mood) => { mockMoodRows.set(dateKey, mood); }),
+  },
+}));
 
 jest.mock('../storage/local-appointments', () => {
   let sequence = 0;
@@ -1668,6 +1679,73 @@ test('opens and dismisses More and returns to the selected week for its review',
   await press('Week review');
   expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
   expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
+});
+
+test.each(appThemes)('records, changes and revisits a separate mood for each local date from More in $name', async ({ scheme, palette }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2027, 0, 1, 0, 5) });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const mood = (name: string) => screen.findByRole('radio', { name });
+
+  expect(screen.queryByRole('button', { name: 'Reflection' })).toBeNull();
+  await press('More');
+  await press('Reflection');
+  expect(screen).toHavePathname('/reflection');
+  expect(screen.getByRole('header', { name: 'Reflection' })).toHaveStyle({ color: palette.text });
+  expect(screen.getByRole('header', { name: plannerDateLabel('2027-01-01') })).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Next day' })).toBeDisabled();
+  await user.press(await mood('Good'));
+  expect(await mood('Good')).toBeChecked();
+  await user.press(await mood('Great'));
+  expect(await mood('Great')).toBeChecked();
+  expect(await mood('Good')).not.toBeChecked();
+
+  await press('Previous day');
+  expect(screen.getByRole('header', { name: plannerDateLabel('2026-12-31') })).toBeOnTheScreen();
+  expect(await mood('Great')).not.toBeChecked();
+  await user.press(await mood('Low'));
+  expect(await mood('Low')).toBeChecked();
+  await press('Next day');
+  expect(await mood('Great')).toBeChecked();
+  await press('Previous day');
+  expect(await mood('Low')).toBeChecked();
+  await press('Today');
+  expect(await mood('Great')).toBeChecked();
+
+  await press('Habits');
+  await press('More');
+  await press('Reflection');
+  expect(await mood('Great')).toBeChecked();
+});
+
+test('recovers a failed mood read and retries a failed mood write on its original date across midnight', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 59, 50) });
+  const read = jest.mocked(localReflection.readMood);
+  const write = jest.mocked(localReflection.saveMood);
+  read.mockRejectedValueOnce(new Error('Database open failed'));
+  write.mockRejectedValueOnce(new Error('Database write failed'));
+  await renderRouter('./src/app', { initialUrl: '/reflection' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load/);
+  expect(screen.queryByRole('radio', { name: 'Okay' })).toBeNull();
+  await press('Retry loading mood');
+  const radio = await screen.findByRole('radio', { name: 'Okay' });
+  await user.press(radio);
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm/);
+  expect(radio).not.toBeChecked();
+
+  await act(async () => { jest.advanceTimersByTime(12_000); });
+  await press('Retry saving mood');
+  expect(write.mock.calls.slice(-2)).toEqual([['2026-12-31', 'okay'], ['2026-12-31', 'okay']]);
+  expect(await screen.findByRole('radio', { name: 'Okay' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await press('Today');
+  expect(screen.getByRole('header', { name: plannerDateLabel('2027-01-01') })).toBeOnTheScreen();
+  expect(await screen.findByRole('radio', { name: 'Okay' })).not.toBeChecked();
 });
 
 test.each(appThemes)('opens Notes from More, retries a note across midnight and edits it on its original capture date in $name', async ({ scheme, palette }) => {
