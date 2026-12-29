@@ -35,3 +35,11 @@ test('leaves ambiguous amounts, fee-only text and unreadable details for manual 
     id, name: 'Demo', category: 'Food', dateKey: '2027-01-01', satang: 8700, kind: 'expense',
   });
 });
+
+test('does not read a fee as the paid amount when OCR puts the currency on a separate line', () => {
+  const feeOnly = 'Paid to: Demo Shop\nTransfer successful\nFee\nTHB\n5.00 THB';
+  assert.equal(parseSlipText(feeOnly).amount, '');
+  assert.equal(parseSlipText('ค่าธรรมเนียม\n฿\nบาท\n๕.๐๐ บาท').amount, '');
+  assert.equal(parseSlipText(`${feeOnly}\nAmount paid: 87.00 THB`).amount, '87.00');
+  assert.equal(parseSlipText(`${feeOnly}\nPayment successful\n87.00 THB`).amount, '87.00');
+});
