@@ -74,6 +74,9 @@ a { color: inherit; }
 .category-row { overflow-wrap: anywhere; }
 .notice { background: var(--soft); color: var(--ink); padding: 0.65rem 0.8rem; border-radius: 0.5rem; overflow-wrap: anywhere; }
 .navigation-notice { position: sticky; inset-block-start: 0; z-index: 2; }
+.explanation [hidden] { display: none; }
+.explanation pre { margin: 0; padding: 0.8rem; border-radius: 0.5rem; background: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.explanation [role="status"]:empty { position: absolute; }
 
 label { font-weight: 570; display: block; min-width: 0; }
 label small { font-weight: 400; }
