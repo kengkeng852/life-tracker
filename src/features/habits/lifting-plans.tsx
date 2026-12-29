@@ -7,6 +7,7 @@ import { localNutrition } from '../../storage/local-nutrition';
 import { localCheckIns } from '../../storage/localCheckIns';
 import type { LiftingPlan } from '../../storage/nutrition-storage';
 import { palettes } from '../../theme/palette';
+import { useStorageRevision, useSyncEdit } from '../backup/restore-context';
 import type { liftingWeek } from './lifting';
 
 type Session = ReturnType<typeof liftingWeek>['sessions'][number];
@@ -24,12 +25,16 @@ export function LiftingPlans({ sessions, renderCompletion, colors }: {
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const pending = useRef<{ dateKey: string; id: string } | null>(null);
   const inFlight = useRef(false);
+  const cloudRevision = useStorageRevision('nutrition');
+  useSyncEdit('habits', move !== null || saving);
+  useSyncEdit('nutrition', move !== null || saving || unconfirmed);
   const firstDay = sessions[0].key;
   const lastDay = sessions[sessions.length - 1].key;
   const today = localDateKey(new Date());
-  const currentWeek = `${firstDay}/${revision}`;
+  const currentWeek = `${firstDay}/${revision}/${cloudRevision}`;
 
   useFocusEffect(useCallback(() => {
     let current = true;
@@ -50,9 +55,11 @@ export function LiftingPlans({ sessions, renderCompletion, colors }: {
     try {
       await operation();
       pending.current = null;
+      setUnconfirmed(false);
       setMove(null);
       setRevision((value) => value + 1);
     } catch (failure) {
+      setUnconfirmed(pending.current !== null);
       setError(failure instanceof RangeError ? failure.message : 'Could not save lifting plan. Try again.');
     } finally {
       inFlight.current = false;

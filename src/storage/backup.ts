@@ -17,6 +17,7 @@ import { taskTitleLimit, taskVisibilityLabels, type TaskVisibility } from '../fe
 import { isMood } from '../features/reflection/mood.ts';
 import { reflectionTextLimit, type Reflection } from '../features/reflection/reflection.ts';
 import type { PlannerDatabase } from './planner-database.ts';
+import { syncSections, type LocalSnapshot, type SyncSection, type SyncState, type SyncStore } from './private-sync.ts';
 
 export type BackupV1 = {
   version: 1;
@@ -117,7 +118,7 @@ export async function readHabitBackup(db: SnapshotDatabase, version = 3): Promis
   };
 }
 
-async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV9, 'planner' | 'notes' | 'nutrition' | 'money' | 'reflections'>> {
+async function readPlannerBackup(db: SnapshotDatabase, schema: 'main' | 'restore_planner' = 'main'): Promise<Pick<BackupV9, 'planner' | 'notes' | 'nutrition' | 'money' | 'reflections'>> {
   const [row] = await db.getAllAsync<{
     tasks: string; taskOccurrences: string; appointments: string; folders: string; notes: string; nutrition: string;
     moneyEntries: string; monthlyLimits: string; reflections: string;
@@ -126,35 +127,35 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV9, '
       (SELECT json_group_array(json_object(
         'id', id, 'title', title, 'date_key', date_key, 'completed', completed,
         'completed_on', completed_on, 'visibility', visibility, 'weekday_mask', weekday_mask
-      ) ORDER BY rowid) FROM planner_tasks) AS tasks,
+      ) ORDER BY rowid) FROM ${schema}.planner_tasks) AS tasks,
       (SELECT json_group_array(json_object(
         'task_id', task_id, 'date_key', date_key
-      ) ORDER BY task_id, date_key) FROM planner_task_occurrences) AS taskOccurrences,
+      ) ORDER BY task_id, date_key) FROM ${schema}.planner_task_occurrences) AS taskOccurrences,
       (SELECT json_group_array(json_object(
         'id', id, 'title', title, 'date_key', date_key, 'time', time
-      ) ORDER BY id) FROM planner_appointments) AS appointments,
+      ) ORDER BY id) FROM ${schema}.planner_appointments) AS appointments,
       (SELECT json_group_array(json_object(
         'id', id, 'name', name, 'name_key', name_key
-      ) ORDER BY id) FROM note_folders) AS folders,
+      ) ORDER BY id) FROM ${schema}.note_folders) AS folders,
       (SELECT json_group_array(json_object(
         'id', id, 'text', text, 'date_key', date_key, 'created_at', created_at, 'folder_id', folder_id
-      ) ORDER BY id) FROM notes) AS notes,
+      ) ORDER BY id) FROM ${schema}.notes) AS notes,
       json_object(
-        'logs', (SELECT json_group_array(json_object('id', id, 'date_key', date_key, 'meal', json(meal)) ORDER BY rowid) FROM meal_logs),
-        'favorites', (SELECT json_group_array(json_object('id', id, 'meal', json(meal)) ORDER BY id) FROM meal_favorites),
-        'ingredients', (SELECT json_group_array(json_object('id', id, 'ingredient', json(ingredient)) ORDER BY id) FROM food_ingredients),
-        'plans', (SELECT json_group_array(json_object('id', id, 'date_key', date_key) ORDER BY date_key) FROM lifting_plans),
-        'targets', json((SELECT targets FROM nutrition_targets WHERE id = 1)),
-        'baseline', json((SELECT baseline FROM nutrition_target_baseline WHERE id = 1)),
-        'dayModes', (SELECT json_group_array(json_object('date_key', date_key, 'mode', mode) ORDER BY date_key) FROM nutrition_day_modes)
+        'logs', (SELECT json_group_array(json_object('id', id, 'date_key', date_key, 'meal', json(meal)) ORDER BY rowid) FROM ${schema}.meal_logs),
+        'favorites', (SELECT json_group_array(json_object('id', id, 'meal', json(meal)) ORDER BY id) FROM ${schema}.meal_favorites),
+        'ingredients', (SELECT json_group_array(json_object('id', id, 'ingredient', json(ingredient)) ORDER BY id) FROM ${schema}.food_ingredients),
+        'plans', (SELECT json_group_array(json_object('id', id, 'date_key', date_key) ORDER BY date_key) FROM ${schema}.lifting_plans),
+        'targets', json((SELECT targets FROM ${schema}.nutrition_targets WHERE id = 1)),
+        'baseline', json((SELECT baseline FROM ${schema}.nutrition_target_baseline WHERE id = 1)),
+        'dayModes', (SELECT json_group_array(json_object('date_key', date_key, 'mode', mode) ORDER BY date_key) FROM ${schema}.nutrition_day_modes)
       ) AS nutrition,
       (SELECT json_group_array(json_patch(json_object(
         'id', id, 'date_key', date_key, 'category', category, 'satang', satang, 'kind', kind
-      ), json_object('name', name)) ORDER BY rowid) FROM money_entries) AS moneyEntries,
+      ), json_object('name', name)) ORDER BY rowid) FROM ${schema}.money_entries) AS moneyEntries,
       (SELECT json_group_array(json_object('month_key', month_key, 'satang', satang) ORDER BY month_key)
-        FROM money_monthly_limits) AS monthlyLimits,
+        FROM ${schema}.money_monthly_limits) AS monthlyLimits,
       (SELECT json_group_array(json_object('date_key', date_key, 'mood', mood, 'text', text) ORDER BY date_key)
-        FROM daily_reflections) AS reflections
+        FROM ${schema}.daily_reflections) AS reflections
   `);
   const nutrition: Omit<NutritionBackup, 'targets'> & { targets: LegacyNutritionTargets | NutritionTargets | null } = JSON.parse(row.nutrition);
   const { targets } = nutrition;
@@ -535,19 +536,21 @@ async function assertEmptyTables(db: SnapshotDatabase, schema: 'main' | 'restore
   }
 }
 
-async function assertPristineHabits(db: SnapshotDatabase, version = 3) {
-  const { habits: { habits, schedules, checkIns }, habitQuantities } = await readHabitBackup(db, version);
+function isPristineHabits({ habits: { habits, schedules, checkIns }, habitQuantities }: HabitBackup) {
   if (habitQuantities.settings.length || habitQuantities.targets.length || habitQuantities.entries.length) {
-    throw new RestoreRequiresCleanInstallationError();
+    return false;
   }
-  if (!habits.length && !schedules.length && !checkIns.length) return;
-  const hasOnlySeeds = !checkIns.length && habits.length === presetHabits.length && schedules.length === presetHabits.length
+  if (!habits.length && !schedules.length && !checkIns.length) return true;
+  return !checkIns.length && habits.length === presetHabits.length && schedules.length === presetHabits.length
     && presetHabits.every(({ id, label, schedule: [first] }, index) => {
       const habit = habits[index];
       return habit.id === id && habit.label === label && habit.name_key === habitNameKey(label) && habit.archived === 0
         && schedules.some((row) => row.habit_id === id && row.effective_from === first.from && row.weekday_mask === first.weekdayMask);
     });
-  if (!hasOnlySeeds) throw new RestoreRequiresCleanInstallationError();
+}
+
+async function assertPristineHabits(db: SnapshotDatabase, version = 3) {
+  if (!isPristineHabits(await readHabitBackup(db, version))) throw new RestoreRequiresCleanInstallationError();
 }
 
 export async function assertPristineHabitsBeforeMigration(db: SnapshotDatabase) {
@@ -572,6 +575,57 @@ async function databasePath(db: SnapshotDatabase) {
   return path;
 }
 
+function assertSharedPlanner(path: string, other: string, area: string) {
+  if (path !== other) {
+    throw new Error(area === 'Appointments'
+      ? 'Restore requires one separate database for Planner.'
+      : `${area} and Planner must share a database.`);
+  }
+}
+
+async function preparePlannerPath(
+  tasks: PlannerSource, appointments: PlannerSource, notes: PlannerSource, nutrition: PlannerSource,
+  money: PlannerSource, reflections: PlannerSource, clean: boolean,
+) {
+  const before = (tables: readonly string[]) => clean
+    ? (db: SnapshotDatabase) => assertEmptyTables(db, 'main', tables)
+    : undefined;
+  const plannerPath = await databasePath(await tasks.prepareDatabase(before(plannerTables)));
+  assertSharedPlanner(plannerPath, await databasePath(await appointments.prepareDatabase()), 'Appointments');
+  assertSharedPlanner(plannerPath, await databasePath(await notes.prepareDatabase(before(noteTables))), 'Notes');
+  assertSharedPlanner(plannerPath, await databasePath(await nutrition.prepareDatabase(before(nutritionTables))), 'Nutrition');
+  assertSharedPlanner(plannerPath, await databasePath(await money.prepareDatabase(before(moneyTables))), 'Money');
+  assertSharedPlanner(plannerPath, await databasePath(await reflections.prepareDatabase(before(reflectionTables))), 'Reflection');
+  return plannerPath;
+}
+
+async function withAttachedPlanner<Result>(db: RestoreDatabase, plannerPath: string, work: () => Promise<Result>) {
+  if (plannerPath === await databasePath(db)) throw new Error('Restore requires one separate database for Planner.');
+  // SQLite commits both rollback journals together when the main database is file-backed.
+  await db.runAsync('ATTACH DATABASE ? AS restore_planner', plannerPath);
+  try {
+    await db.execAsync('BEGIN IMMEDIATE');
+    try {
+      for (const schema of ['main', 'restore_planner']) {
+        const [{ journal_mode }] = await db.getAllAsync<{ journal_mode: string }>(`PRAGMA ${schema}.journal_mode`);
+        const [{ synchronous }] = await db.getAllAsync<{ synchronous: number }>(`PRAGMA ${schema}.synchronous`);
+        if (!['delete', 'truncate', 'persist'].includes(journal_mode) || synchronous === 0) {
+          throw new Error('Restore requires durable rollback journals for both databases.');
+        }
+      }
+      const result = await work();
+      await db.execAsync('COMMIT');
+      return result;
+    } catch (error) {
+      // SQLite can already have rolled back after a failed write. Preserve that write error.
+      await db.execAsync('ROLLBACK').catch(() => {});
+      throw error;
+    }
+  } finally {
+    await db.execAsync('DETACH DATABASE restore_planner');
+  }
+}
+
 export async function restoreBackup(
   json: string,
   habits: { withRestoreDatabase: (work: (db: RestoreDatabase) => Promise<void>) => Promise<void> },
@@ -584,49 +638,121 @@ export async function restoreBackup(
 ): Promise<void> {
   const backup = parseBackup(json);
   await habits.withRestoreDatabase(async (db) => {
-    const mainPath = await databasePath(db);
-    const planner = await tasks.prepareDatabase((plannerDb) => assertEmptyTables(plannerDb, 'main', plannerTables));
-    const plannerPath = await databasePath(planner);
-    if (plannerPath === mainPath || plannerPath !== await databasePath(await appointments.prepareDatabase())) {
-      throw new Error('Restore requires one separate database for Planner.');
-    }
-    const notesDb = await notes.prepareDatabase((noteDb) => assertEmptyTables(noteDb, 'main', noteTables));
-    if (plannerPath !== await databasePath(notesDb)) throw new Error('Notes and Planner must share a database.');
-    const nutritionDb = await nutrition.prepareDatabase((db) => assertEmptyTables(db, 'main', nutritionTables));
-    if (plannerPath !== await databasePath(nutritionDb)) throw new Error('Nutrition and Planner must share a database.');
-    const moneyDb = await money.prepareDatabase((db) => assertEmptyTables(db, 'main', moneyTables));
-    if (plannerPath !== await databasePath(moneyDb)) throw new Error('Money and Planner must share a database.');
-    const reflectionDb = await reflections.prepareDatabase((db) => assertEmptyTables(db, 'main', reflectionTables));
-    if (plannerPath !== await databasePath(reflectionDb)) throw new Error('Reflection and Planner must share a database.');
-
-    // SQLite commits both rollback journals together when the main database is file-backed.
-    await db.runAsync('ATTACH DATABASE ? AS restore_planner', plannerPath);
-    try {
-      await db.execAsync('BEGIN IMMEDIATE');
-      try {
-        for (const schema of ['main', 'restore_planner']) {
-          const [{ journal_mode }] = await db.getAllAsync<{ journal_mode: string }>(`PRAGMA ${schema}.journal_mode`);
-          const [{ synchronous }] = await db.getAllAsync<{ synchronous: number }>(`PRAGMA ${schema}.synchronous`);
-          if (!['delete', 'truncate', 'persist'].includes(journal_mode) || synchronous === 0) {
-            throw new Error('Restore requires durable rollback journals for both databases.');
-          }
-        }
-        await assertPristineHabits(db);
-        await assertEmptyTables(db, 'restore_planner', plannerTables);
-        await writeBackup(db, backup);
-        await db.execAsync('COMMIT');
-      } catch (error) {
-        // SQLite can already have rolled back after a failed write. Preserve that write error.
-        await db.execAsync('ROLLBACK').catch(() => {});
-        throw error;
-      }
-    } finally {
-      await db.execAsync('DETACH DATABASE restore_planner');
-    }
+    const plannerPath = await preparePlannerPath(tasks, appointments, notes, nutrition, money, reflections, true);
+    await withAttachedPlanner(db, plannerPath, async () => {
+      await assertPristineHabits(db);
+      await assertEmptyTables(db, 'restore_planner', plannerTables);
+      await writeBackup(db, backup);
+    });
   });
 }
 
-async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, planner, notes, nutrition, money, reflections }: BackupV9) {
+type SyncBackupSources = {
+  withDataDatabase: <Result>(work: (db: RestoreDatabase) => Promise<Result>) => Promise<Result>;
+};
+
+async function readSyncBackup(db: RestoreDatabase): Promise<BackupV9> {
+  return { version: 9, ...await readHabitBackup(db), ...await readPlannerBackup(db, 'restore_planner') };
+}
+
+function snapshot(backup: BackupV9): LocalSnapshot {
+  const { habits, habitQuantities, planner, notes, nutrition, money, reflections } = backup;
+  return {
+    habits: { payload: JSON.stringify({ habits, habitQuantities }), pristine: isPristineHabits(backup) },
+    planner: { payload: JSON.stringify(planner), pristine: !planner.tasks.length && !planner.appointments.length },
+    notes: { payload: JSON.stringify(notes), pristine: !notes.folders.length && !notes.notes.length },
+    nutrition: {
+      payload: JSON.stringify(nutrition),
+      pristine: !nutrition.logs.length && !nutrition.favorites.length && !nutrition.ingredients.length
+        && !nutrition.targets && !nutrition.plans.length && !nutrition.dayModes.length && !nutrition.baseline.legacy,
+    },
+    money: { payload: JSON.stringify(money), pristine: !money.entries.length && !money.monthlyLimits.length },
+    reflections: { payload: JSON.stringify(reflections), pristine: !reflections.length },
+  };
+}
+
+async function replaceSyncSections(db: RestoreDatabase, versions: Partial<Record<SyncSection, string>>) {
+  const data = await readSyncBackup(db);
+  const sections = syncSections.filter((section) => versions[section] !== undefined);
+  for (const section of sections) {
+    const value: unknown = JSON.parse(versions[section]!);
+    if (section === 'habits') {
+      requireBackup(isRecord(value), section);
+      data.habits = value.habits as BackupV9['habits'];
+      data.habitQuantities = value.habitQuantities as BackupV9['habitQuantities'];
+    } else {
+      Object.assign(data, { [section]: value });
+    }
+  }
+  const checked = parseBackup(JSON.stringify(data));
+
+  const tables: Record<SyncSection, readonly string[]> = {
+    habits: ['habit_quantity_entries', 'habit_check_ins'],
+    planner: ['planner_task_occurrences', 'planner_tasks', 'planner_appointments'],
+    notes: ['notes', 'note_folders'],
+    nutrition: nutritionTables,
+    money: moneyTables,
+    reflections: reflectionTables,
+  };
+  for (const section of sections) {
+    const schema = section === 'habits' ? 'main' : 'restore_planner';
+    await db.execAsync(tables[section].map((table) => `DELETE FROM ${schema}.${table};`).join('\n'));
+  }
+  await writeBackup(db, checked, sections);
+}
+
+export function createSyncBackupStore(
+  habits: SyncBackupSources,
+  tasks: PlannerSource,
+  appointments: PlannerSource,
+  notes: PlannerSource,
+  nutrition: PlannerSource & { prepareTargets: () => Promise<void> },
+  money: PlannerSource,
+  reflections: PlannerSource,
+): SyncStore {
+  return {
+    async transaction(work) {
+      const plannerPath = await preparePlannerPath(tasks, appointments, notes, nutrition, money, reflections, false);
+      // Nutrition initialization reads Habits and must finish before entering the Habits queue.
+      await nutrition.prepareTargets();
+      return habits.withDataDatabase((db) => withAttachedPlanner(db, plannerPath, async () => {
+        await db.execAsync(`
+          CREATE TABLE IF NOT EXISTS main.private_sync_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            state TEXT NOT NULL
+          );
+        `);
+        const [row] = await db.getAllAsync<{ state: string }>('SELECT state FROM main.private_sync_state WHERE id = 1');
+        return work({
+          state: row ? JSON.parse(row.state) as SyncState : null,
+          save: async (state) => {
+            await db.runAsync(`
+              INSERT INTO main.private_sync_state (id, state) VALUES (1, ?)
+              ON CONFLICT (id) DO UPDATE SET state = excluded.state
+            `, JSON.stringify(state));
+          },
+          read: async () => snapshot(await readSyncBackup(db)),
+          replace: (versions) => replaceSyncSections(db, versions),
+          newId: async () => {
+            const [{ id }] = await db.getAllAsync<{ id: string }>('SELECT lower(hex(randomblob(16))) AS id');
+            return id;
+          },
+        });
+      }));
+    },
+  };
+}
+
+async function writeBackup(db: RestoreDatabase, backup: BackupV9, sections: readonly SyncSection[] = syncSections) {
+  if (sections.includes('habits')) await writeBackupHabits(db, backup);
+  if (sections.includes('planner')) await writeBackupPlanner(db, backup);
+  if (sections.includes('notes')) await writeBackupNotes(db, backup);
+  if (sections.includes('reflections')) await writeBackupReflections(db, backup);
+  if (sections.includes('nutrition')) await writeBackupNutrition(db, backup);
+  if (sections.includes('money')) await writeBackupMoney(db, backup);
+}
+
+async function writeBackupHabits(db: RestoreDatabase, { habits, habitQuantities }: BackupV9) {
   await db.execAsync('DELETE FROM main.habit_schedules; DELETE FROM main.habits;');
   // JSON escapes embedded NULs so the iOS native string binder passes all bytes to SQLite.
   await db.runAsync(`
@@ -659,6 +785,9 @@ async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, plann
       value ->> '$.previous_amount', value ->> '$.revision'
     FROM json_each(?)
   `, JSON.stringify(habitQuantities.entries));
+}
+
+async function writeBackupPlanner(db: RestoreDatabase, { planner }: BackupV9) {
   await db.runAsync(`
     INSERT INTO restore_planner.planner_tasks (id, title, date_key, completed, completed_on, visibility, weekday_mask)
     SELECT value ->> '$.id', value ->> '$.title', value ->> '$.date_key', value ->> '$.completed',
@@ -675,6 +804,9 @@ async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, plann
     SELECT value ->> '$.id', value ->> '$.title', value ->> '$.date_key', value ->> '$.time'
     FROM json_each(?)
   `, JSON.stringify(planner.appointments));
+}
+
+async function writeBackupNotes(db: RestoreDatabase, { notes }: BackupV9) {
   await db.runAsync(`
     INSERT INTO restore_planner.note_folders (id, name, name_key)
     SELECT value ->> '$.id', value ->> '$.name', value ->> '$.name_key'
@@ -685,11 +817,17 @@ async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, plann
     SELECT value ->> '$.id', value ->> '$.text', value ->> '$.date_key', value ->> '$.created_at', value ->> '$.folder_id'
     FROM json_each(?)
   `, JSON.stringify(notes.notes));
+}
+
+async function writeBackupReflections(db: RestoreDatabase, { reflections }: BackupV9) {
   await db.runAsync(`
     INSERT INTO restore_planner.daily_reflections (date_key, mood, text)
     SELECT value ->> '$.date_key', value ->> '$.mood', value ->> '$.text'
     FROM json_each(?)
   `, JSON.stringify(reflections));
+}
+
+async function writeBackupNutrition(db: RestoreDatabase, { nutrition }: BackupV9) {
   await db.runAsync(`
     INSERT INTO restore_planner.meal_logs (id, date_key, meal)
     SELECT value ->> '$.id', value ->> '$.date_key', value -> '$.meal'
@@ -718,6 +856,9 @@ async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, plann
     INSERT INTO restore_planner.nutrition_day_modes (date_key, mode)
     SELECT value ->> '$.date_key', value ->> '$.mode' FROM json_each(?)
   `, JSON.stringify(nutrition.dayModes));
+}
+
+async function writeBackupMoney(db: RestoreDatabase, { money }: BackupV9) {
   await db.runAsync(`
     INSERT INTO restore_planner.money_entries (id, date_key, category, satang, kind, name)
     SELECT value ->> '$.id', value ->> '$.date_key', value ->> '$.category', value ->> '$.satang', value ->> '$.kind', value ->> '$.name'

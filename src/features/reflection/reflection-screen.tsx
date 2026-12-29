@@ -5,6 +5,7 @@ import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-d
 import { useToday } from '../../dates/use-today';
 import { localReflection } from '../../storage/local-reflection';
 import { palettes } from '../../theme/palette';
+import { useSyncEdit } from '../backup/restore-context';
 import { moodLabels, moods, type Mood } from './mood';
 import { reflectionTextLimit, type Reflection } from './reflection';
 
@@ -45,6 +46,7 @@ export function ReflectionScreen() {
   const [failed, setFailed] = useState<Change | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [draft, setDraft] = useState('');
+  useSyncEdit('reflections', panel !== null || operation !== null || failed !== null);
   const writing = useRef(false);
   const saving = operation === 'save';
   const busy = operation !== null;

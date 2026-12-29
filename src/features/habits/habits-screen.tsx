@@ -5,6 +5,7 @@ import { useToday } from '../../dates/use-today';
 import { localNutrition } from '../../storage/local-nutrition';
 import { localCheckIns } from '../../storage/localCheckIns';
 import { palettes } from '../../theme/palette';
+import { useSyncEdit } from '../backup/restore-context';
 import { createCheckInSession } from './checkInSession';
 import {
   activeHabitsForWeek, type CheckIns, type Habit, checkInStatus, habitScheduleFor, localDateKey, summarizeHabitWeek, weekFor,
@@ -55,6 +56,8 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
     reviewRequest?.onOpened();
   }, [reviewRequest]);
   const [showLifting, setShowLifting] = useState(false);
+  useSyncEdit('habits', Boolean(management && management.kind !== 'list') || showReminders
+    || storage.phase === 'saving' || storage.phase === 'saveError');
   const dark = useColorScheme() === 'dark';
   const colors = dark ? palettes.graphite : palettes.ink;
   const { width, fontScale } = useWindowDimensions();

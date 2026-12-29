@@ -3,6 +3,7 @@ import { Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput,
 
 import { localNotes } from '../../storage/local-notes';
 import { palettes } from '../../theme/palette';
+import { useSyncEdit } from '../backup/restore-context';
 import { EditorAction } from './editor-action';
 import { FolderEditor } from './folder-editor';
 import { folderLabel, FolderOptions, type FolderFilter } from './folder-options';
@@ -20,6 +21,7 @@ export function NotesScreen() {
   const [panel, setPanel] = useState<Panel | null>(null);
   const [filter, setFilter] = useState<FolderFilter>();
   const [query, setQuery] = useState('');
+  useSyncEdit('notes', panel?.kind === 'note' || panel?.kind === 'newFolder');
   const search = query.trim().toLowerCase();
   const folders = library && library !== 'error' ? library.folders : [];
   const filterName = folderLabel(folders, filter);

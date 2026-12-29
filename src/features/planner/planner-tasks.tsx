@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { localTasks } from '../../storage/local-tasks';
 import type { palettes } from '../../theme/palette';
+import { useSyncEdit } from '../backup/restore-context';
 import { PlannerItemEditor } from './planner-item-editor';
 import { type PlannerTask, repeatCaption } from './task';
 
@@ -29,6 +30,7 @@ export function PlannerTasks({ date, colors, onSelectDate, onAddEvent }: Props) 
   const [expandedDay, setExpandedDay] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ dateKey: string; task: PlannerTask | null; checklist?: boolean } | null>(null);
   const [updating, setUpdating] = useState(false);
+  useSyncEdit('planner', updating);
   const [failedDay, setFailedDay] = useState<string | null>(null);
   const writeInProgress = useRef(false);
   const result = day?.dateKey === dateKey && day.revision === revision ? day.result : undefined;
