@@ -38,3 +38,24 @@ test('period defaults use Bangkok dates and invalid custom dates produce readabl
   assert.equal(baht(-1n), '−฿0.01');
   assert.equal(baht(9_007_199_254_740_993n), '฿90,071,992,547,409.93');
 });
+
+test('category changes keep an unchanged preset and anchor while edited dates can become custom', () => {
+  const today = '2026-12-29';
+  const preset = { period: 'Week', anchor: '2026-12-09', category: 'Food' };
+  const available = ['Food'];
+  const unchanged = reportFilters({ ...preset, start: '2026-12-07', end: '2026-12-13' }, today, available);
+  assert.equal(unchanged.period, 'Week');
+  assert.equal(unchanged.anchor, preset.anchor);
+  assert.equal(unchanged.category, 'Food');
+
+  const custom = reportFilters({ ...preset, start: '2026-12-08', end: '2026-12-13' }, today, available);
+  assert.equal(custom.period, 'Custom');
+  assert.equal(custom.anchor, '2026-12-13');
+
+  const invalid = reportFilters({ ...preset, start: '2026-12-14', end: '2026-12-13' }, today, available);
+  assert.equal(invalid.period, 'Week');
+  assert.equal(invalid.anchor, preset.anchor);
+  assert.equal(invalid.start, '2026-12-07');
+  assert.equal(invalid.end, '2026-12-13');
+  assert.match(invalid.message, /valid date range/);
+});

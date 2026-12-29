@@ -3,6 +3,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { moneyCategoryLimit, moneyNameLimit } from '../../src/features/money/transaction.ts';
+import { useDraftNavigation } from './draft-navigation';
 
 type Fields = { kind: string; date: string; category: string; amount: string; name: string };
 const blankFields = (date: string): Fields => ({ kind: 'expense', date, category: '', amount: '', name: '' });
@@ -13,6 +14,7 @@ export function EntryForm({ today, categories }: { today: string; categories: st
   const operation = useRef<(Fields & { id: string }) | null>(null);
   const inFlight = useRef(false);
   const router = useRouter();
+  const setDraftLocked = useDraftNavigation();
 
   function setField(field: keyof Fields, value: string) {
     setFields((current) => ({ ...current, [field]: value }));
@@ -22,6 +24,7 @@ export function EntryForm({ today, categories }: { today: string; categories: st
     event.preventDefault();
     if (inFlight.current) return;
     inFlight.current = true;
+    setDraftLocked(true);
     setStatus({ phase: 'pending' });
     try {
       operation.current ??= { id: crypto.randomUUID(), ...fields };
@@ -33,11 +36,15 @@ export function EntryForm({ today, categories }: { today: string; categories: st
       });
       const result = await response.json();
       if (!response.ok || result.saved !== true) {
-        if (response.status === 400) operation.current = null;
+        if (response.status === 400) {
+          operation.current = null;
+          setDraftLocked(false);
+        }
         setStatus({ phase: response.status === 400 ? 'error' : 'retry', message: result.message || 'Retry to confirm this save.' });
         return;
       }
       operation.current = null;
+      setDraftLocked(false);
       setFields(blankFields(today));
       setStatus({ phase: 'saved', message: 'Entry saved. Check the report filters to find it.' });
       router.refresh();

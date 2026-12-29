@@ -4,24 +4,28 @@ import { dashboardClient, moneyRemote, verifyOwner } from '../lib/dashboard-serv
 import { InvalidMoneyPayload, readMoney } from '../lib/money-sync';
 import { baht, filterHref, moneyReport, reportCategories, reportFilters, reportToday, sharePercent, type Search } from '../lib/money-report';
 import { signOut } from './actions';
+import { DraftNavigationGuard } from './draft-navigation';
 import { EntryForm } from './entry-form';
 import { SignIn } from './sign-in';
 
 export const dynamic = 'force-dynamic';
 
-function Shell({ children, showSignOut = false }: { children: ReactNode; showSignOut?: boolean }) {
-  return (
+function Shell({ children, showSignOut = false, protectDraft = false }: {
+  children: ReactNode; showSignOut?: boolean; protectDraft?: boolean;
+}) {
+  const shell = (
     <>
       <a href="#main" className="skip-link">Skip to content</a>
       <header className="top-bar">
         <div className="frame top-content">
-          <a href="/" className="brand">Kengy</a>
-          {showSignOut && <form action={signOut}><button className="secondary">Sign out</button></form>}
+          <a href="/" className="brand" data-report-navigation>Kengy</a>
+          {showSignOut && <form action={signOut} data-report-navigation><button className="secondary">Sign out</button></form>}
         </div>
       </header>
       <main className="frame main" id="main">{children}</main>
     </>
   );
+  return protectDraft ? <DraftNavigationGuard>{shell}</DraftNavigationGuard> : shell;
 }
 
 function AccessPanel({ title, children, showSignOut }: { title: string; children: ReactNode; showSignOut?: boolean }) {
@@ -79,7 +83,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     income > max ? (income > spent ? income : spent) : (spent > max ? spent : max), 0n
   );
   return (
-    <Shell showSignOut>
+    <Shell showSignOut protectDraft>
       <header className="report-header">
         <div><h1>Money</h1><p>Income, spending and cash flow</p></div>
         <a className="secondary" href="#new-entry">Add entry</a>
@@ -88,19 +92,23 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       <section className="panel filters stack" aria-label="Report filters">
         <div className="period-row">
           <nav aria-label="Report periods" className="periods">
-            {periodOptions.map((period) => <a key={period} href={filterHref(period, filter.anchor, filter.category)}
+            {periodOptions.map((period) => <a key={period} href={filterHref(period, filter.anchor, filter.category)} data-report-navigation
               className={period === filter.period ? 'selected' : undefined}
               aria-current={period === filter.period ? 'true' : undefined}>{period}</a>)}
           </nav>
           <div className="period-range">
             {navigation?.earlier && filter.period !== 'Custom' &&
-              <a className="secondary" href={filterHref(filter.period, navigation.earlier, filter.category)} aria-label="Previous period">←</a>}
+              <a className="secondary" href={filterHref(filter.period, navigation.earlier, filter.category)} aria-label="Previous period" data-report-navigation>←</a>}
             <span className="numerals">{filter.start}{filter.start !== filter.end && ` to ${filter.end}`}</span>
             {navigation?.later && filter.period !== 'Custom' &&
-              <a className="secondary" href={filterHref(filter.period, navigation.later, filter.category)} aria-label="Next period">→</a>}
+              <a className="secondary" href={filterHref(filter.period, navigation.later, filter.category)} aria-label="Next period" data-report-navigation>→</a>}
           </div>
         </div>
-        <form method="get" action="/" className="filter-fields">
+        <form method="get" action="/" className="filter-fields" data-report-navigation>
+          {filter.period !== 'Custom' && <>
+            <input type="hidden" name="period" value={filter.period} />
+            <input type="hidden" name="anchor" value={filter.anchor} />
+          </>}
           <label>From<input name="start" type="date" defaultValue={filter.start} required /></label>
           <label>Through<input name="end" type="date" defaultValue={filter.end} required /></label>
           <label>Category<select name="category" defaultValue={filter.category}>

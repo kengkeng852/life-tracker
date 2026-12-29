@@ -73,6 +73,7 @@ a { color: inherit; }
 .category-list { list-style: none; display: grid; gap: 0.9rem; margin: 0; padding: 0; }
 .category-row { overflow-wrap: anywhere; }
 .notice { background: var(--soft); color: var(--ink); padding: 0.65rem 0.8rem; border-radius: 0.5rem; overflow-wrap: anywhere; }
+.navigation-notice { position: sticky; inset-block-start: 0; z-index: 2; }
 
 label { font-weight: 570; display: block; min-width: 0; }
 label small { font-weight: 400; }

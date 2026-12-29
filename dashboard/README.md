@@ -16,7 +16,7 @@ Use Node.js 22.18 or later. Follow the [disposable Supabase setup](../docs/priva
 
 3. Open the local URL printed by Next.js and sign in with the provisioned sync owner account. If you already have fictional data in the mobile app, use **Sync now** there to publish its Money records.
 
-Use **Add entry** for manual income or expense. After a successful save, pull it into the mobile app with **Sync now**. If both copies changed independently, use **Review versions** in the mobile app. If the dashboard cannot confirm a save, keep the tab open and use **Retry this entry**. The original draft remains visible until it is acknowledged.
+Use **Add entry** for manual income or expense. After a successful save, pull it into the mobile app with **Sync now**. If both copies changed independently, use **Review versions** in the mobile app. If the dashboard cannot confirm a save, keep the tab open and use **Retry this entry**. The original draft stays in memory and the dashboard pauses report navigation until the save is confirmed.
 
 ## Verify
 

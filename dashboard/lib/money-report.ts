@@ -17,14 +17,18 @@ export function reportToday(now = new Date()) {
 export function reportFilters(search: Search, today: string, categories: string[]): Filter {
   const { start, end, period, anchor } = search;
   const category = typeof search.category === 'string' && categories.includes(search.category) ? search.category : '';
-  if (typeof start === 'string' && typeof end === 'string' && parseLocalDate(start) && parseLocalDate(end) && start <= end) {
+  const selected = periodOptions.find((option) => option === period);
+  const mode = selected ?? 'Month';
+  const date = typeof anchor === 'string' && parseLocalDate(anchor) ? anchor : today;
+  const range = moneyPeriod(date, mode);
+  const validRange = typeof start === 'string' && typeof end === 'string' && parseLocalDate(start) && parseLocalDate(end) && start <= end;
+  if (validRange && (!selected || start !== range.start || end !== range.end)) {
     return { start, end, period: 'Custom', anchor: end, category };
   }
-  const mode = periodOptions.find((option) => option === period) ?? 'Month';
-  const date = typeof anchor === 'string' && parseLocalDate(anchor) ? anchor : today;
   return {
-    ...moneyPeriod(date, mode), period: mode, anchor: date, category,
-    message: start === undefined && end === undefined ? undefined : 'Enter a valid date range. The selected period is shown below.',
+    start: range.start, end: range.end, period: mode, anchor: date, category,
+    message: validRange || (start === undefined && end === undefined)
+      ? undefined : 'Enter a valid date range. The selected period is shown below.',
   };
 }
 
