@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
-import { localDateKey, shiftLocalDay } from '../../dates/local-date';
+import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { localReflection } from '../../storage/local-reflection';
 import { palettes } from '../../theme/palette';
@@ -35,17 +35,20 @@ export function ReflectionScreen() {
   const colors = useColorScheme() === 'dark' ? palettes.graphite : palettes.ink;
   const today = useToday();
   const todayKey = localDateKey(today);
-  const [date, setDate] = useState(today);
-  const dateKey = localDateKey(date);
-  const dateLabel = date.toLocaleDateString(undefined, dateFormat);
+  const [dateKey, setDateKey] = useState(todayKey);
+  const date = parseLocalDate(dateKey);
+  const dateLabel = date?.toLocaleDateString(undefined, dateFormat) ?? dateKey;
   const [day, setDay] = useState<Reflection | null | 'loading' | 'error'>('loading');
   const entry = typeof day === 'string' ? null : day;
   const [revision, setRevision] = useState(0);
-  const [saving, setSaving] = useState(false);
+  const [operation, setOperation] = useState<'save' | 'reload' | null>(null);
   const [failed, setFailed] = useState<Change | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [draft, setDraft] = useState('');
   const writing = useRef(false);
+  const saving = operation === 'save';
+  const busy = operation !== null;
+  const moodChangePending = failed?.kind === 'mood';
 
   useEffect(() => {
     let current = true;
@@ -56,11 +59,15 @@ export function ReflectionScreen() {
     return () => { current = false; };
   }, [dateKey, revision]);
 
-  function selectDate(next: Date) {
-    if (writing.current || localDateKey(next) === dateKey) return;
+  function selectDate(next: string) {
+    if (writing.current || next === dateKey) return;
     setDay('loading');
     setFailed(null);
-    setDate(next);
+    setDateKey(next);
+  }
+
+  function moveDay(offset: number) {
+    if (date) selectDate(localDateKey(shiftLocalDay(date, offset)));
   }
 
   function retryRead() {
@@ -82,11 +89,28 @@ export function ReflectionScreen() {
     else closePanel();
   }
 
+  async function reloadMood() {
+    if (writing.current) return;
+    writing.current = true;
+    setOperation('reload');
+    try {
+      const saved = await localReflection.read(dateKey);
+      setDay(saved);
+      setFailed(null);
+    } catch {
+      // The previous write is still unconfirmed. Keep both recovery actions available.
+    } finally {
+      writing.current = false;
+      setOperation(null);
+    }
+  }
+
   async function save(change: Change) {
     if (writing.current) return;
+    if (failed?.kind === 'mood' && (change.kind !== 'mood' || change.mood !== failed.mood)) return;
     if (change.kind === 'mood' && change.mood === entry?.mood && failed?.kind !== 'mood') return;
     writing.current = true;
-    setSaving(true);
+    setOperation('save');
     setFailed(null);
     try {
       let saved: Reflection | null;
@@ -116,7 +140,7 @@ export function ReflectionScreen() {
       setFailed(change);
     } finally {
       writing.current = false;
-      setSaving(false);
+      setOperation(null);
     }
   }
 
@@ -175,10 +199,9 @@ export function ReflectionScreen() {
         {dateLabel}
       </Text>
       <View style={[styles.actions, styles.dateActions]}>
-        <ReflectionAction label="Previous day" colors={colors} disabled={saving} onPress={() => selectDate(shiftLocalDay(date, -1))} />
-        <ReflectionAction label="Next day" colors={colors} disabled={saving || dateKey >= todayKey}
-          onPress={() => selectDate(shiftLocalDay(date, 1))} />
-        {dateKey !== todayKey && <ReflectionAction label="Today" colors={colors} disabled={saving} onPress={() => selectDate(today)} />}
+        <ReflectionAction label="Previous day" colors={colors} disabled={busy || !date} onPress={() => moveDay(-1)} />
+        <ReflectionAction label="Next day" colors={colors} disabled={busy || !date || dateKey >= todayKey} onPress={() => moveDay(1)} />
+        {dateKey !== todayKey && <ReflectionAction label="Today" colors={colors} disabled={busy} onPress={() => selectDate(todayKey)} />}
       </View>
       <Text accessibilityRole="header" style={[styles.section, { color: colors.text }]}>Mood</Text>
       {day === 'loading' ? (
@@ -195,7 +218,8 @@ export function ReflectionScreen() {
               const checked = option === entry?.mood;
               return (
                 <Pressable key={option} accessibilityRole="radio" accessibilityLabel={moodLabels[option]}
-                  accessibilityState={{ checked, disabled: saving }} disabled={saving} onPress={() => void save({ kind: 'mood', mood: option })}
+                  accessibilityState={{ checked, disabled: busy || moodChangePending }} disabled={busy || moodChangePending}
+                  onPress={() => void save({ kind: 'mood', mood: option })}
                   style={({ pressed }) => [styles.mood, {
                     borderColor: colors.border, backgroundColor: pressed || checked ? colors.currentDay : colors.surface,
                   }]}>
@@ -206,10 +230,14 @@ export function ReflectionScreen() {
             })}
           </View>
           {saving && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>Saving mood…</Text>}
-          {failed?.kind === 'mood' && (
+          {operation === 'reload' && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>Reloading mood…</Text>}
+          {moodChangePending && (
             <View style={styles.status}>
               <Text accessibilityRole="alert" style={{ color: colors.text }}>Could not confirm your mood was saved.</Text>
-              <ReflectionAction label="Retry saving mood" colors={colors} onPress={() => void save(failed)} />
+              <View style={styles.actions}>
+                <ReflectionAction label="Retry saving mood" colors={colors} disabled={busy} onPress={() => void save(failed)} />
+                <ReflectionAction label="Reload mood" colors={colors} disabled={busy} onPress={() => void reloadMood()} />
+              </View>
             </View>
           )}
           {entry && (
@@ -217,9 +245,10 @@ export function ReflectionScreen() {
               <Text accessibilityRole="header" style={[styles.section, { color: colors.text }]}>Daily reflection</Text>
               {entry.text !== null && <Text style={[styles.body, { color: colors.text }]}>{entry.text}</Text>}
               <View style={styles.actions}>
-                <ReflectionAction label={entry.text === null ? 'Add reflection' : 'Edit reflection'} colors={colors} disabled={saving}
-                  onPress={() => { setDraft(entry.text ?? ''); setPanel('edit'); }} />
-                <ReflectionAction label="Delete entry" colors={colors} disabled={saving} onPress={() => setPanel('delete')} />
+                <ReflectionAction label={entry.text === null ? 'Add reflection' : 'Edit reflection'} colors={colors}
+                  disabled={busy || moodChangePending} onPress={() => { setDraft(entry.text ?? ''); setPanel('edit'); }} />
+                <ReflectionAction label="Delete entry" colors={colors} disabled={busy || moodChangePending}
+                  onPress={() => setPanel('delete')} />
               </View>
             </View>
           )}
