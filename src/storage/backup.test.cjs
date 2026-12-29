@@ -11,6 +11,7 @@ const { createCheckInStorage } = require('./checkInStorage.ts');
 const { createMoneyStorage } = require('./money-storage.ts');
 const { createNoteStorage } = require('./note-storage.ts');
 const { createNutritionStorage } = require('./nutrition-storage.ts');
+const { createReflectionStorage } = require('./reflection-storage.ts');
 const { createTaskStorage } = require('./task-storage.ts');
 const { defaultTargets } = require('../features/nutrition/targets.ts');
 const { catalogMeal, findThaiFoods } = require('../features/nutrition/thai-foods.ts');
@@ -52,15 +53,16 @@ function fixture(t, directory, { truncateTextBindings = false } = {}) {
   const notes = createNoteStorage(async () => plannerDb);
   const nutrition = createNutritionStorage(async () => plannerDb);
   const money = createMoneyStorage(async () => plannerDb);
+  const reflections = createReflectionStorage(async () => plannerDb);
   function close() {
     for (const connection of connections.splice(0)) connection.close();
   }
   if (directory) directory.close.push(close);
   else t.after(close);
   return {
-    habitsDb, plannerDb, habits, tasks, appointments, notes, nutrition, money, close,
-    exportJson: () => exportBackup(habits, tasks, appointments, notes, nutrition, money),
-    restoreJson: (json) => restoreBackup(json, habits, tasks, appointments, notes, nutrition, money),
+    habitsDb, plannerDb, habits, tasks, appointments, notes, nutrition, money, reflections, close,
+    exportJson: () => exportBackup(habits, tasks, appointments, notes, nutrition, money, reflections),
+    restoreJson: (json) => restoreBackup(json, habits, tasks, appointments, notes, nutrition, money, reflections),
   };
 }
 
@@ -136,7 +138,7 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
   const source = fixture(t);
   await populateFixture(source);
   assert.deepEqual(JSON.parse(await source.exportJson()), {
-    version: 8,
+    version: 9,
     habitQuantities: emptyQuantities,
     habits: {
       habits: [...seedHabits, { id: 'habit-z', label: 'Café', name_key: 'café', archived: 1 }],
@@ -168,19 +170,21 @@ test('exports all SQLite record types with IDs, local dates, history, and nulls'
     },
     nutrition: emptyNutrition,
     money: { entries: [expense, income].map(({ dateKey, ...entry }) => ({ ...entry, date_key: dateKey })), monthlyLimits: [] },
+    reflections: [],
   });
 });
 
 test('initializes unused databases and exports arrays for empty tables', async (t) => {
   const { exportJson, habitsDb } = fixture(t);
   assert.deepEqual(JSON.parse(await exportJson()), {
-    version: 8,
+    version: 9,
     habitQuantities: emptyQuantities,
     habits: { habits: seedHabits, schedules: seedSchedules, checkIns: [] },
     planner: { tasks: [], taskOccurrences: [], appointments: [] },
     notes: { folders: [], notes: [] },
     nutrition: emptyNutrition,
     money: { entries: [], monthlyLimits: [] },
+    reflections: [],
   });
   habitsDb.db.exec('DELETE FROM habit_schedules; DELETE FROM habits;');
   assert.deepEqual(JSON.parse(await exportJson()).habits, { habits: [], schedules: [], checkIns: [] });
@@ -373,7 +377,7 @@ test('restores a version 1 backup without Notes into a clean installation', asyn
   await target.restoreJson(legacy);
   const exported = await target.exportJson();
   assert.equal(versionOneBackup(exported), legacy);
-  assert.equal(JSON.parse(exported).version, 8);
+  assert.equal(JSON.parse(exported).version, 9);
   assert.deepEqual(JSON.parse(exported).notes, { folders: [], notes: [] });
 });
 
@@ -391,7 +395,8 @@ test('restores versions 2 to 5 with frozen legacy targets and their original sec
   await source.nutrition.log('repeat', nextDay, meal, false);
   await source.nutrition.savePlan('plan', nextDay);
   const json = await source.exportJson();
-  const { habitQuantities, nutrition, money, ...old } = JSON.parse(json);
+  const { habitQuantities, nutrition, money, reflections, ...old } = JSON.parse(json);
+  assert.deepEqual(reflections, []);
   const legacyNutrition = { logs: nutrition.logs, favorites: nutrition.favorites, ingredients: nutrition.ingredients, plans: nutrition.plans, targets };
   assert.deepEqual(nutrition.logs[0].meal, meal);
   const legacy = JSON.stringify({ ...old, version: 2 });
@@ -410,7 +415,7 @@ test('restores versions 2 to 5 with frozen legacy targets and their original sec
   assert.deepEqual(restoredThree.money, { entries: [], monthlyLimits: [] });
   assert.deepEqual(restoredThree.habitQuantities, emptyQuantities);
   assert.deepEqual(restoredThree.nutrition.targets, migratedTargets);
-  assert.equal(restoredThree.version, 8);
+  assert.equal(restoredThree.version, 9);
   for (const version of [4, 5]) {
     const target = fixture(t, fixtureDirectory(t));
     await target.restoreJson(JSON.stringify({ ...old, nutrition: legacyNutrition, money: { entries: money.entries }, version, ...(version === 5 ? { habitQuantities } : {}) }));
@@ -504,13 +509,22 @@ test('rejects malformed backups before opening either store', async (t) => {
   const notes = createNoteStorage(unopened);
   const nutrition = createNutritionStorage(unopened);
   const money = createMoneyStorage(unopened);
-  const restore = (json) => restoreBackup(json, habits, tasks, appointments, notes, nutrition, money);
+  const reflections = createReflectionStorage(unopened);
+  const restore = (json) => restoreBackup(json, habits, tasks, appointments, notes, nutrition, money, reflections);
 
   await assert.rejects(restore('{'), /invalid backup/i);
   for (const mutate of [
     (data) => { data.version = 999; },
     (data) => { data.version = 1; },
     (data) => { data.version = 3; },
+    (data) => { data.version = 8; },
+    (data) => { delete data.reflections; },
+    (data) => { data.reflections = [{ date_key: '2027-02-29', mood: 'low', text: null }]; },
+    (data) => { data.reflections = [{ date_key: firstDay, mood: 'toString', text: null }]; },
+    (data) => { data.reflections = [{ date_key: firstDay, mood: 'low' }]; },
+    (data) => { data.reflections = [{ date_key: firstDay, mood: 'low', text: '  ' }]; },
+    (data) => { data.reflections = [{ date_key: firstDay, mood: 'low', text: 'x'.repeat(501) }]; },
+    (data) => { data.reflections = [1, 2].map(() => ({ date_key: firstDay, mood: 'low', text: null })); },
     (data) => { delete data.notes; },
     (data) => { delete data.notes.notes; },
     (data) => { delete data.notes.folders; },
@@ -594,9 +608,10 @@ test('protects an installation containing only a note or a folder from current a
 test('protects Money-only installations from current and legacy backups', async (t) => {
   const source = fixture(t);
   const current = await source.exportJson();
-  const { money, habitQuantities, nutrition: { baseline, dayModes, ...nutrition }, ...legacy } = JSON.parse(current);
+  const { money, habitQuantities, reflections, nutrition: { baseline, dayModes, ...nutrition }, ...legacy } = JSON.parse(current);
   assert.deepEqual(money.entries, []);
   assert.deepEqual(habitQuantities, emptyQuantities);
+  assert.deepEqual(reflections, []);
   const target = fixture(t, fixtureDirectory(t), { truncateTextBindings: true });
   await target.money.add(expense);
   assert.deepEqual(baseline, emptyNutrition.baseline);
@@ -614,8 +629,9 @@ test('round-trips monthly limits and restores version 6 without a limit', async 
   await source.money.setMonthlyLimit(month, 12345);
   await source.money.setMonthlyLimit('2099-12', 25000);
   const json = await source.exportJson();
-  const current = JSON.parse(json);
-  assert.equal(current.version, 8);
+  const { reflections, ...current } = JSON.parse(json);
+  assert.equal(current.version, 9);
+  assert.deepEqual(reflections, []);
   assert.deepEqual(current.money.monthlyLimits, [{ month_key: month, satang: 12345 }, { month_key: '2099-12', satang: 25000 }]);
 
   const directory = fixtureDirectory(t);
@@ -697,10 +713,12 @@ test('rejects legacy targets before migrations can change occupied tables', asyn
   assert.deepEqual(readLegacyTasks(), before);
 });
 
-test('rolls back both databases when a Planner, Notes, or Money write fails and allows retry', async (t) => {
+test('rolls back both databases when a Planner, Notes, Money, or Reflection write fails and allows retry', async (t) => {
   const source = fixture(t);
   await populateFixture(source);
   await source.money.setMonthlyLimit(firstDay.slice(0, 7), 12345);
+  await source.reflections.saveMood(firstDay, 'good');
+  await source.reflections.saveText(firstDay, 'A quiet evening');
   await source.habits.saveHabit({
     id: 'quantity', label: 'Practice', weekdayMask: 127, creating: true, from: firstDay,
     quantity: { unit: 'hr', increment: 125, target: 500 },
@@ -710,7 +728,7 @@ test('rolls back both databases when a Planner, Notes, or Money write fails and 
     entry: { amount: 125, previousAmount: 0, revision: 'q-add' },
   });
   const backup = await source.exportJson();
-  for (const table of ['planner_appointments', 'notes', 'money_entries', 'money_monthly_limits']) {
+  for (const table of ['planner_appointments', 'notes', 'daily_reflections', 'money_entries', 'money_monthly_limits']) {
     const target = fixture(t, fixtureDirectory(t));
     const before = await target.exportJson();
     target.plannerDb.db.exec(`
@@ -725,14 +743,57 @@ test('rolls back both databases when a Planner, Notes, or Money write fails and 
   }
 });
 
-test('refuses to restore when Notes and Planner use different files', async (t) => {
+test('refuses to restore when Notes, Money or Reflection use a separate file from Planner', async (t) => {
   const source = fixture(t);
   const target = fixture(t, fixtureDirectory(t));
   const unrelated = fixture(t, fixtureDirectory(t));
   const json = await source.exportJson();
-  await assert.rejects(restoreBackup(json, target.habits, target.tasks, target.appointments, unrelated.notes, target.nutrition, target.money), /share a database/i);
-  await assert.rejects(restoreBackup(json, target.habits, target.tasks, target.appointments, target.notes, target.nutrition, unrelated.money), /Money and Planner must share a database/i);
+  await assert.rejects(restoreBackup(json, target.habits, target.tasks, target.appointments, unrelated.notes, target.nutrition,
+    target.money, target.reflections), /share a database/i);
+  await assert.rejects(restoreBackup(json, target.habits, target.tasks, target.appointments, target.notes, target.nutrition,
+    unrelated.money, target.reflections), /Money and Planner must share a database/i);
+  await assert.rejects(restoreBackup(json, target.habits, target.tasks, target.appointments, target.notes, target.nutrition,
+    target.money, unrelated.reflections), /Reflection and Planner must share a database/i);
   assert.equal(await target.exportJson(), json);
+});
+
+test('round-trips mood-only and text reflections with current backups and reads version 8 without reflections', async (t) => {
+  const source = fixture(t, fixtureDirectory(t), { truncateTextBindings: true });
+  const text = 'วันนี้ดี\0Keep the rest\n🍵';
+  await source.reflections.saveMood(firstDay, 'very-low');
+  await source.reflections.saveMood(leapDay, 'okay');
+  await source.reflections.saveText(leapDay, text);
+  await source.notes.create(unfiledNote);
+  const backup = await source.exportJson();
+  const { reflections, ...legacy } = JSON.parse(backup);
+  assert.deepEqual(reflections, [
+    { date_key: firstDay, mood: 'very-low', text: null },
+    { date_key: leapDay, mood: 'okay', text },
+  ]);
+
+  const directory = fixtureDirectory(t);
+  const target = fixture(t, directory, { truncateTextBindings: true });
+  await target.restoreJson(backup);
+  target.close();
+  const reopened = fixture(t, directory, { truncateTextBindings: true });
+  assert.equal(await reopened.exportJson(), backup);
+  assert.deepEqual(await reopened.reflections.read(leapDay), { mood: 'okay', text });
+  assert.deepEqual(await reopened.notes.list(), [unfiledNote]);
+
+  const olderBackup = JSON.stringify({ ...legacy, version: 8 });
+  const legacyTarget = fixture(t, fixtureDirectory(t));
+  await legacyTarget.restoreJson(olderBackup);
+  assert.deepEqual(JSON.parse(await legacyTarget.exportJson()).reflections, []);
+  assert.deepEqual(await legacyTarget.notes.list(), [unfiledNote]);
+
+  const occupied = fixture(t, fixtureDirectory(t));
+  await occupied.reflections.saveMood(nextDay, 'great');
+  for (const json of [backup, olderBackup, versionOneBackup(backup)]) {
+    await assert.rejects(occupied.restoreJson(json), RestoreRequiresCleanInstallationError);
+    assert.deepEqual(await occupied.reflections.read(nextDay), { mood: 'great', text: null });
+    assert.equal(await occupied.reflections.read(firstDay), null);
+    assert.deepEqual(await occupied.notes.list(), []);
+  }
 });
 
 test('refuses a WAL target because both databases must commit together', async (t) => {

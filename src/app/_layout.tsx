@@ -94,6 +94,7 @@ export default function RootLayout() {
               <Tabs.Screen name="nutrition" options={{ title: 'Nutrition', tabBarAccessibilityLabel: 'Nutrition' }} />
               <Tabs.Screen name="money" options={{ title: 'Money', tabBarAccessibilityLabel: 'Money' }} />
               <Tabs.Screen name="notes" options={{ title: 'Notes', href: null }} />
+              <Tabs.Screen name="reflection" options={{ title: 'Reflection', href: null }} />
               <Tabs.Screen name="backup" options={{ title: 'Backup', href: null }} />
             </Tabs>
           </SafeAreaView>

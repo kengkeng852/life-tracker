@@ -17,10 +17,13 @@ import { exportLocalBackup, restoreLocalBackup } from '../storage/local-backup';
 import { localMoney } from '../storage/local-money';
 import { localNotes } from '../storage/local-notes';
 import { localNutrition } from '../storage/local-nutrition';
+import { localReflection } from '../storage/local-reflection';
 import { localTasks } from '../storage/local-tasks';
 import { localCheckIns } from '../storage/localCheckIns';
 import { palettes } from '../theme/palette';
 import type { Note, NoteFolder } from './notes/note';
+import type { Mood } from './reflection/mood';
+import type { Reflection } from './reflection/reflection';
 import type { Ingredient, Meal, MealEntry, SavedIngredient } from './nutrition/meal';
 import type { NutritionMode, NutritionTargets, TargetBaseline } from './nutrition/targets';
 import type { Transaction } from './money/transaction';
@@ -31,6 +34,7 @@ const mockWriteBackupFile = jest.fn<Promise<void>, [string]>(async () => {});
 const mockAppointmentRows = new Map<string, Appointment>();
 const mockTaskRows = new Map<string, TaskDraft & { id: string; completedOn?: string | null; marks?: Set<string> }>();
 const mockNoteRows = new Map<string, Note>();
+const mockReflectionRows = new Map<string, Reflection>();
 const mockFolderRows = new Map<string, NoteFolder>();
 const mockMealRows = new Map<string, MealEntry & { dateKey: string }>();
 const mockMealFavorites = new Map<string, MealEntry>();
@@ -57,6 +61,7 @@ beforeEach(() => {
   mockAppointmentRows.clear();
   mockTaskRows.clear();
   mockNoteRows.clear();
+  mockReflectionRows.clear();
   mockFolderRows.clear();
   mockMealRows.clear();
   mockMealFavorites.clear();
@@ -232,6 +237,21 @@ jest.mock('../storage/local-notes', () => {
     },
   };
 });
+
+jest.mock('../storage/local-reflection', () => ({
+  localReflection: {
+    read: jest.fn(async (dateKey: string) => mockReflectionRows.get(dateKey) ?? null),
+    saveMood: jest.fn(async (dateKey: string, mood: Mood) => {
+      mockReflectionRows.set(dateKey, { mood, text: mockReflectionRows.get(dateKey)?.text ?? null });
+    }),
+    saveText: jest.fn(async (dateKey: string, value: string) => {
+      const entry = mockReflectionRows.get(dateKey);
+      if (!entry) throw new Error('Mood is unavailable');
+      mockReflectionRows.set(dateKey, { ...entry, text: value.trim() || null });
+    }),
+    remove: jest.fn(async (dateKey: string) => { mockReflectionRows.delete(dateKey); }),
+  },
+}));
 
 jest.mock('../storage/local-appointments', () => {
   let sequence = 0;
@@ -1670,6 +1690,263 @@ test('opens and dismisses More and returns to the selected week for its review',
   expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
 });
 
+test.each(appThemes)('records, changes and revisits a separate mood for each local date from More in $name', async ({ scheme, palette }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2027, 0, 1, 0, 5) });
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const mood = (name: string) => screen.findByRole('radio', { name });
+
+  expect(screen.queryByRole('button', { name: 'Reflection' })).toBeNull();
+  await press('More');
+  await press('Reflection');
+  expect(screen).toHavePathname('/reflection');
+  expect(screen.getByRole('header', { name: 'Reflection' })).toHaveStyle({ color: palette.text });
+  expect(screen.getByRole('header', { name: plannerDateLabel('2027-01-01') })).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Next day' })).toBeDisabled();
+  await user.press(await mood('Good'));
+  expect(await mood('Good')).toBeChecked();
+  await user.press(await mood('Great'));
+  expect(await mood('Great')).toBeChecked();
+  expect(await mood('Good')).not.toBeChecked();
+
+  await press('Previous day');
+  expect(screen.getByRole('header', { name: plannerDateLabel('2026-12-31') })).toBeOnTheScreen();
+  expect(await mood('Great')).not.toBeChecked();
+  await user.press(await mood('Low'));
+  expect(await mood('Low')).toBeChecked();
+  await press('Next day');
+  expect(await mood('Great')).toBeChecked();
+  await press('Previous day');
+  expect(await mood('Low')).toBeChecked();
+  await press('Today');
+  expect(await mood('Great')).toBeChecked();
+
+  await press('Habits');
+  await press('More');
+  await press('Reflection');
+  expect(await mood('Great')).toBeChecked();
+});
+
+test('recovers a failed mood read and retries a failed mood write on its original date across midnight', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 59, 50) });
+  const read = jest.mocked(localReflection.read);
+  const write = jest.mocked(localReflection.saveMood);
+  read.mockRejectedValueOnce(new Error('Database open failed'));
+  write.mockRejectedValueOnce(new Error('Database write failed'));
+  await renderRouter('./src/app', { initialUrl: '/reflection' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load/);
+  expect(screen.queryByRole('radio', { name: 'Okay' })).toBeNull();
+  await press('Retry loading mood');
+  const radio = await screen.findByRole('radio', { name: 'Okay' });
+  await user.press(radio);
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm/);
+  expect(radio).not.toBeChecked();
+
+  await act(async () => { jest.advanceTimersByTime(12_000); });
+  await press('Retry saving mood');
+  expect(write.mock.calls.slice(-2)).toEqual([['2026-12-31', 'okay'], ['2026-12-31', 'okay']]);
+  expect(await screen.findByRole('radio', { name: 'Okay' })).toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await press('Today');
+  expect(screen.getByRole('header', { name: plannerDateLabel('2027-01-01') })).toBeOnTheScreen();
+  expect(await screen.findByRole('radio', { name: 'Okay' })).not.toBeChecked();
+});
+
+test('reconciles an unconfirmed mood before editing or deleting a saved reflection', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 59, 45) });
+  const dateKey = '2026-12-31';
+  const text = 'Prior reflection';
+  mockReflectionRows.set(dateKey, { mood: 'good', text });
+  await renderRouter('./src/app', { initialUrl: '/reflection' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const mood = async (name: string) => screen.findByRole('radio', { name });
+  const reload = jest.mocked(localReflection.read);
+  const save = jest.mocked(localReflection.saveMood);
+  const before = save.mock.calls.length;
+
+  expect(await mood('Good')).toBeChecked();
+  save.mockImplementationOnce(async (date, value) => {
+    mockReflectionRows.set(date, { mood: value, text });
+    throw new Error('Mood write acknowledgement lost');
+  });
+  reload.mockRejectedValueOnce(new Error('Could not read committed mood'));
+  await user.press(await mood('Great'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm/);
+  expect(screen.getByRole('button', { name: 'Edit reflection' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Delete entry' })).toBeDisabled();
+  expect(await mood('Low')).toBeDisabled();
+  expect(screen.getByText(text)).toBeOnTheScreen();
+
+  await act(async () => { jest.advanceTimersByTime(20_000); });
+  expect(screen.getByRole('header', { name: plannerDateLabel(dateKey) })).toBeOnTheScreen();
+  reload.mockRejectedValueOnce(new Error('Still cannot read committed mood'));
+  await press('Reload mood');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm/);
+  expect(screen.getByRole('button', { name: 'Retry saving mood' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Edit reflection' })).toBeDisabled();
+  await press('Reload mood');
+  expect(await mood('Great')).toBeChecked();
+  expect(save.mock.calls.slice(before)).toEqual([[dateKey, 'great']]);
+  expect(screen.queryByRole('alert')).toBeNull();
+  await press('Edit reflection');
+  const input = screen.getByLabelText('Reflection (optional)');
+  expect(input).toHaveDisplayValue(text);
+  await user.type(input, ' updated');
+  await press('Save reflection');
+  expect(await screen.findByText(text + ' updated')).toBeOnTheScreen();
+  expect(await mood('Great')).toBeChecked();
+});
+
+test('keeps an open reflection bound to its selected calendar day after a time zone change', async () => {
+  const localMidnight = new Date(2026, 11, 30);
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 0, 30) });
+  const dateKey = '2026-12-30';
+  const previousKey = '2026-12-29';
+  mockReflectionRows.set(dateKey, { mood: 'good', text: 'Current day' });
+  mockReflectionRows.set(previousKey, { mood: 'low', text: 'Prior day entry' });
+  await renderRouter('./src/app', { initialUrl: '/reflection' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const write = jest.mocked(localReflection.saveText);
+  const remove = jest.mocked(localReflection.remove);
+  await screen.findByText('Current day');
+  await press('Edit reflection');
+
+  // Reinterpret the original selected instant as the previous day in the new zone.
+  const readDayOfMonth = Date.prototype.getDate;
+  const firstHour = localMidnight.getTime();
+  jest.spyOn(Date.prototype, 'getDate').mockImplementation(function (this: Date) {
+    const instant = this.getTime();
+    return instant >= firstHour && instant < firstHour + 3_600_000 ? 29 : readDayOfMonth.call(this);
+  });
+  const input = screen.getByLabelText('Reflection (optional)');
+  await user.clear(input);
+  await user.type(input, 'Current day updated');
+  await press('Save reflection');
+  expect(write).toHaveBeenLastCalledWith(dateKey, 'Current day updated');
+  expect(await screen.findByText('Current day updated')).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: plannerDateLabel(dateKey) })).toBeOnTheScreen();
+  await press('Delete entry');
+  await press('Confirm delete');
+  expect(remove).toHaveBeenLastCalledWith(dateKey);
+  expect(mockReflectionRows.get(previousKey)).toEqual({ mood: 'low', text: 'Prior day entry' });
+  await press('Previous day');
+  expect(await screen.findByText('Prior day entry')).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: plannerDateLabel(previousKey) })).toBeOnTheScreen();
+});
+
+test.each(appThemes)('adds, edits, clears and confirms deletion of a dated reflection in $name', async ({ scheme, palette }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2027, 0, 1, 0, 5) });
+  await renderRouter('./src/app', { initialUrl: '/reflection' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const pickMood = async (name: string) => user.press(await screen.findByRole('radio', { name }));
+  const input = () => screen.getByLabelText('Reflection (optional)');
+
+  await pickMood('Good');
+  await press('Add reflection');
+  expect(screen.getByRole('header', { name: 'Edit reflection' })).toHaveStyle({ color: palette.text });
+  await user.type(input(), 'A quiet start');
+  await press('Cancel');
+  await press('Keep editing');
+  expect(input()).toHaveDisplayValue('A quiet start');
+  await press('Save reflection');
+  expect(await screen.findByText('A quiet start')).toBeOnTheScreen();
+
+  await press('Previous day');
+  await pickMood('Low');
+  await press('Add reflection');
+  await user.type(input(), 'Yesterday only');
+  await press('Save reflection');
+  expect(await screen.findByText('Yesterday only')).toBeOnTheScreen();
+  await press('Next day');
+  expect(await screen.findByText('A quiet start')).toBeOnTheScreen();
+  await press('Edit reflection');
+  await user.clear(input());
+  await user.type(input(), 'A better morning');
+  await press('Save reflection');
+  expect(await screen.findByText('A better morning')).toBeOnTheScreen();
+  await press('Edit reflection');
+  await user.clear(input());
+  await press('Save reflection');
+  expect(await screen.findByRole('button', { name: 'Add reflection' })).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Good' })).toBeChecked();
+
+  await press('Delete entry');
+  expect(screen.getByRole('header', { name: 'Delete this day’s entry?' })).toBeOnTheScreen();
+  expect(screen.getByText(plannerDateLabel('2027-01-01'))).toBeOnTheScreen();
+  await press('Cancel');
+  expect(screen.getByRole('radio', { name: 'Good' })).toBeChecked();
+  await press('Delete entry');
+  await press('Confirm delete');
+  expect(await screen.findByRole('radio', { name: 'Good' })).not.toBeChecked();
+  expect(screen.queryByRole('button', { name: 'Delete entry' })).toBeNull();
+  await press('Previous day');
+  expect(await screen.findByText('Yesterday only')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Low' })).toBeChecked();
+});
+
+test.each(appThemes)('keeps a dirty reflection and reconciles missed save and delete acknowledgements in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 59, 45) });
+  await renderRouter('./src/app', { initialUrl: '/reflection' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const write = jest.mocked(localReflection.saveText);
+  const remove = jest.mocked(localReflection.remove);
+  const dateKey = '2026-12-31';
+  const title = 'Keep this draft';
+
+  await user.press(await screen.findByRole('radio', { name: 'Great' }));
+  await press('Add reflection');
+  await user.type(screen.getByLabelText('Reflection (optional)'), title);
+  expect(screen.queryByRole('button', { name: 'Previous day' })).toBeNull();
+  write.mockRejectedValueOnce(new Error('Could not write'));
+  await press('Save reflection');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm the reflection/);
+  expect(screen.getByLabelText('Reflection (optional)')).toHaveDisplayValue(title);
+
+  await press('Habits');
+  await act(async () => { jest.advanceTimersByTime(20_000); });
+  await press('More');
+  await press('Reflection');
+  expect(screen.getByText(plannerDateLabel(dateKey))).toBeOnTheScreen();
+  expect(screen.getByLabelText('Reflection (optional)')).toHaveDisplayValue(title);
+  write.mockImplementationOnce(async (date, text) => {
+    mockReflectionRows.set(date, { mood: 'great', text });
+    throw new Error('Write acknowledgement lost');
+  });
+  await press('Save reflection');
+  expect(write.mock.calls.slice(-2)).toEqual([[dateKey, title], [dateKey, title]]);
+  expect(await screen.findByText(title)).toBeOnTheScreen();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await press('Today');
+  expect(screen.getByRole('header', { name: plannerDateLabel('2027-01-01') })).toBeOnTheScreen();
+  expect(await screen.findByRole('radio', { name: 'Great' })).not.toBeChecked();
+  await press('Previous day');
+  expect(await screen.findByText(title)).toBeOnTheScreen();
+
+  await press('Delete entry');
+  remove.mockRejectedValueOnce(new Error('Could not delete'));
+  await press('Confirm delete');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm deletion/);
+  remove.mockImplementationOnce(async (date) => {
+    mockReflectionRows.delete(date);
+    throw new Error('Delete acknowledgement lost');
+  });
+  await press('Confirm delete');
+  expect(remove.mock.calls.slice(-2)).toEqual([[dateKey], [dateKey]]);
+  expect(await screen.findByRole('radio', { name: 'Great' })).not.toBeChecked();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 test.each(appThemes)('opens Notes from More, retries a note across midnight and edits it on its original capture date in $name', async ({ scheme, palette }) => {
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
   const captureDate = new Date(2026, 11, 31, 23, 59);
@@ -2365,6 +2642,9 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   await press('More');
   await press('Notes');
   expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
+  await press('More');
+  await press('Reflection');
+  expect(await screen.findByRole('radio', { name: 'Good' })).not.toBeChecked();
   await press('Planner');
   await user.press(plannerDateButton('2026-12-31'));
   expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
@@ -2372,7 +2652,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(screen).toHavePathname('/planner/all-tasks');
   expect(await screen.findByText('No tasks yet')).toBeOnTheScreen();
 
-  const json = JSON.stringify({ version: 7, habits: {}, planner: {}, notes: {}, nutrition: {}, money: {} });
+  const json = JSON.stringify({ version: 9, habits: {}, planner: {}, notes: {}, nutrition: {}, money: {}, reflections: [] });
   pickBackupOnce(json);
   jest.mocked(restoreLocalBackup).mockImplementationOnce(async () => {
     mockSavedCheckIns = new Map([['2026-12-30', new Set(['draw', 'lifting'])]]);
@@ -2389,6 +2669,8 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
     await localNutrition.saveDayMode('2026-12-30', 'weights');
     await localMoney.add({ id: 'restored-money', kind: 'expense', category: 'Stationery', dateKey: '2026-12-30', satang: 9950 });
     await localMoney.setMonthlyLimit('2026-12', 25000);
+    await localReflection.saveMood('2026-12-30', 'good');
+    await localReflection.saveText('2026-12-30', 'Restored evening reflection');
   });
   await press('More');
   await press('Backup');
@@ -2414,6 +2696,10 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   await press('Filter notes: All notes');
   await user.press(screen.getByRole('radio', { name: 'Sketching' }));
   expect(screen.getByRole('button', { name: 'Edit Ink study' })).toBeOnTheScreen();
+  await press('More');
+  await press('Reflection');
+  expect(await screen.findByText('Restored evening reflection')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: 'Good' })).toBeChecked();
   await press('Money');
   expect(await screen.findByText('Net −฿99.5')).toBeOnTheScreen();
   expect(await screen.findByText('฿150.5 remaining')).toBeOnTheScreen();
