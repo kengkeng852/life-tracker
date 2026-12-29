@@ -3,9 +3,9 @@ import { moneyPeriod, periodOptions, type Period } from '../../src/features/mone
 import type { Transaction } from '../../src/features/money/transaction.ts';
 
 export type Search = Record<string, string | string[] | undefined>;
-type Filter = {
-  start: string; end: string; period: Period | 'Custom'; anchor: string;
-  category: string; message?: string;
+export type MoneySelection = { start: string; end: string; category: string };
+type Filter = MoneySelection & {
+  period: Period | 'Custom'; anchor: string; message?: string;
 };
 
 export function reportToday(now = new Date()) {
@@ -49,7 +49,7 @@ function accumulate(sum: Totals, { kind, satang }: Transaction) {
   else sum.income += BigInt(satang);
 }
 
-export function moneyReport(entries: readonly Transaction[], filter: Filter) {
+export function moneyReport(entries: readonly Transaction[], filter: MoneySelection) {
   const visible = entries.filter(({ dateKey, category }) =>
     dateKey >= filter.start && dateKey <= filter.end && (!filter.category || filter.category === category)
   ).reverse().sort((a, b) => b.dateKey.localeCompare(a.dateKey));

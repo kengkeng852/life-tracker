@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react';
 import { moneyPeriod, periodOptions } from '../../src/features/money/money-period.ts';
 import { dashboardClient, moneyRemote, verifyOwner } from '../lib/dashboard-server';
+import { aggregateInput, assistantConfig, assistantPreview } from '../lib/money-assistant';
 import { InvalidMoneyPayload, readMoney } from '../lib/money-sync';
 import { baht, filterHref, moneyReport, reportCategories, reportFilters, reportToday, sharePercent, type Search } from '../lib/money-report';
 import { signOut } from './actions';
 import { DraftNavigationGuard } from './draft-navigation';
 import { EntryForm } from './entry-form';
+import { MoneyExplanation } from './money-explanation';
 import { SignIn } from './sign-in';
 
 export const dynamic = 'force-dynamic';
@@ -46,7 +48,7 @@ async function loadDashboard() {
     const access = await verifyOwner(client);
     if (access !== 'owner') return { access } as const;
     const snapshot = await readMoney(moneyRemote(client));
-    return { access, entries: snapshot.entries } as const;
+    return { access, entries: snapshot.entries, revision: snapshot.revision } as const;
   } catch (error) {
     return { access: error instanceof InvalidMoneyPayload ? 'invalid' : 'unavailable' } as const;
   }
@@ -78,6 +80,9 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const categories = reportCategories(result.entries);
   const filter = reportFilters(await searchParams, today, categories);
   const report = moneyReport(result.entries, filter);
+  const config = assistantConfig();
+  const explanationInput = config && report.visible.length > 0 ? aggregateInput(filter, report) : null;
+  const confirmation = config && explanationInput ? assistantPreview(config.key, filter, result.revision, explanationInput) : null;
   const navigation = filter.period === 'Custom' ? null : moneyPeriod(filter.anchor, filter.period);
   const trendMax = report.weeks.reduce((max, [, { income, spent }]) =>
     income > max ? (income > spent ? income : spent) : (spent > max ? spent : max), 0n
@@ -127,6 +132,9 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           <div className="panel"><dt>Spending</dt><dd>{baht(report.spent)}</dd></div>
         </dl>
       </section>
+
+      {confirmation && explanationInput &&
+        <MoneyExplanation key={confirmation.id} preview={explanationInput} confirmation={confirmation} />}
 
       <div className="report-grid">
         <div className="detail-stack">

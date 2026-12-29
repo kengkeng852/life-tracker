@@ -18,6 +18,20 @@ Use Node.js 22.18 or later. Follow the [disposable Supabase setup](../docs/priva
 
 Use **Add entry** for manual income or expense. After a successful save, pull it into the mobile app with **Sync now**. If both copies changed independently, use **Review versions** in the mobile app. If the dashboard cannot confirm a save, keep the tab open and use **Retry this entry**. The original draft stays in memory and the dashboard pauses report navigation until the save is confirmed. You can still sign out after confirming that you want to discard the draft. The entry may already have been saved to the cloud.
 
+## Optional AI explanations
+
+The owner can preview the exact aggregate report data before confirming a request to OpenAI. The request includes the selected dates, satang totals and transaction count. The dashboard recalculates the report before sending and rejects expired or changed previews. The AI explanation appears alongside the original Money report.
+
+AI explanations are disabled by default. For a single-host deployment, initialize a new ledger on persistent storage outside the repository, using an existing directory writable only by your dashboard service account.
+
+```powershell
+node dashboard/scripts/init-assistant-ledger.cjs <absolute-path-to-new-ledger>
+```
+
+Set the server-only `KENGY_ASSISTANT_LEDGER` to that absolute path, configure `OPENAI_API_KEY`, and set `KENGY_ASSISTANT_ENABLED=true`. Restart the server. All dashboard processes must share the same ledger on the same host. Preserve it across restarts and deployments. Use a single authoritative ledger and pause AI calls if its current state is lost or uncertain.
+
+The dashboard reserves up to the model's documented context window and the request's 512-token output limit before sending. It uses GPT-6 Luna's Standard long-context cache-write and output rates plus 10% headroom. It reduces the reservation using reported token usage after a successful response. Uncertain requests keep their reservation, and a submitted preview cannot be sent twice. The app-wide cap is **USD 2.40 per UTC calendar month**, within the USD 3 project target. The cap applies to calls through this dashboard. Review the pricing assumptions before enabling the feature. [Model limits](https://developers.openai.com/api/docs/models/gpt-6-luna) · [Pricing](https://developers.openai.com/api/docs/pricing?context-length=long)
+
 ## Verify
 
 ```powershell

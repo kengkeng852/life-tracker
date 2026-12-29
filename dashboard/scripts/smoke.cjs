@@ -2,9 +2,12 @@ const assert = require('node:assert/strict');
 const { Buffer } = require('node:buffer');
 const { createServer } = require('node:http');
 const { spawn } = require('node:child_process');
-const { dirname } = require('node:path');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { dirname, join } = require('node:path');
 const { createHmac } = require('node:crypto');
 const { chromium } = require('playwright-core');
+const { initializeAssistantLedger } = require('../lib/assistant-ledger.ts');
 
 const dashboard = dirname(require.resolve('../package.json'));
 const users = {
@@ -34,6 +37,7 @@ const fixture = {
   reads: 0, pushes: 0, readFailure: false, logouts: 0, logoutFailure: false,
 };
 const receipts = new Map();
+const explanations = [];
 const backend = createServer(async (req, res) => {
   function json(data, code = 200) {
     res.writeHead(code, { 'Content-Type': 'application/json' });
@@ -43,6 +47,12 @@ const backend = createServer(async (req, res) => {
   for await (const part of req) payload += part;
   const body = payload ? JSON.parse(payload) : {};
   const path = req.url.split('?')[0];
+  if (path === '/mock-openai') {
+    explanations.push(body);
+    return json({ status: 'completed', output: [{ type: 'message', role: 'assistant', content: [
+      { type: 'output_text', text: 'Sample explanation of selected totals.' },
+    ] }], usage: { input_tokens: 133, output_tokens: 30 } });
+  }
   const user = tokens.get(req.headers.authorization?.slice(7));
   if (path === '/auth/v1/token') {
     const login = Object.values(users).find((record) => record.email === body.email);
@@ -74,10 +84,16 @@ const backend = createServer(async (req, res) => {
 });
 
 async function main() {
+  const ledgerDirectory = mkdtempSync(join(tmpdir(), 'kengy-assistant-browser-'));
+  const ledger = join(ledgerDirectory, 'usage.sqlite');
+  initializeAssistantLedger(ledger);
   await new Promise((done) => backend.listen(0, '127.0.0.1', done));
-  const next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', '0'], {
+  const next = spawn(process.execPath, ['--require', require.resolve('./mock-assistant.cjs'), 'node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', '0'], {
     cwd: dashboard, stdio: ['ignore', 'pipe', 'inherit'],
-    env: { ...process.env, SUPABASE_URL: 'http://127.0.0.1:' + backend.address().port, SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture' },
+    env: {
+      ...process.env, SUPABASE_URL: 'http://127.0.0.1:' + backend.address().port, SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture',
+      KENGY_ASSISTANT_ENABLED: 'true', KENGY_ASSISTANT_LEDGER: ledger, OPENAI_API_KEY: 'fixture-only-openai-key',
+    },
   });
   let browser;
   try {
@@ -110,6 +126,9 @@ async function main() {
     await heading('Sign in to Kengy');
     assert.equal(fixture.reads, 0);
     const apiHeaders = { Origin: origin, 'Content-Type': 'application/json' };
+    const explanationRoute = origin + '/api/money/explain';
+    const signedOutExplanation = await page.request.post(explanationRoute, { headers: apiHeaders, data: {} });
+    assert.equal(signedOutExplanation.status(), 401);
     const direct = await fetch(origin + '/api/money', { method: 'POST', headers: apiHeaders, body: '{}' });
     assert.equal(direct.status, 401);
     assert.match(direct.headers.get('cache-control'), /private.*no-store/);
@@ -121,6 +140,8 @@ async function main() {
     await heading('Owner access required');
     const forbidden = await page.request.post(origin + '/api/money', { headers: apiHeaders, data: {} });
     assert.equal(forbidden.status(), 403);
+    const deniedExplanation = await page.request.post(explanationRoute, { headers: apiHeaders, data: {} });
+    assert.equal(deniedExplanation.status(), 403);
     assert.equal(fixture.reads, 0);
     await page.getByRole('button', { name: 'Sign out' }).click();
     await heading('Sign in to Kengy');
@@ -137,6 +158,41 @@ async function main() {
     assert.equal(await page.getByText('Fictional dinner', { exact: true }).count(), 1);
     assert.equal(await page.getByRole('region', { name: 'Transactions' }).getByText('Salary', { exact: true }).count(), 0);
     console.log('PASS owner cookie security, privacy headers and exact rendered filters');
+
+    const totals = page.getByRole('region', { name: 'Money totals' });
+    const originalTotals = await totals.textContent();
+    const explanation = page.getByRole('region', { name: 'Explain these totals' });
+    const confirm = explanation.getByRole('button', { name: 'Confirm and explain' });
+    assert.equal(await confirm.isVisible(), false);
+    await explanation.getByRole('button', { name: 'Preview data' }).click();
+    const preview = await explanation.locator('pre').textContent();
+    assert.deepEqual(JSON.parse(preview), {
+      from: '2026-12-27', through: '2026-12-29', unit: 'THB satang (100 satang = 1 baht)',
+      income: '0', spending: '30', net: '-30', transactionCount: 2,
+    });
+    assert.equal(explanations.length, 0);
+    const confirmationRequest = page.waitForRequest(explanationRoute);
+    await confirm.click();
+    const confirmation = (await confirmationRequest).postDataJSON();
+    await explanation.getByRole('status').getByText('Sample explanation of selected totals.').waitFor();
+    assert.equal(await totals.textContent(), originalTotals);
+    assert.equal(explanations.length, 1);
+    assert.equal(explanations[0].input, preview);
+    assert.doesNotMatch(JSON.stringify(explanations[0]), /Food|Fictional|food1|food2/);
+    const duplicate = await page.request.post(explanationRoute, { headers: apiHeaders, data: confirmation });
+    assert.equal(duplicate.status(), 409);
+    assert.match((await duplicate.json()).message, /already submitted/);
+    const crossOriginExplanation = await page.request.post(explanationRoute, {
+      headers: { ...apiHeaders, Origin: 'https://fixture.invalid' }, data: confirmation,
+    });
+    assert.equal(crossOriginExplanation.status(), 403);
+    await page.reload();
+    await explanation.getByRole('button', { name: 'Preview data' }).click();
+    fixture.revision++;
+    await confirm.click();
+    await explanation.getByRole('alert').getByText(/preview expired or Money changed/).waitFor();
+    assert.equal(explanations.length, 1);
+    console.log('PASS owner explanation consent, exact outbound aggregate, unchanged totals, duplicate and stale protection');
 
     fixture.readFailure = true;
     await go('/');
@@ -290,6 +346,7 @@ async function main() {
     await browser?.close();
     next.kill();
     backend.close();
+    rmSync(ledgerDirectory, { recursive: true, force: true });
   }
 }
 
