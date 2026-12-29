@@ -341,8 +341,35 @@ function habitWeekLabel(now: Date, offset: number) {
   return date(week[0].date) + ' to ' + date(week[6].date);
 }
 
+test('centers all five tab captions, including More, without changing the selected route on drawer open', async () => {
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const tab = (name: string) => screen.getByRole('button', { name });
+
+  for (const name of ['Habits', 'Planner', 'Nutrition', 'Money', 'More']) {
+    const label = within(tab(name)).getByText(name);
+    expect(label.parent).toHaveStyle({ flexGrow: 1, justifyContent: 'center', alignItems: 'center' });
+    expect(label.props).toMatchObject({ numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.7 });
+  }
+
+  await user.press(tab('Money'));
+  expect(screen).toHavePathname('/money');
+  expect(tab('Money')).toBeSelected();
+  expect(within(tab('Money')).getByTestId('active-tab-indicator')).toBeOnTheScreen();
+  expect(screen.getAllByTestId('active-tab-indicator')).toHaveLength(1);
+  expect(tab('More')).not.toBeSelected();
+
+  await user.press(tab('More'));
+  expect(screen.getByRole('header', { name: 'More' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Money' })).toBeNull();
+  await user.press(tab('Close More'));
+  expect(screen).toHavePathname('/money');
+  expect(tab('Money')).toBeSelected();
+});
+
 test.each(appThemes)('launches Habits and keeps the selected week and review when returning from Planner in $name', async ({ scheme, palette }) => {
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   const now = new Date();
   const tab = (name: string) => screen.getByRole('button', { name });
@@ -351,7 +378,7 @@ test.each(appThemes)('launches Habits and keeps the selected week and review whe
   await renderRouter('./src/app');
   const user = userEvent.setup();
   expect(screen).toHavePathname('/');
-  expect(screen.getByRole('header', { name: 'Habits' })).toHaveStyle({ color: palette.text });
+  expect(screen.getByRole('header', { name: weekLabel(0) })).toHaveStyle({ color: palette.text });
   const mark = (status: string) => screen.getByRole('checkbox', { name: `Stretch, ${now.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}, ${status}` });
   await user.press(mark('Open'));
   expect(mark('Done')).toBeChecked();
@@ -360,6 +387,9 @@ test.each(appThemes)('launches Habits and keeps the selected week and review whe
   expect(screen.getByLabelText(weekLabel(0))).toBeOnTheScreen();
   expect(tab('Habits')).toBeSelected();
   expect(tab('Planner')).not.toBeSelected();
+  expect(within(tab('Habits')).getByTestId('active-tab-indicator')).toHaveStyle({ width: 24, height: 3 });
+  expect(within(tab('Planner')).queryByTestId('active-tab-indicator')).toBeNull();
+  expect(screen.getAllByTestId('active-tab-indicator')).toHaveLength(1);
   const tabButtons = screen.getAllByRole('button').filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
   expect(tabButtons).toHaveLength(4);
 
@@ -371,16 +401,44 @@ test.each(appThemes)('launches Habits and keeps the selected week and review whe
   expect(screen).toHavePathname('/planner');
   expect(screen.getByRole('header', { name: 'Planner' })).toBeOnTheScreen();
   expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
-  expect(screen.queryByRole('header', { name: 'Week review' })).toBeNull();
+  expect(screen.queryByRole('header', { name: 'Weekly review' })).toBeNull();
   expect(tab('Planner')).toBeSelected();
   expect(tab('Habits')).not.toBeSelected();
+  expect(within(tab('Planner')).getByTestId('active-tab-indicator')).toBeOnTheScreen();
 
   await user.press(tab('Habits'));
   expect(screen).toHavePathname('/');
   expect(screen.getByLabelText(weekLabel(-1))).toBeOnTheScreen();
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(tab('Habits')).toBeSelected();
   expect(localCheckIns.load).toHaveBeenCalledTimes(priorLoads + 1);
+});
+
+test('restores a habit from the archived list and retains its check-in', async () => {
+  const now = new Date(2026, 11, 24, 12);
+  jest.useFakeTimers({ now });
+  const [stretch] = presetHabits;
+  const checkIns = new Map([['2026-12-24', new Set([stretch.id])]]);
+  jest.mocked(localCheckIns.load).mockResolvedValueOnce({ checkIns, habits: [{ ...stretch, archived: true }] });
+  jest.mocked(localCheckIns.changeHabitLifecycle).mockResolvedValueOnce({ data: { checkIns, habits: [stretch] } });
+
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const savedLabel = `Stretch, ${now.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}, Done`;
+  expect(screen.getByRole('header', { name: 'No habits yet' })).toBeOnTheScreen();
+  await press('Manage habits');
+  await press('Archived habits');
+  expect(screen.getByRole('header', { name: 'Archived habits' })).toBeOnTheScreen();
+  await press('Stretch history');
+  expect(screen.getByLabelText(savedLabel)).toBeOnTheScreen();
+  expect(screen.queryByRole('checkbox', { name: savedLabel })).toBeNull();
+  await press('Back to manage');
+  expect(screen.getByRole('header', { name: 'Archived habits' })).toBeOnTheScreen();
+  await press('Restore or delete Stretch');
+  await press('Restore');
+  expect(localCheckIns.changeHabitLifecycle).toHaveBeenLastCalledWith({ action: 'restore', id: stretch.id });
+  expect(screen.getByRole('checkbox', { name: savedLabel })).toBeChecked();
 });
 
 test.each(appThemes)('opens the monthly Habits overview and reads scheduled and historical dates in $name', async ({ scheme, palette }) => {
@@ -410,7 +468,11 @@ test.each(appThemes)('opens the monthly Habits overview and reads scheduled and 
   const historicalButton = () => dateButton('2026-12-26', '1 of 1 due completed');
   const firstJanuaryButton = () => dateButton('2027-01-01', 'No habits scheduled');
 
-  await press('Previous week');
+  if (scheme === 'dark') {
+    for (let day = 0; day < 3; day++) await press('Previous day');
+  } else {
+    await press('Previous week');
+  }
   await press('Review week');
   await press('Month overview');
   expect(screen.getByRole('header', { name: 'Month overview' })).toHaveStyle({ color: palette.text });
@@ -447,7 +509,7 @@ test.each(appThemes)('opens the monthly Habits overview and reads scheduled and 
   expect(todayButton()).toBeSelected();
   await press('Done');
   expect(screen.queryByRole('header', { name: 'Month overview' })).toBeNull();
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(screen.getByLabelText(habitWeekLabel(new Date(), -1))).toBeOnTheScreen();
 });
 
@@ -1658,6 +1720,7 @@ test('edits, moves and confirms deletion of Money transactions while preserving 
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   await renderRouter('./src/app');
   const user = userEvent.setup();
@@ -1668,9 +1731,10 @@ test('opens and dismisses More and returns to the selected week for its review',
   expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
 
   expect(screen.queryByRole('button', { name: 'Backup' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'More' }).props.accessibilityState).toMatchObject({ expanded: false });
   await press('More');
   expect(screen.getByRole('header', { name: 'More' })).toBeOnTheScreen();
-  expect(screen.queryByRole('header', { name: 'Habits' })).toBeNull();
+  expect(screen.queryByRole('header', { name: habitWeekLabel(now, -1) })).toBeNull();
   await press('Close More');
   expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
 
@@ -1691,17 +1755,27 @@ test('opens and dismisses More and returns to the selected week for its review',
 
   await press('More');
   await press('Week review');
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
   expect(screen).toHavePathnameWithParams('/');
   await press('Back to habits');
-  expect(screen.queryByRole('header', { name: 'Week review' })).toBeNull();
+  expect(screen.queryByRole('header', { name: 'Weekly review' })).toBeNull();
 
   await press('Stretch history');
-  expect(screen.getByRole('header', { name: 'Stretch history' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Stretch' })).toBeOnTheScreen();
   await press('More');
   await press('Week review');
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
+  expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
+
+  await press('Back to habits');
+  await press('Manage habits');
+  await press('Archived habits');
+  expect(screen.getByRole('header', { name: 'Archived habits' })).toBeOnTheScreen();
+  await press('More');
+  await press('Week review');
+  expect(screen.queryByRole('header', { name: 'Archived habits' })).toBeNull();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
 });
 
@@ -2799,7 +2873,7 @@ test('leaves data and mounted Habits alone after picker cancellation, malformed 
   expect(await screen.findByRole('alert')).toHaveTextContent(/This installation already has data\./);
   expect(screen.queryByText(/Backup restored/)).toBeNull();
   await press('Habits');
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(localCheckIns.load).toHaveBeenCalledTimes(loads);
 });
 
@@ -2810,8 +2884,8 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   const user = userEvent.setup();
   const press = async (name: string) => user.press(screen.getByRole('button', { name }));
 
-  expect(await screen.findByRole('button', { name: 'Stretch history' })).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Draw history' })).toBeNull();
+  expect(await screen.findByRole('checkbox', { name: /^Stretch,/ })).toBeOnTheScreen();
+  expect(screen.queryByRole('checkbox', { name: /^Draw,/ })).toBeNull();
   await press('Money');
   expect(await screen.findByText('Net ฿0')).toBeOnTheScreen();
   expect(await screen.findByText('No monthly limit set')).toBeOnTheScreen();
@@ -2860,7 +2934,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(screen).toHavePathname('/backup');
 
   await press('Habits');
-  expect(await screen.findByRole('button', { name: 'Draw history' })).toBeOnTheScreen();
+  expect(await screen.findByRole('checkbox', { name: /^Draw,.*Done$/ })).toBeChecked();
   expect(screen.getByRole('checkbox', { name: /Draw,.*Done/ })).toBeChecked();
   await press('Planner');
   expect(screen).toHavePathname('/planner/all-tasks');
