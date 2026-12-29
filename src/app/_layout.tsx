@@ -3,7 +3,7 @@ import { BottomTabBar } from 'expo-router/js-tabs';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Modal, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { ActivityIndicator, AppState, type ColorValue, Modal, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RestoreContext } from '../features/backup/restore-context';
@@ -14,6 +14,17 @@ import { createMoreSwipeResponder } from '../features/more/more-swipe-responder'
 import { localNutrition } from '../storage/local-nutrition';
 import { SyncDraftOpenError, type SyncSection } from '../storage/private-sync';
 import { palettes } from '../theme/palette';
+
+function TabCaption({ label, color, focused = false }: { label: string; color: ColorValue; focused?: boolean }) {
+  return (
+    <View style={styles.tabCaption}>
+      <View testID={focused ? 'active-tab-indicator' : undefined}
+        style={[styles.tabIndicator, focused && { backgroundColor: color }]} />
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}
+        style={[styles.tabLabel, { color, fontWeight: focused ? '700' : '500' }]}>{label}</Text>
+    </View>
+  );
+}
 
 export default function RootLayout() {
   const dark = useColorScheme() === 'dark';
@@ -90,29 +101,28 @@ export default function RootLayout() {
             {...(syncBlocking ? {} : moreSwipe.panHandlers)}>
             <StatusBar style={dark ? 'light' : 'dark'} />
             <Tabs tabBar={(props) => (
-              <View style={[styles.tabBar, { backgroundColor: colors.surface }]}>
+              <View style={[styles.tabBar, { backgroundColor: colors.background, borderColor: colors.border }]}>
                 <View style={styles.mainTabs}>
-                  <BottomTabBar {...props} />
+                  <BottomTabBar {...props} insets={{ ...props.insets, left: 0, right: 0 }} />
                 </View>
                 <Pressable accessibilityRole="button" accessibilityState={{ expanded: moreOpen }}
                   onPress={() => setMoreOpen(true)} style={({ pressed }) => [styles.moreTab, {
-                    borderColor: colors.border,
                     paddingBottom: props.insets.bottom,
-                    backgroundColor: pressed ? colors.currentDay : colors.surface,
+                    backgroundColor: pressed ? colors.currentDay : colors.background,
                   }]}>
-                  <Text style={[styles.tabLabel, { color: colors.muted, fontWeight: '500' }]}>More</Text>
+                  <TabCaption label="More" color={colors.muted} />
                 </Pressable>
               </View>
             )} screenOptions={{
               headerShown: false,
               tabBarActiveTintColor: colors.text,
               tabBarInactiveTintColor: colors.muted,
-              tabBarActiveBackgroundColor: colors.currentDay,
+              tabBarStyle: [styles.nativeTabBar, { backgroundColor: colors.background }],
               tabBarIcon: () => null,
               tabBarIconStyle: styles.hiddenIcon,
-              tabBarLabelPosition: 'beside-icon',
+              tabBarLabelPosition: 'below-icon',
               tabBarLabel: ({ children, color, focused }) => (
-                <Text style={[styles.tabLabel, { color, fontWeight: focused ? '700' : '500' }]}>{children}</Text>
+                <TabCaption label={children} color={color} focused={focused} />
               ),
             }}>
               <Tabs.Screen name="index" options={{ title: 'Habits', tabBarAccessibilityLabel: 'Habits' }} />
@@ -143,10 +153,14 @@ export default function RootLayout() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1 },
-  tabBar: { flexDirection: 'row' },
+  tabBar: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10 },
   mainTabs: { flex: 4 },
-  moreTab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth },
+  nativeTabBar: { borderTopWidth: 0, elevation: 0 },
+  moreTab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   hiddenIcon: { display: 'none' },
-  tabLabel: { fontSize: 15, textAlign: 'center' },
+  // The below-icon button starts its children at the top. Center the caption in the space it fills.
+  tabCaption: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', alignSelf: 'stretch', gap: 5 },
+  tabIndicator: { width: 24, height: 3, borderRadius: 2 },
+  tabLabel: { fontSize: 13, textAlign: 'center' },
   syncProgress: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20, gap: 12 },
 });

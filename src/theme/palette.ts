@@ -1,18 +1,18 @@
 export const palettes = {
   ink: {
-    background: '#faf9f6',
+    background: '#ffffff',
     surface: '#ffffff',
-    text: '#1c1b19',
-    muted: '#595650',
-    border: '#d6d2cb',
-    currentDay: '#eeeae3',
+    text: '#151515',
+    muted: '#626262',
+    border: '#e3e3e3',
+    currentDay: '#f1f1f1',
   },
   graphite: {
-    background: '#171717',
+    background: '#1d1d1d',
     surface: '#202020',
-    text: '#f6f4ef',
-    muted: '#bbb7af',
-    border: '#48443e',
-    currentDay: '#302d29',
+    text: '#f8f8f8',
+    muted: '#b6b6b6',
+    border: '#414141',
+    currentDay: '#323232',
   },
 };
