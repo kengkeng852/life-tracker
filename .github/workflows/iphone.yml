@@ -33,7 +33,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO build -quiet
           app="$RUNNER_TEMP/kengy/Build/Products/Release-iphoneos/Kengy.app"
           test -s "$app/main.jsbundle"
-          lipo -verify_arch arm64 "$app/Kengy"
+          lipo "$app/Kengy" -verify_arch arm64
           mkdir Payload
           ditto "$app" Payload/Kengy.app
           ditto -c -k --keepParent Payload Kengy.ipa
