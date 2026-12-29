@@ -9,3 +9,7 @@ export const moodLabels = {
 export type Mood = keyof typeof moodLabels;
 
 export const moods = Object.keys(moodLabels) as Mood[];
+
+export function isMood(value: unknown): value is Mood {
+  return typeof value === 'string' && Object.hasOwn(moodLabels, value);
+}

@@ -14,6 +14,8 @@ import {
 } from '../features/nutrition/targets.ts';
 import { appointmentTitleLimit } from '../features/planner/appointment.ts';
 import { taskTitleLimit, taskVisibilityLabels, type TaskVisibility } from '../features/planner/task.ts';
+import { isMood } from '../features/reflection/mood.ts';
+import { reflectionTextLimit, type Reflection } from '../features/reflection/reflection.ts';
 import type { PlannerDatabase } from './planner-database.ts';
 
 export type BackupV1 = {
@@ -77,6 +79,7 @@ type BackupV5 = Omit<BackupV4, 'version'> & HabitBackup & { version: 5 };
 type BackupV6 = Omit<BackupV5, 'version' | 'nutrition'> & { version: 6; nutrition: NutritionBackup };
 type BackupV7 = Omit<BackupV6, 'version' | 'money'> & { version: 7; money: BudgetBackup };
 type BackupV8 = Omit<BackupV7, 'version' | 'money'> & { version: 8; money: MoneyBackup };
+type BackupV9 = Omit<BackupV8, 'version'> & { version: 9; reflections: (Reflection & { date_key: string })[] };
 const emptyQuantities: QuantityBackup = { settings: [], targets: [], entries: [] };
 
 type SnapshotDatabase = Pick<PlannerDatabase, 'getAllAsync'>;
@@ -114,10 +117,10 @@ export async function readHabitBackup(db: SnapshotDatabase, version = 3): Promis
   };
 }
 
-async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV8, 'planner' | 'notes' | 'nutrition' | 'money'>> {
+async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV9, 'planner' | 'notes' | 'nutrition' | 'money' | 'reflections'>> {
   const [row] = await db.getAllAsync<{
     tasks: string; taskOccurrences: string; appointments: string; folders: string; notes: string; nutrition: string;
-    moneyEntries: string; monthlyLimits: string;
+    moneyEntries: string; monthlyLimits: string; reflections: string;
   }>(`
     SELECT
       (SELECT json_group_array(json_object(
@@ -149,7 +152,9 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV8, '
         'id', id, 'date_key', date_key, 'category', category, 'satang', satang, 'kind', kind
       ), json_object('name', name)) ORDER BY rowid) FROM money_entries) AS moneyEntries,
       (SELECT json_group_array(json_object('month_key', month_key, 'satang', satang) ORDER BY month_key)
-        FROM money_monthly_limits) AS monthlyLimits
+        FROM money_monthly_limits) AS monthlyLimits,
+      (SELECT json_group_array(json_object('date_key', date_key, 'mood', mood, 'text', text) ORDER BY date_key)
+        FROM daily_reflections) AS reflections
   `);
   const nutrition: Omit<NutritionBackup, 'targets'> & { targets: LegacyNutritionTargets | NutritionTargets | null } = JSON.parse(row.nutrition);
   const { targets } = nutrition;
@@ -162,6 +167,7 @@ async function readPlannerBackup(db: SnapshotDatabase): Promise<Pick<BackupV8, '
     notes: { folders: JSON.parse(row.folders), notes: JSON.parse(row.notes) },
     nutrition: { ...nutrition, targets: targets && !('weights' in targets) ? nutrition.baseline.defaults : targets },
     money: { entries: JSON.parse(row.moneyEntries), monthlyLimits: JSON.parse(row.monthlyLimits) },
+    reflections: JSON.parse(row.reflections),
   };
 }
 
@@ -180,6 +186,7 @@ export async function exportBackup(
   notes: { prepareDatabase: () => Promise<SnapshotDatabase> },
   nutrition: { prepareDatabase: () => Promise<SnapshotDatabase>; prepareTargets: () => Promise<void> },
   money: { prepareDatabase: () => Promise<SnapshotDatabase> },
+  reflections: { prepareDatabase: () => Promise<SnapshotDatabase> },
 ): Promise<string> {
   const habitSnapshot = await habits.readBackup();
   const plannerDb = await tasks.prepareDatabase();
@@ -196,9 +203,13 @@ export async function exportBackup(
   if (moneyDb !== plannerDb && await databasePath(moneyDb) !== await databasePath(plannerDb)) {
     throw new Error('Money and Planner must share a database.');
   }
+  const reflectionDb = await reflections.prepareDatabase();
+  if (reflectionDb !== plannerDb && await databasePath(reflectionDb) !== await databasePath(plannerDb)) {
+    throw new Error('Reflection and Planner must share a database.');
+  }
   await nutrition.prepareTargets();
   const plannerSnapshot = await readPlannerBackup(plannerDb);
-  const backup: BackupV8 = { version: 8, ...habitSnapshot, ...plannerSnapshot };
+  const backup: BackupV9 = { version: 9, ...habitSnapshot, ...plannerSnapshot };
   return JSON.stringify(backup);
 }
 
@@ -396,7 +407,17 @@ function quantityData(value: unknown, habits: BackupV1['habits'], habitIds: Set<
   return value as QuantityBackup;
 }
 
-function parseBackup(json: string): BackupV8 {
+function reflectionData(value: unknown): BackupV9['reflections'] {
+  const dates = new Set<string>();
+  return backupRows(value, 'reflections').map(({ date_key, mood, text }) => {
+    requireBackup(isDate(date_key) && isMood(mood)
+      && (text === null || (isSavedText(text, reflectionTextLimit) && text.length > 0 && text === text.trim())), 'reflection');
+    addKey(dates, 'reflection date', date_key);
+    return { date_key, mood, text };
+  });
+}
+
+function parseBackup(json: string): BackupV9 {
   let value: unknown;
   try {
     value = JSON.parse(json);
@@ -404,10 +425,11 @@ function parseBackup(json: string): BackupV8 {
     throw new InvalidBackupError('Invalid backup JSON.');
   }
   requireBackup(isRecord(value) && (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4
-    || value.version === 5 || value.version === 6 || value.version === 7 || value.version === 8), 'version');
+    || value.version === 5 || value.version === 6 || value.version === 7 || value.version === 8 || value.version === 9), 'version');
   if (value.version < 3) requireBackup(!Object.hasOwn(value, 'nutrition'), 'legacy nutrition section');
   if (value.version < 4) requireBackup(!Object.hasOwn(value, 'money'), 'legacy money section');
   if (value.version < 5) requireBackup(!Object.hasOwn(value, 'habitQuantities'), 'legacy habit quantities');
+  if (value.version < 9) requireBackup(!Object.hasOwn(value, 'reflections'), 'legacy reflections');
   const { habits, planner } = value;
   requireBackup(isRecord(habits) && isRecord(planner), 'storage sections');
 
@@ -473,8 +495,8 @@ function parseBackup(json: string): BackupV8 {
   if (value.version === 1) {
     requireBackup(!Object.hasOwn(value, 'notes'), 'version 1 notes section');
     return {
-      ...(value as BackupV1), version: 8, habitQuantities: emptyQuantities,
-      notes: { folders: [], notes: [] }, nutrition: nutritionData(emptyNutrition, legacyLifted), money: emptyMoney,
+      ...(value as BackupV1), version: 9, habitQuantities: emptyQuantities,
+      notes: { folders: [], notes: [] }, nutrition: nutritionData(emptyNutrition, legacyLifted), money: emptyMoney, reflections: [],
     };
   }
 
@@ -496,10 +518,11 @@ function parseBackup(json: string): BackupV8 {
   }
 
   return {
-    ...(value as BackupV2 | BackupV3 | BackupV4 | BackupV5 | BackupV6 | BackupV7 | BackupV8), version: 8,
+    ...(value as BackupV2 | BackupV3 | BackupV4 | BackupV5 | BackupV6 | BackupV7 | BackupV8 | BackupV9), version: 9,
     habitQuantities: value.version >= 5 ? quantityData(value.habitQuantities, habits as BackupV1['habits'], habitIds, scheduleKeys) : emptyQuantities,
     nutrition: nutritionData(value.version >= 3 ? value.nutrition : emptyNutrition, value.version >= 6 ? null : legacyLifted),
     money: value.version >= 4 ? moneyData(value.money, value.version) : emptyMoney,
+    reflections: value.version >= 9 ? reflectionData(value.reflections) : [],
   };
 }
 
@@ -537,7 +560,10 @@ const noteTables = ['note_folders', 'notes'];
 // Untouched target defaults can be replaced by an imported backup on a clean installation.
 const nutritionTables = ['meal_logs', 'meal_favorites', 'food_ingredients', 'nutrition_targets', 'lifting_plans', 'nutrition_day_modes'];
 const moneyTables = ['money_entries', 'money_monthly_limits'];
-const plannerTables = ['planner_tasks', 'planner_task_occurrences', 'planner_appointments', ...noteTables, ...nutritionTables, ...moneyTables];
+const reflectionTables = ['daily_reflections'];
+const plannerTables = [
+  'planner_tasks', 'planner_task_occurrences', 'planner_appointments', ...noteTables, ...nutritionTables, ...moneyTables, ...reflectionTables,
+];
 
 async function databasePath(db: SnapshotDatabase) {
   const databases = await db.getAllAsync<{ name: string; file: string }>('PRAGMA database_list');
@@ -554,6 +580,7 @@ export async function restoreBackup(
   notes: PlannerSource,
   nutrition: PlannerSource,
   money: PlannerSource,
+  reflections: PlannerSource,
 ): Promise<void> {
   const backup = parseBackup(json);
   await habits.withRestoreDatabase(async (db) => {
@@ -569,6 +596,8 @@ export async function restoreBackup(
     if (plannerPath !== await databasePath(nutritionDb)) throw new Error('Nutrition and Planner must share a database.');
     const moneyDb = await money.prepareDatabase((db) => assertEmptyTables(db, 'main', moneyTables));
     if (plannerPath !== await databasePath(moneyDb)) throw new Error('Money and Planner must share a database.');
+    const reflectionDb = await reflections.prepareDatabase((db) => assertEmptyTables(db, 'main', reflectionTables));
+    if (plannerPath !== await databasePath(reflectionDb)) throw new Error('Reflection and Planner must share a database.');
 
     // SQLite commits both rollback journals together when the main database is file-backed.
     await db.runAsync('ATTACH DATABASE ? AS restore_planner', plannerPath);
@@ -597,7 +626,7 @@ export async function restoreBackup(
   });
 }
 
-async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, planner, notes, nutrition, money }: BackupV8) {
+async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, planner, notes, nutrition, money, reflections }: BackupV9) {
   await db.execAsync('DELETE FROM main.habit_schedules; DELETE FROM main.habits;');
   // JSON escapes embedded NULs so the iOS native string binder passes all bytes to SQLite.
   await db.runAsync(`
@@ -656,6 +685,11 @@ async function writeBackup(db: RestoreDatabase, { habits, habitQuantities, plann
     SELECT value ->> '$.id', value ->> '$.text', value ->> '$.date_key', value ->> '$.created_at', value ->> '$.folder_id'
     FROM json_each(?)
   `, JSON.stringify(notes.notes));
+  await db.runAsync(`
+    INSERT INTO restore_planner.daily_reflections (date_key, mood, text)
+    SELECT value ->> '$.date_key', value ->> '$.mood', value ->> '$.text'
+    FROM json_each(?)
+  `, JSON.stringify(reflections));
   await db.runAsync(`
     INSERT INTO restore_planner.meal_logs (id, date_key, meal)
     SELECT value ->> '$.id', value ->> '$.date_key', value -> '$.meal'

@@ -110,7 +110,7 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
         <>
           <View style={styles.section}>
             <Text style={[styles.body, { color: colors.muted }]}>
-              Export Habits, Planner, Nutrition, Money, and Notes data as a JSON file. Choose Save to Files in the share sheet.
+              Export Habits, Planner, Nutrition, Money, Notes, and Reflection data as a JSON file. Choose Save to Files in the share sheet.
             </Text>
             {action('Export backup', 'Preparing backup…', 'export')}
           </View>
