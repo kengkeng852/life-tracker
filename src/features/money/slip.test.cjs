@@ -37,9 +37,24 @@ test('leaves ambiguous amounts, fee-only text and unreadable details for manual 
 });
 
 test('does not read a fee as the paid amount when OCR puts the currency on a separate line', () => {
-  const feeOnly = 'Paid to: Demo Shop\nTransfer successful\nFee\nTHB\n5.00 THB';
-  assert.equal(parseSlipText(feeOnly).amount, '');
-  assert.equal(parseSlipText('ค่าธรรมเนียม\n฿\nบาท\n๕.๐๐ บาท').amount, '');
-  assert.equal(parseSlipText(`${feeOnly}\nAmount paid: 87.00 THB`).amount, '87.00');
-  assert.equal(parseSlipText(`${feeOnly}\nPayment successful\n87.00 THB`).amount, '87.00');
+  for (const marker of ['THB', '(THB)', 'THB:', '( thb ):', '฿\nบาท', '[฿]\n（บาท）：']) {
+    const feeOnly = `Paid to: Demo Shop\nTransfer successful\nFee\n${marker}\n5.00 THB`;
+    assert.equal(parseSlipText(feeOnly).amount, '', marker);
+    assert.equal(parseSlipText(`${feeOnly}\nAmount paid: 87.00 THB`).amount, '87.00', marker);
+    assert.equal(parseSlipText(`${feeOnly}\nPayment successful\n${marker}\n87.00 THB`).amount, '87.00', marker);
+  }
+  assert.equal(parseSlipText('ค่าธรรมเนียม\n[฿]\n（บาท）：\n๕.๐๐ บาท').amount, '');
+});
+
+test('keeps the preceding label through separate currency and punctuation lines', () => {
+  assert.equal(parseSlipText('Total\nTHB\n125.00 THB').amount, '');
+  assert.equal(parseSlipText('Total\n(THB)\n—\n125.00 THB').amount, '');
+  assert.equal(parseSlipText('Reference\n(THB)\n125.00 THB').amount, '');
+});
+
+test('reads a labeled principal through currency markers but stops at the next label', () => {
+  assert.equal(parseSlipText('Amount paid\nTHB\n87.00 THB\nFee: 5.00 THB').amount, '87.00');
+  assert.equal(parseSlipText('Amount paid\n(THB)\nFee\nTHB\n5.00 THB').amount, '');
+  assert.equal(parseSlipText('Amount paid Fee:\n(THB)\n5.00 THB').amount, '');
+  assert.equal(parseSlipText('Amount paid\n(THB)\nTotal\nTHB\n125.00 THB').amount, '');
 });

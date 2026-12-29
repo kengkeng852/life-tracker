@@ -4,7 +4,7 @@ const noteLabel = /^(?:บันทึกช่วยจำ|บันทึก|�
 const recipientLabel = /^(?:ชื่อผู้รับ(?:เงิน)?|ผู้รับ(?:เงิน)?|โอนไปยัง|recipient|paid to|payee)(?=$|[\s:：])/iu;
 const amountLabel = /^(?:จำนวนเงินที่โอน|จำนวนเงิน|ยอดโอน|ยอดชำระ|amount paid|paid amount|transfer amount|amount)(?=$|[\s:：])/iu;
 const feeLabel = /ค่าธรรมเนียม|\b(?:transfer fee|fee)\b/iu;
-const currencyOnly = /^(?:THB|฿|บาท)$/iu;
+const currencySpacer = /^[\p{P}\s]*(?:(?:THB|฿|บาท)[\p{P}\s]*)?$/iu;
 const otherLabel = /^(?:ผู้โอน|ผู้ส่ง|เลขที่อ้างอิง|อ้างอิง|วันที่|เวลา|sender|paid from|reference|transaction|date|time|total)(?=$|[\s:：])/iu;
 const emptyValue = /^(?:[-–—]+|ไม่มี|none|no (?:note|memo)|n\/a)$/iu;
 const slipIdPattern = /^slip:[0-9a-f]{64}$/;
@@ -38,12 +38,13 @@ export function parseSlipText(text: string) {
   const lines = text.normalize('NFC').replace(/\u0e4d\u0e32/g, 'ำ')
     .replace(/[๐-๙]/g, (digit) => String(digit.charCodeAt(0) - 0x0e50)).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const labels = [noteLabel, recipientLabel, amountLabel, feeLabel, otherLabel];
+  const isKnownLabel = (line: string) => labels.some((label) => label.test(line));
   const labeledValue = (line: string, label: RegExp, next: string) =>
-    readLabel(line, label) || (labels.some((knownLabel) => knownLabel.test(next)) ? '' : next);
+    readLabel(line, label) || (isKnownLabel(next) ? '' : next);
   let note = '';
   let recipient = '';
   let foundAmountLabel = false;
-  let previousNonCurrencyLine = '';
+  let previousDetailLine = '';
   const amounts = new Set<string>();
   const currencyAmounts = new Set<string>();
 
@@ -53,15 +54,20 @@ export function parseSlipText(text: string) {
     else if (recipientLabel.test(line)) recipient ||= readName(labeledValue(line, recipientLabel, next));
     else if (amountLabel.test(line)) {
       foundAmountLabel = true;
-      const value = readLabel(line.split(feeLabel)[0], amountLabel);
-      const amount = paidAmount(value || (!labels.some((label) => label.test(next)) ? next : ''), false);
+      let value = readLabel(line.split(feeLabel)[0], amountLabel);
+      if (!value && !feeLabel.test(line)) {
+        let valueIndex = index + 1;
+        while (valueIndex < lines.length && currencySpacer.test(lines[valueIndex])) valueIndex += 1;
+        const nextDetailLine = lines[valueIndex] ?? '';
+        if (!isKnownLabel(nextDetailLine)) value = nextDetailLine;
+      }
+      const amount = paidAmount(value, false);
       if (amount) amounts.add(amount);
-    } else if (!feeLabel.test(line) && !feeLabel.test(previousNonCurrencyLine)
-      && !labels.some((label) => label.test(lines[index - 1] ?? ''))) {
+    } else if (!feeLabel.test(line) && !isKnownLabel(previousDetailLine)) {
       const amount = paidAmount(line, true);
       if (amount) currencyAmounts.add(amount);
     }
-    if (!currencyOnly.test(line)) previousNonCurrencyLine = line;
+    if (!currencySpacer.test(line)) previousDetailLine = line;
   }
   if (!recipient) {
     const merchant = lines.find((line) => /\(\s*QR\s+by\b/i.test(line));
