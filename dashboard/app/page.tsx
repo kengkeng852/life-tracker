@@ -19,7 +19,7 @@ function Shell({ children, showSignOut = false, protectDraft = false }: {
       <header className="top-bar">
         <div className="frame top-content">
           <a href="/" className="brand" data-report-navigation>Kengy</a>
-          {showSignOut && <form action={signOut} data-report-navigation><button className="secondary">Sign out</button></form>}
+          {showSignOut && <form action={signOut} data-draft-sign-out><button className="secondary">Sign out</button></form>}
         </div>
       </header>
       <main className="frame main" id="main">{children}</main>

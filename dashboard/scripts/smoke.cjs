@@ -31,7 +31,7 @@ const fixture = {
     ],
     monthlyLimits: [],
   }),
-  reads: 0, pushes: 0, readFailure: false,
+  reads: 0, pushes: 0, readFailure: false, logouts: 0, logoutFailure: false,
 };
 const receipts = new Map();
 const backend = createServer(async (req, res) => {
@@ -49,7 +49,10 @@ const backend = createServer(async (req, res) => {
     return login && body.password === 'sample-only-password' ? json(session(login)) : json({ message: 'Invalid login' }, 400);
   }
   if (path === '/auth/v1/user') return user ? json(user) : json({ message: 'Invalid session' }, 401);
-  if (path === '/auth/v1/logout') return json({});
+  if (path === '/auth/v1/logout') {
+    fixture.logouts++;
+    return fixture.logoutFailure ? json({ message: 'Fictional Auth outage' }, 503) : json({});
+  }
   if (path === '/rest/v1/rpc/kengy_is_sync_owner') return json(user === users.owner);
   if (user !== users.owner) return json({ message: 'Denied', code: '42501' }, 403);
   if (path === '/rest/v1/kengy_sync_sections') {
@@ -167,7 +170,14 @@ async function main() {
     await page.getByText('Confirm the pending entry before leaving this report.').waitFor();
     assert.equal(page.url(), savedRangeUrl);
     await page.getByRole('link', { name: 'Kengy', exact: true }).click();
+    const cancelledDialogs = [];
+    page.once('dialog', async (dialog) => {
+      cancelledDialogs.push([dialog.type(), dialog.message()]);
+      await dialog.dismiss();
+    });
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    assert.deepEqual(cancelledDialogs.map(([type]) => type), ['confirm']);
+    assert.match(cancelledDialogs[0][1], /might have been saved.*lose the ability to retry/i);
     assert.equal(page.url(), savedRangeUrl);
     assert.equal(await page.getByRole('button', { name: 'Retry this entry' }).count(), 1);
     await page.getByRole('button', { name: 'Retry this entry' }).click();
@@ -253,6 +263,29 @@ async function main() {
     await page.emulateMedia({ colorScheme: 'dark' });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
     console.log('PASS Graphite at 320px without page overflow');
+
+    await page.unroute('**/api/money');
+    await page.route('**/api/money', (route) => route.abort('failed'));
+    await date.fill('2026-12-29');
+    await category.fill('Food');
+    await page.getByLabel('Amount (THB)').fill('0.30');
+    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByRole('button', { name: 'Retry this entry', exact: true }).waitFor();
+    fixture.logoutFailure = true;
+    const confirmedDialogs = [];
+    page.on('dialog', async (dialog) => {
+      confirmedDialogs.push(dialog.type());
+      if (dialog.type() === 'confirm') await dialog.accept();
+      else await dialog.dismiss();
+    });
+    const previousLogouts = fixture.logouts;
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await heading('Sign in to Kengy');
+    assert.deepEqual(confirmedDialogs, ['confirm']);
+    assert.ok(fixture.logouts > previousLogouts);
+    assert.equal((await page.context().cookies()).some(({ name }) => /^kengy-dashboard/.test(name)), false);
+    assert.equal(await page.getByRole('button', { name: 'Retry this entry', exact: true }).count(), 0);
+    console.log('PASS confirmed sign-out discards unresolved draft and clears cookies during an Auth outage');
   } finally {
     await browser?.close();
     next.kill();
