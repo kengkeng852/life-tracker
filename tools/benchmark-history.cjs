@@ -16,6 +16,7 @@ const { createCheckInStorage } = require('../src/storage/checkInStorage.ts');
 const { createMoneyStorage } = require('../src/storage/money-storage.ts');
 const { createNoteStorage } = require('../src/storage/note-storage.ts');
 const { createNutritionStorage } = require('../src/storage/nutrition-storage.ts');
+const { createReflectionStorage } = require('../src/storage/reflection-storage.ts');
 const { createTaskStorage } = require('../src/storage/task-storage.ts');
 
 const today = new Date(2026, 11, 27, 12);
@@ -69,6 +70,7 @@ function fixture(directory) {
         money: createMoneyStorage(planner),
         notes: createNoteStorage(planner),
         nutrition: createNutritionStorage(planner),
+        reflections: createReflectionStorage(planner),
       };
     },
     async seed(days) {
@@ -225,9 +227,9 @@ async function main() {
     try {
       await db.seed(days);
       if (outputDirectory) {
-        const { habits, tasks, appointments, notes, nutrition, money } = db.stores();
+        const { habits, tasks, appointments, notes, nutrition, money, reflections } = db.stores();
         const path = join(outputDirectory, `kengy-fictional-${fileName}.json`);
-        writeFileSync(path, await exportBackup(habits, tasks, appointments, notes, nutrition, money), { flag: 'wx' });
+        writeFileSync(path, await exportBackup(habits, tasks, appointments, notes, nutrition, money, reflections), { flag: 'wx' });
         console.log(path);
       } else {
         console.log(`\n${label} (${days} days)`);

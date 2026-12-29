@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -77,6 +78,40 @@ function fixtureDirectory(t) {
   });
   return directory;
 }
+
+test('history benchmark exports two restorable version 9 backups without overwriting', async (t) => {
+  const { path: outputDirectory } = fixtureDirectory(t);
+  const script = require.resolve('../../tools/benchmark-history.cjs');
+  const runExport = () => spawnSync(process.execPath, [script, '--export', outputDirectory], { encoding: 'utf8' });
+  const exported = runExport();
+  assert.ifError(exported.error);
+  assert.equal(exported.status, 0, exported.stderr);
+
+  const originalBackups = new Map();
+  for (const [name, days] of [['one-week', 7], ['five-years', 1826]]) {
+    const path = join(outputDirectory, `kengy-fictional-${name}.json`);
+    const json = readFileSync(path, 'utf8');
+    originalBackups.set(path, json);
+    const backup = JSON.parse(json);
+    assert.equal(backup.version, 9);
+    assert.deepEqual(backup.reflections, []);
+    assert.equal(backup.planner.appointments.length, days);
+    assert.equal(backup.planner.tasks.length, days * 2);
+    assert.equal(backup.notes.notes.length, days);
+    assert.equal(backup.nutrition.logs.length, days);
+    assert.equal(backup.money.entries.filter(({ kind }) => kind === 'expense').length, days);
+
+    const target = fixture(t, fixtureDirectory(t));
+    await target.restoreJson(json);
+    assert.deepEqual(JSON.parse(await target.exportJson()), backup);
+  }
+
+  const repeated = runExport();
+  assert.ifError(repeated.error);
+  assert.equal(repeated.status, 1, repeated.stderr);
+  assert.match(repeated.stderr, /EEXIST/);
+  for (const [path, json] of originalBackups) assert.equal(readFileSync(path, 'utf8'), json);
+});
 
 const seedHabits = [
   { id: 'stretch', label: 'Stretch', name_key: 'stretch', archived: 0 },
