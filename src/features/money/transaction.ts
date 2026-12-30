@@ -39,6 +39,6 @@ export function validateTransaction(entry: Transaction): Transaction {
   return { ...entry, category, name };
 }
 
-export function formatBaht(satang: number) {
-  return `${satang < 0 ? '−' : ''}฿${(Math.abs(satang) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+export function formatBaht(satang: number, fixed = false) {
+  return `${satang < 0 ? '−' : ''}฿${(Math.abs(satang) / 100).toLocaleString(undefined, { minimumFractionDigits: fixed ? 2 : 0, maximumFractionDigits: 2 })}`;
 }

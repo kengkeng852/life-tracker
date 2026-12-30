@@ -9,7 +9,7 @@ const otherLabel = /^(?:ผู้โอน|ผู้ส่ง|เลขที่
 const emptyValue = /^(?:[-–—]+|ไม่มี|none|no (?:note|memo)|n\/a)$/iu;
 const slipIdPattern = /^slip:[0-9a-f]{64}$/;
 
-export type SlipReview = { id: string; name: string; amount: string; category: string; recipient?: string; warning?: string };
+export type SlipReview = { id: string; name: string; amount: string; category: string; note?: string; recipient?: string; warning?: string };
 
 export function isSlipId(id: string) {
   return slipIdPattern.test(id);
@@ -82,7 +82,7 @@ export function reviewSlip(id: string, text: string | null): SlipReview {
   const name = (note || recipient).slice(0, moneyNameLimit);
   const warning = !text ? 'Text recognition was unavailable for this photo. Enter the details manually.'
     : !name || !amount ? 'Some slip details could not be read. Enter the missing details.' : undefined;
-  return { id, name, amount, category: '', recipient, warning };
+  return { id, name, amount, category: '', note, recipient, warning };
 }
 
 export function slipExpense(review: SlipReview, dateKey: string): Transaction {

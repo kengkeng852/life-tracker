@@ -13,7 +13,7 @@ test('uses Thai and English notes ahead of the named recipient and keeps fees se
   const id = `slip:${'b'.repeat(64)}`;
   const thai = 'ผู้รับเงิน: ร้านตัวอย่าง\nจำนวนเงิน: ๑,๒๓๔.๕๐ บาท ค่าธรรมเนียม: ๑๐.๐๐ บาท\nบันทึกช่วยจํา: อาหารกลางวัน';
   const review = reviewSlip(id, thai);
-  assert.deepEqual(review, { id, name: 'อาหารกลางวัน', recipient: 'ร้านตัวอย่าง', amount: '1234.50', category: '', warning: undefined });
+  assert.deepEqual(review, { id, name: 'อาหารกลางวัน', note: 'อาหารกลางวัน', recipient: 'ร้านตัวอย่าง', amount: '1234.50', category: '', warning: undefined });
   const english = 'Paid to\nDemo Café\nAmount paid\n120.00 THB\nTransfer fee: 5.00 THB\nMemo: Lunch with a friend';
   assert.deepEqual(parseSlipText(english), { recipient: 'Demo Café', note: 'Lunch with a friend', amount: '120.00' });
 });

@@ -5,6 +5,12 @@ import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './plann
 
 const kindColumn = "kind TEXT NOT NULL DEFAULT 'expense' CHECK (kind IN ('expense', 'income'))";
 const nameColumn = 'name TEXT';
+const matchTransaction = `id = ? ->> '$' AND date_key = ? AND category = ? ->> '$'
+  AND satang = ? AND kind = ? AND name IS (? ->> '$')`;
+
+function transactionValues({ id, dateKey, category, satang, kind, name }: Transaction) {
+  return [JSON.stringify(id), dateKey, JSON.stringify(category), satang, kind, JSON.stringify(name ?? null)];
+}
 
 async function hasColumn(db: PlannerDatabase, column: string) {
   const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(money_entries)');
@@ -44,6 +50,23 @@ export function createMoneyStorage(open: () => Promise<PlannerDatabase>) {
     await ensureColumn(db, 'kind', kindColumn);
     await ensureColumn(db, 'name', nameColumn);
   });
+
+  async function recordSlipExpenses(entries: readonly Transaction[]) {
+    const expenses = entries.map((entry) => {
+      if (!isSlipId(entry.id) || entry.kind !== 'expense' || entry.name === undefined) {
+        throw new RangeError('Every slip needs an expense name.');
+      }
+      return validateTransaction(entry);
+    });
+    // One statement commits the entire reviewed batch. A matching photo ID is safe to retry.
+    const rows = await (await database()).getAllAsync<{ id: string }>(`
+      INSERT INTO money_entries (id, date_key, category, satang, kind, name)
+      SELECT value ->> '$.id', value ->> '$.dateKey', value ->> '$.category', value ->> '$.satang', 'expense', value ->> '$.name'
+      FROM json_each(?) WHERE true ON CONFLICT (id) DO NOTHING RETURNING id
+    `, JSON.stringify(expenses));
+    return rows.map(({ id }) => id);
+  }
+
   return {
     prepareDatabase: database,
     async newId() { return newPlannerId(await database()); },
@@ -91,20 +114,9 @@ export function createMoneyStorage(open: () => Promise<PlannerDatabase>) {
       `, JSON.stringify(ids));
       return new Set(rows.map(({ id }) => id));
     },
+    recordSlipExpenses,
     async addSlipExpenses(entries: readonly Transaction[]) {
-      const expenses = entries.map((entry) => {
-        if (!isSlipId(entry.id) || entry.kind !== 'expense' || entry.name === undefined) {
-          throw new RangeError('Every slip needs an expense name.');
-        }
-        return validateTransaction(entry);
-      });
-      // One statement commits the entire reviewed batch. A matching photo ID is safe to retry.
-      const { changes } = await (await database()).runAsync(`
-        INSERT INTO money_entries (id, date_key, category, satang, kind, name)
-        SELECT value ->> '$.id', value ->> '$.dateKey', value ->> '$.category', value ->> '$.satang', 'expense', value ->> '$.name'
-        FROM json_each(?) WHERE true ON CONFLICT (id) DO NOTHING
-      `, JSON.stringify(expenses));
-      return changes;
+      return (await recordSlipExpenses(entries)).length;
     },
     async update(entry: Transaction) {
       const { id, dateKey, category, satang, kind, name } = validateTransaction(entry);
@@ -114,8 +126,31 @@ export function createMoneyStorage(open: () => Promise<PlannerDatabase>) {
       `, dateKey, JSON.stringify(category), satang, kind, JSON.stringify(name ?? null), JSON.stringify(id));
       if (changes === 0) throw new RangeError('This transaction is no longer available.');
     },
-    async remove(id: string) {
-      await (await database()).runAsync("DELETE FROM money_entries WHERE id = ? ->> '$'", JSON.stringify(id));
+    async correct(expectedEntry: Transaction, nextEntry: Transaction, retry = false) {
+      validateTransaction(nextEntry);
+      if (expectedEntry.id !== nextEntry.id) throw new RangeError('This correction changes the transaction identity.');
+      const db = await database();
+      const [, dateKey, category, satang, kind, name] = transactionValues(nextEntry);
+      const { changes } = await db.runAsync(`
+        UPDATE money_entries SET date_key = ?, category = ? ->> '$', satang = ?, kind = ?, name = ? ->> '$'
+        WHERE ${matchTransaction}
+      `, dateKey, category, satang, kind, name, ...transactionValues(expectedEntry));
+      if (changes > 0) return true;
+      if (!retry) return false;
+      const rows = await db.getAllAsync(`SELECT 1 FROM money_entries WHERE ${matchTransaction}`, ...transactionValues(nextEntry));
+      return rows.length > 0;
+    },
+    async remove(id: string, expected?: Transaction) {
+      const db = await database();
+      if (expected === undefined) {
+        await db.runAsync("DELETE FROM money_entries WHERE id = ? ->> '$'", JSON.stringify(id));
+        return;
+      }
+      if (expected.id !== id) throw new RangeError('This removal changes the transaction identity.');
+      const { changes } = await db.runAsync(`DELETE FROM money_entries WHERE ${matchTransaction}`, ...transactionValues(expected));
+      if (changes > 0) return;
+      const rows = await db.getAllAsync("SELECT 1 FROM money_entries WHERE id = ? ->> '$'", JSON.stringify(id));
+      if (rows.length > 0) throw new RangeError('This transaction changed. Cancel and reopen it to review the changes.');
     },
   };
 }
