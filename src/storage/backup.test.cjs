@@ -390,7 +390,8 @@ test('restores USDA provenance on edited meals and their independent favorites',
   const original = catalogMeal(food, 16);
   await source.nutrition.log('sourced-food', firstDay, original, true);
   const edited = { ...original, name: 'Fish sauce for dinner', source: { ...original.source, edited: true } };
-  await source.nutrition.updateLog('sourced-food', firstDay, edited);
+  const [captured] = await source.nutrition.listMeals(firstDay);
+  await source.nutrition.updateLog('sourced-food', firstDay, edited, captured);
   const json = await source.exportJson();
   const directory = fixtureDirectory(t);
   const target = fixture(t, directory);
