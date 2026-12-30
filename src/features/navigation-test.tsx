@@ -638,8 +638,8 @@ test.each(appThemes)('logs known nutrients and repeats a favorite with one tap i
   await press('Nutrition');
   expect(screen).toHavePathname('/nutrition');
   expect(screen.getByRole('header', { name: 'Nutrition' })).toHaveStyle({ color: palette.text });
-  await screen.findByText('No meals logged for this day.');
-  await press('Log food');
+  await screen.findByText('No food logged');
+  await press('Add food');
   await press('Enter known totals');
   await press('Log meal');
   expect(screen.getByRole('alert')).toBeOnTheScreen();
@@ -650,7 +650,7 @@ test.each(appThemes)('logs known nutrients and repeats a favorite with one tap i
   await user.press(screen.getByRole('checkbox'));
   await press('Log meal');
   expect(await screen.findByText('Krapao')).toBeOnTheScreen();
-  await press('Log food');
+  await press('Add food');
   await press('Add Krapao');
   expect(await screen.findAllByText('Krapao')).toHaveLength(2);
   expect([...mockMealRows.values()].map(({ nutrients }) => nutrients)).toEqual([[670.25, 38.3, 80, 22], [670.25, 38.3, 80, 22]]);
@@ -667,7 +667,7 @@ test.each(appThemes)('retries the exact unconfirmed meal and reconciles an uncon
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Enter known totals');
   for (const [label, value] of [['Meal name', 'Rice bowl'], ['Energy (kcal)', '400'], ['Protein (g)', '32'], ['Carbs (g)', '40'], ['Fat (g)', '12']]) {
     await fireEvent.changeText(screen.getByLabelText(label), value);
@@ -691,7 +691,7 @@ test.each(appThemes)('retries the exact unconfirmed meal and reconciles an uncon
     await save(...args);
     throw new Error('Lost write acknowledgement');
   });
-  await press('Log food');
+  await press('Add food');
   await press('Add Rice bowl');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm this meal was saved\./);
   expect(screen.getByRole('button', { name: 'Add Rice bowl' })).toBeDisabled();
@@ -714,7 +714,7 @@ test.each(['Cancel', 'Retry save'])('shows the original Nutrition day when using
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Enter known totals');
   for (const [label, value] of [['Meal name', 'Late dinner'], ['Energy (kcal)', '400'], ['Protein (g)', '32'], ['Carbs (g)', '40'], ['Fat (g)', '12']]) {
     await fireEvent.changeText(screen.getByLabelText(label), value);
@@ -743,7 +743,7 @@ test('keeps ingredient validation editable and refreshes an unconfirmed committe
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Create ingredient');
   await press('Save ingredient');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Enter a meal name/);
@@ -779,11 +779,13 @@ test('returns to the intact recipe with the refreshed pantry when canceling an u
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Build from ingredients');
   await fireEvent.changeText(screen.getByLabelText('Recipe name'), 'Porridge');
+  await press('Add ingredient');
   await fireEvent.changeText(screen.getByLabelText('Amount (g)'), '50');
   await press('Add to recipe');
+  expect(screen.queryByLabelText('Amount (g)')).toBeNull();
   await press('Create ingredient');
   for (const [label, value] of [['Ingredient name', 'Banana'], ['Reference weight (g)', '100'], ['Energy (kcal)', '90'], ['Protein (g)', '1'], ['Carbs (g)', '23'], ['Fat (g)', '0']]) {
     await fireEvent.changeText(screen.getByLabelText(label), value);
@@ -791,7 +793,7 @@ test('returns to the intact recipe with the refreshed pantry when canceling an u
   await press('Save ingredient');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm this ingredient was saved\./);
   await press('Cancel');
-  expect(await screen.findByRole('header', { name: 'Build a recipe' })).toBeOnTheScreen();
+  expect(await screen.findByRole('header', { name: 'Weigh ingredients' })).toBeOnTheScreen();
   expect(screen.getByLabelText('Recipe name')).toHaveDisplayValue('Porridge');
   expect(screen.getByText('Oats · 50 g')).toBeOnTheScreen();
   expect(await screen.findByRole('radio', { name: /Banana/ })).toBeOnTheScreen();
@@ -800,11 +802,60 @@ test('returns to the intact recipe with the refreshed pantry when canceling an u
   expect([...mockMealRows.values()][0].nutrients).toEqual([190, 6.5, 34, 3.5]);
 });
 
+test('validates separate Nutrition date fields and opens a leap day with its original log', async () => {
+  mockMealRows.set('leap', { id: 'leap', dateKey: '2024-02-29', name: 'Late lunch', nutrients: [430, 21, 50, 16] });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Today');
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2025');
+  await fireEvent.changeText(screen.getByLabelText('Month'), '2');
+  await fireEvent.changeText(screen.getByLabelText('Day'), '29');
+  await press('View day');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid month, year and day.');
+  expect(mockMealRows.size).toBe(1);
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2024');
+  expect(screen.getByText('Thursday, February 29')).toBeOnTheScreen();
+  await press('View day');
+  expect(await screen.findByRole('button', { name: 'Meal details, Late lunch' })).toBeOnTheScreen();
+  expect(localNutrition.listMeals).toHaveBeenLastCalledWith('2024-02-29');
+});
+
+test('undo retries the same logged food and date across midnight while keeping the favorite and earlier serving', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 23, 59) });
+  const favorite = { id: 'original-food', name: 'Yogurt', nutrients: [160, 15, 16, 4] } satisfies MealEntry;
+  mockMealFavorites.set(favorite.id, favorite);
+  mockMealRows.set(favorite.id, { ...favorite, dateKey: '2026-12-30' });
+  const remove = jest.mocked(localNutrition.removeLog);
+  const originalRemove = remove.getMockImplementation()!;
+  remove.mockImplementationOnce(async (...args) => {
+    await originalRemove(...args);
+    throw new Error('Lost undo acknowledgement');
+  });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Add food');
+  await press('Add Yogurt');
+  expect(await screen.findByText('Daily total · 320 kcal')).toBeOnTheScreen();
+  const id = jest.mocked(localNutrition.log).mock.lastCall?.[0];
+  await act(() => { jest.advanceTimersByTime(120_000); });
+  await press('Undo');
+  expect(screen.getByRole('alert')).toHaveTextContent('Could not undo this food log. Try again.');
+  expect(remove).toHaveBeenLastCalledWith(id, '2026-12-30', expect.objectContaining({ name: 'Yogurt' }));
+  const attempted = remove.mock.lastCall;
+  await press('Undo');
+  expect(remove.mock.lastCall).toEqual(attempted);
+  expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  expect([...mockMealRows.keys()]).toEqual([favorite.id]);
+  expect(mockMealFavorites.get(favorite.id)).toEqual(favorite);
+});
+
 test('creates a private ingredient with nutrient amounts for a positive reference weight', async () => {
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Create ingredient');
   for (const [label, value] of [['Ingredient name', 'Nut butter'], ['Energy (kcal)', '190.5'], ['Protein (g)', '7.25'],
     ['Carbs (g)', '7'], ['Fat (g)', '16'], ['Reference weight (g)', '0']]) {
@@ -826,15 +877,17 @@ test('adds weighed ingredients to a recipe and starts the next recipe empty', as
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   const build = async (name: string) => {
-    await press('Log food');
+    await press('Add food');
     await press('Build from ingredients');
     expect(screen.getByRole('button', { name: 'Save favorite and log' })).toBeDisabled();
     await fireEvent.changeText(screen.getByLabelText('Recipe name'), name);
   };
   const add = async (ingredient: string, grams: string) => {
+    await press('Add ingredient');
     await user.press(screen.getByRole('radio', { name: new RegExp(ingredient) }));
     await fireEvent.changeText(screen.getByLabelText('Amount (g)'), grams);
     await press('Add to recipe');
+    expect(screen.queryByLabelText('Amount (g)')).toBeNull();
   };
   await build('Smoothie One');
   await add('Yogurt', '150');
@@ -855,14 +908,16 @@ test('jumps across a month boundary, edits Nutrition targets and returns to Toda
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2026');
+  await fireEvent.changeText(screen.getByLabelText('Month'), '12');
+  await fireEvent.changeText(screen.getByLabelText('Day'), '31');
   await press('View day');
   expect(await screen.findByText('Dinner')).toBeOnTheScreen();
   expect(screen.getByText('200 kcal from protein')).toBeOnTheScreen();
   await press('Targets');
   await fireEvent.changeText(screen.getByLabelText('Rest Energy (kcal)'), '900');
   await fireEvent.changeText(screen.getByLabelText('Weights Energy (kcal)'), '1200');
-  await fireEvent.changeText(screen.getByLabelText('Run / incline walk Energy (kcal)'), '1050');
+  await fireEvent.changeText(screen.getByLabelText('Cardio Energy (kcal)'), '1050');
   await press('Save targets');
   expect(await screen.findByText('Goal met')).toBeOnTheScreen();
   expect(mockTargets?.weights[0]).toBe(1200);
@@ -871,7 +926,7 @@ test('jumps across a month boundary, edits Nutrition targets and returns to Toda
   expect(screen.getByRole('button', { name: '2027-01-01' })).toBeOnTheScreen();
   await press('2027-01-01');
   await press('Today');
-  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  expect(await screen.findByText('No food logged')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Next day' })).toBeDisabled();
 });
 
@@ -896,12 +951,14 @@ test('shows a lifting plan alongside one manual target and moves the plan throug
   expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
   expect(screen.queryByText('Lifting planned in Habits')).toBeNull();
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2026');
+  await fireEvent.changeText(screen.getByLabelText('Month'), '12');
+  await fireEvent.changeText(screen.getByLabelText('Day'), '31');
   await press('View day');
   expect(await screen.findByText('Lifting planned in Habits')).toBeOnTheScreen();
   expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
   expect(screen.getByRole('radio', { name: 'Weights' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Log food' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Add food' })).toBeDisabled();
 });
 
 test('keeps a manual Nutrition choice through Habits lifting save, retry and undo', async () => {
@@ -919,7 +976,7 @@ test('keeps a manual Nutrition choice through Habits lifting save, retry and und
   expect(screen.queryByText('Lifting logged in Habits')).toBeNull();
   jest.mocked(localCheckIns.save).mockClear();
   jest.mocked(localNutrition.log).mockClear();
-  await user.press(screen.getByRole('radio', { name: 'Run / incline walk' }));
+  await user.press(screen.getByRole('radio', { name: 'Cardio' }));
   expect(await screen.findByText('of 130 g')).toBeOnTheScreen();
   expect(localCheckIns.save).not.toHaveBeenCalled();
   expect(localNutrition.log).not.toHaveBeenCalled();
@@ -928,17 +985,17 @@ test('keeps a manual Nutrition choice through Habits lifting save, retry and und
   expect(await screen.findByRole('button', { name: 'Lifting, 1 of 3 sessions' })).toBeOnTheScreen();
   await press('Nutrition');
   expect(await screen.findByText('Lifting logged in Habits')).toBeOnTheScreen();
-  expect(screen.getByRole('radio', { name: 'Run / incline walk' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: 'Cardio' })).toBeChecked();
   expect(screen.getByText('of 130 g')).toBeOnTheScreen();
-  expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
+  expect(screen.getByText('900 kcal')).toBeOnTheScreen();
   await press('Habits');
   await press('Undo, lifting, today');
   expect(await screen.findByRole('button', { name: 'Lifting, 0 of 3 sessions' })).toBeOnTheScreen();
   await press('Nutrition');
   expect(await screen.findByText('of 130 g')).toBeOnTheScreen();
-  expect(screen.getByRole('radio', { name: 'Run / incline walk' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: 'Cardio' })).toBeChecked();
   expect(screen.queryByText('Lifting logged in Habits')).toBeNull();
-  expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
+  expect(screen.getByText('900 kcal')).toBeOnTheScreen();
   expect(mockSavedCheckIns.size).toBe(0);
 });
 
@@ -1080,7 +1137,7 @@ test.each(appThemes)('saves each mode per date and starts the new local day at R
   expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
   expect(mode('Weights')).toBeChecked();
   expect(screen.queryByText('of 120 g')).toBeNull();
-  await choose('Run / incline walk');
+  await choose('Cardio');
   expect(await screen.findByText('of 130 g')).toBeOnTheScreen();
   await choose('Rest');
   expect(await screen.findByText('of 120 g')).toBeOnTheScreen();
@@ -1115,7 +1172,7 @@ test('loads local presets into a reviewable Targets draft and retains saved edit
   expect(screen.getByText('Review the local presets below, then save your targets.')).toBeOnTheScreen();
   expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('1800');
   expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2100');
-  expect(screen.getByLabelText('Run / incline walk Energy (kcal)')).toHaveDisplayValue('2000');
+  expect(screen.getByLabelText('Cardio Energy (kcal)')).toHaveDisplayValue('2000');
   expect(write).not.toHaveBeenCalled();
   await press('Cancel');
   expect(mockTargets).toBe(source);
@@ -1143,7 +1200,7 @@ test.each(appThemes)('searches and reviews Thai foods before saving an editable 
   const change = (name: string, value: string) => fireEvent.changeText(screen.getByLabelText(name), value);
 
   await press('Previous day');
-  await press('Log food');
+  await press('Add food');
   await press('Browse Thai foods');
   await change('Find Thai food', 'ข้าวเหนียวมะม่วง');
   expect(screen.getByText('No matching Thai foods.')).toBeOnTheScreen();
@@ -1160,10 +1217,10 @@ test.each(appThemes)('searches and reviews Thai foods before saving an editable 
   expect(screen.getByLabelText('Protein (g)')).toHaveDisplayValue('16.26');
   expect(log).not.toHaveBeenCalled();
   await press('Cancel');
-  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  expect(await screen.findByText('No food logged')).toBeOnTheScreen();
   expect(log).not.toHaveBeenCalled();
 
-  await press('Log food');
+  await press('Add food');
   await press('Browse Thai foods');
   await change('Find Thai food', 'Chicken Pad Thai');
   await press(/Pad Thai with chicken/);
@@ -1184,9 +1241,9 @@ test.each(appThemes)('searches and reviews Thai foods before saving an editable 
   await press('Edit meal');
   await change('Protein (g)', '7');
   await press('Save correction');
-  expect(updateLog).toHaveBeenLastCalledWith(expect.any(String), '2026-12-30', expect.objectContaining({ ...saved, nutrients: [85, 7, 7.2, 3.75] }));
+  expect(updateLog).toHaveBeenLastCalledWith(expect.any(String), '2026-12-30', expect.objectContaining({ ...saved, nutrients: [85, 7, 7.2, 3.75] }), expect.objectContaining(saved));
   await press('Next day');
-  await press('Log food');
+  await press('Add food');
   await press('Add Pad Thai with chicken');
   expect(log).toHaveBeenLastCalledWith(expect.any(String), '2026-12-31', saved, false);
 });
@@ -1234,9 +1291,9 @@ test.each(appThemes)('reviews the maintenance estimate and saves only manually r
   expect(screen.getByText('Review and edit the estimated targets below before saving.')).toBeOnTheScreen();
   expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('2360');
   expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2600');
-  expect(screen.getByLabelText('Run / incline walk Energy (kcal)')).toHaveDisplayValue('2450');
+  expect(screen.getByLabelText('Cardio Energy (kcal)')).toHaveDisplayValue('2450');
   expect(write).not.toHaveBeenCalled();
-  await change('Run / incline walk Protein (g)', '125');
+  await change('Cardio Protein (g)', '125');
   await press('Save targets');
   expect(await screen.findByText('of 2,360 kcal')).toBeOnTheScreen();
   expect(write).toHaveBeenCalledTimes(1);
@@ -1273,7 +1330,7 @@ test('shows daily totals after a failed Nutrition read succeeds on refocus', asy
   expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByRole('button', { name: 'Targets' })).toBeEnabled();
-  expect(screen.getByRole('button', { name: 'Log food' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Add food' })).toBeEnabled();
 });
 
 test('finds a favorite, corrects a past meal and confirms removal without changing the favorite', async () => {
@@ -1287,13 +1344,21 @@ test('finds a favorite, corrects a past meal and confirms removal without changi
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2026');
+  await fireEvent.changeText(screen.getByLabelText('Month'), '12');
+  await fireEvent.changeText(screen.getByLabelText('Day'), '31');
   await press('View day');
   await press('Meal details, Krapao');
   await press('Edit meal');
-  await fireEvent.changeText(screen.getByLabelText('Energy (kcal)'), '330');
+  await fireEvent.changeText(screen.getByLabelText('Servings of current entry'), '0');
   await press('Save correction');
-  expect(await screen.findByText('330 kcal · 38 g protein')).toBeOnTheScreen();
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter servings greater than zero.');
+  await fireEvent.changeText(screen.getByLabelText('Servings of current entry'), '0.5');
+  await fireEvent.changeText(screen.getByLabelText('Energy (kcal)'), '660');
+  expect(screen.getByText('330 kcal')).toBeOnTheScreen();
+  await press('Save correction');
+  expect(await screen.findByText('330 kcal')).toBeOnTheScreen();
+  expect(mockMealRows.get('saved')?.nutrients).toEqual([330, 19, 40, 11]);
   expect(screen.getByText('1,670 left')).toBeOnTheScreen();
   await press('Meal details, Krapao');
   await press('Remove entry');
@@ -1301,12 +1366,13 @@ test('finds a favorite, corrects a past meal and confirms removal without changi
   expect(screen.getByRole('header', { name: 'Meal details' })).toBeOnTheScreen();
   await press('Remove entry');
   await press('Confirm remove');
-  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
-  await press('Log food');
+  expect(await screen.findByText('No food logged')).toBeOnTheScreen();
+  await press('Add food');
   await fireEvent.changeText(screen.getByLabelText('Find a favorite'), 'krap');
   expect(screen.queryByRole('button', { name: 'Add Omelette' })).toBeNull();
   await press('Add Krapao');
-  expect(await screen.findByText('670 kcal · 38 g protein')).toBeOnTheScreen();
+  expect(await screen.findByRole('button', { name: 'Meal details, Krapao' })).toBeOnTheScreen();
+  expect(screen.getByText('Daily total · 670 kcal')).toBeOnTheScreen();
   expect(mockMealRows.get('today')?.nutrients).toEqual(meal.nutrients);
   expect(mockMealFavorites.get('saved')).toEqual(meal);
 });
@@ -2989,7 +3055,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(await screen.findByText('Net ฿0')).toBeOnTheScreen();
   expect(await screen.findByText('No monthly limit set')).toBeOnTheScreen();
   await press('Nutrition');
-  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  expect(await screen.findByText('No food logged')).toBeOnTheScreen();
   expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
   await press('More');
   await press('Notes');
@@ -3061,6 +3127,6 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(screen.getByText('Lifting logged in Habits')).toBeOnTheScreen();
   expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
   expect(screen.getByText('of 145 g')).toBeOnTheScreen();
-  await press('Log food');
+  await press('Add food');
   expect(await screen.findByRole('button', { name: 'Add Training lunch' })).toBeOnTheScreen();
 });
