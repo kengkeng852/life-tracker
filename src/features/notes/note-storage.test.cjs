@@ -6,7 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
 const { createNoteStorage } = require('../../storage/note-storage.ts');
-const { captureDateLabel, captureSections } = require('./note-history.ts');
+const { captureDateLabel, captureSections, noteDateFields, noteDateFromFields } = require('./note-history.ts');
 
 function noteDatabase(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kengy-notes-'));
@@ -124,4 +124,66 @@ test('retries a scoped note deletion and keeps the same-day note and folder afte
   const reopened = createNoteStorage(open);
   assert.deepEqual(await reopened.list(), [companion]);
   assert.deepEqual(await reopened.listFolders(), [{ id: folderId, name: 'Keep this folder' }]);
+});
+
+test('compares the full captured note before editing or deleting and retries a lost acknowledgement', async (t) => {
+  const { open, failNextWrite } = noteDatabase(t);
+  const notes = createNoteStorage(open);
+  const folderId = 'split\0folder';
+  const note = { id: 'note\0one', text: 'Title\r\nA body\0with NUL', dateKey: '2026-12-31', createdAt: 1798761000000, folderId: null };
+  await notes.createFolder(folderId, 'Library');
+  await notes.create(note);
+
+  failNextWrite();
+  await assert.rejects(notes.updateMatching(note, note.text, folderId), /failed after writing/);
+  assert.equal(await notes.updateMatching(note, note.text, folderId), false);
+  assert.equal(await notes.updateMatching(note, note.text, folderId, true), true);
+  const moved = { ...note, folderId };
+  assert.deepEqual(await notes.list(), [moved]);
+  assert.equal(await notes.removeMatching(note), false);
+  assert.equal(await notes.removeMatching({ ...moved, createdAt: moved.createdAt + 1 }), false);
+
+  failNextWrite();
+  await assert.rejects(notes.removeMatching(moved), /failed after writing/);
+  assert.equal(await notes.removeMatching(moved), false);
+  assert.equal(await notes.removeMatching(moved, true), true);
+
+  failNextWrite();
+  await assert.rejects(notes.restoreDeleted(moved), /failed after writing/);
+  assert.equal(await notes.restoreDeleted(moved), false);
+  assert.equal(await notes.restoreDeleted(moved, true), true);
+  assert.deepEqual(await createNoteStorage(open).list(), [moved]);
+});
+
+test('undo preserves capture identity, falls back to unfiled and never overwrites a reused ID', async (t) => {
+  const { open, failNextWrite } = noteDatabase(t);
+  const notes = createNoteStorage(open);
+  const note = { id: 'old-id', text: 'Saved\0note', dateKey: '2026-12-31', createdAt: 1798761000000, folderId: 'removed-folder' };
+  await notes.createFolder(note.folderId, 'Library');
+  await notes.create(note);
+  assert.equal(await notes.removeMatching(note), true);
+  const db = await notes.prepareDatabase();
+  await db.runAsync('DELETE FROM note_folders WHERE id = ?', note.folderId);
+
+  failNextWrite();
+  await assert.rejects(notes.restoreDeleted(note), /failed after writing/);
+  assert.equal(await notes.restoreDeleted(note, true), true);
+  const unfiled = { ...note, folderId: null };
+  assert.deepEqual(await notes.list(), [unfiled]);
+  assert.equal(await notes.removeMatching(unfiled), true);
+
+  const newer = { ...unfiled, text: 'Another note owns this ID', dateKey: '2027-01-01' };
+  await notes.create(newer);
+  assert.equal(await notes.removeMatching(unfiled, true), false);
+  assert.equal(await notes.restoreDeleted(note, true), false);
+  assert.deepEqual(await notes.list(), [newer]);
+});
+
+test('validates day, month and year as a calendar date rather than rolling overflow into another month', () => {
+  assert.equal(noteDateFromFields(noteDateFields(null)), null);
+  assert.equal(noteDateFromFields({ day: '2', month: '', year: '2026' }), undefined);
+  assert.equal(noteDateFromFields({ day: '31', month: 'Nov', year: '2026' }), undefined);
+  assert.equal(noteDateFromFields({ day: '29', month: '02', year: '2027' }), undefined);
+  assert.equal(noteDateFromFields({ day: '29', month: ' February ', year: '2028' }), '2028-02-29');
+  assert.equal(noteDateFromFields(noteDateFields('2026-12-24')), '2026-12-24');
 });
