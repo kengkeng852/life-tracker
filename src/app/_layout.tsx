@@ -37,6 +37,7 @@ export default function RootLayout() {
   const [moreOpen, setMoreOpen] = useState(false);
   const [reviewRequest, setReviewRequest] = useState<WeekReviewRequest | null>(null);
   const pathname = usePathname();
+  const notesActive = pathname === '/notes';
   const moreSwipe = useMemo(() => createMoreSwipeResponder(pathname, () => setMoreOpen(true)), [pathname]);
 
   useEffect(() => {
@@ -105,12 +106,12 @@ export default function RootLayout() {
                 <View style={styles.mainTabs}>
                   <BottomTabBar {...props} insets={{ ...props.insets, left: 0, right: 0 }} />
                 </View>
-                <Pressable accessibilityRole="button" accessibilityState={{ expanded: moreOpen }}
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: moreOpen, selected: notesActive || undefined }}
                   onPress={() => setMoreOpen(true)} style={({ pressed }) => [styles.moreTab, {
                     paddingBottom: props.insets.bottom,
                     backgroundColor: pressed ? colors.currentDay : colors.background,
                   }]}>
-                  <TabCaption label="More" color={colors.muted} />
+                  <TabCaption label="More" color={notesActive ? colors.text : colors.muted} focused={notesActive} />
                 </Pressable>
               </View>
             )} screenOptions={{
