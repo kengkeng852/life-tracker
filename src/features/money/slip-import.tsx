@@ -1,85 +1,168 @@
-import { useRef, useState } from 'react';
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useRef, useState, type ComponentRef } from 'react';
+import { BackHandler, Image, StyleSheet, TextInput, View } from 'react-native';
 
 import { localMoney } from '../../storage/local-money';
-import type { palettes } from '../../theme/palette';
-import { moneyCategoryLimit, moneyNameLimit, type Transaction } from './transaction';
+import { MoneyButton, MoneyField, MoneyHeading, MoneyNotice, MoneyPage, MoneyRow, MoneyTitle, moneyDateLabel, type MoneyColors } from './money-ui';
 import { slipExpense } from './slip';
-import { selectSlipPhotos, type ReviewedPhoto } from './slip-photos';
+import { selectSlipPhotos, type ReviewedPhoto, type ScanControl, type ScanProgress } from './slip-photos';
+import { formatBaht, moneyCategoryLimit, moneyNameLimit, normalizeMoneyCategory, type Transaction } from './transaction';
 
-type Colors = typeof palettes.ink | typeof palettes.graphite;
-const fields = [
-  { key: 'name', label: 'Expense name', maxLength: moneyNameLimit, keyboardType: 'default' },
-  { key: 'amount', label: 'Amount (THB)', maxLength: 16, keyboardType: 'decimal-pad' },
-  { key: 'category', label: 'Category', maxLength: moneyCategoryLimit, keyboardType: 'default' },
-] as const;
+type PhotoDraft = ReviewedPhoto & { dateKey: string; manual: boolean };
+type Stage = 'choose' | 'review' | 'category' | 'confirm';
+export type ImportReceipt = { dateKey: string; entries: Transaction[]; heading: string; notice: string };
 
 function duplicateMessage(count: number) {
   return `${count} duplicate ${count === 1 ? 'photo' : 'photos'} skipped.`;
 }
 
-export function SlipImport({ initialDate, colors, onClose, onSave }: {
-  initialDate: string; colors: Colors; onClose: (refresh: boolean) => void; onSave: (date: string, message: string) => void;
+export function SlipImport({ initialDate, colors, categories, onClose, onManual, onSave }: {
+  initialDate: string; colors: MoneyColors; categories: string[]; onClose: (refresh: boolean) => void;
+  onManual: () => void; onSave: (receipt: ImportReceipt) => void;
 }) {
-  const [date, setDate] = useState(initialDate);
-  const [photos, setPhotos] = useState<ReviewedPhoto[]>([]);
+  const [stage, setStage] = useState<Stage>('choose');
+  const [multiple, setMultiple] = useState(false);
+  const [photos, setPhotos] = useState<PhotoDraft[]>([]);
+  const [index, setIndex] = useState(0);
+  const [categoryChoice, setCategoryChoice] = useState('');
+  const [customCategory, setCustomCategory] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [manualRequested, setManualRequested] = useState(false);
+  const [showPhoto, setShowPhoto] = useState(false);
+  const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [retry, setRetry] = useState(false);
-  const working = useRef(false);
+  const scan = useRef<ScanControl | null>(null);
+  const writing = useRef(false);
   const pending = useRef<Transaction[] | null>(null);
+  const amountInput = useRef<ComponentRef<typeof TextInput>>(null);
+  const current = photos[index];
 
-  async function choosePhotos() {
-    if (working.current) return;
-    working.current = true;
+  async function choosePhotos(replace = false) {
+    if (scan.current || writing.current) return;
+    const control: ScanControl = { mode: 'scan' };
+    scan.current = control;
     setBusy(true);
+    setManualRequested(false);
     setError('');
-    setNotice('');
     try {
-      const selection = await selectSlipPhotos((current, total) => setProgress(`Reading photo ${current} of ${total}…`));
-      if (!selection) return;
+      const selection = await selectSlipPhotos(!replace && multiple, control, (status) => {
+        if (scan.current === control) setProgress(status);
+      });
+      if (!selection || scan.current !== control) return;
       const { reviews, duplicates, unreadable } = selection;
-      setPhotos(reviews);
+      const draft = reviews.map((photo) => ({ ...photo, dateKey: replace && current ? current.dateKey : initialDate, manual: control.mode === 'manual' }));
       const notices = [];
       if (duplicates) notices.push(duplicateMessage(duplicates));
       if (unreadable) notices.push(`${unreadable} ${unreadable === 1 ? 'photo could' : 'photos could'} not be opened.`);
-      setNotice(notices.join(' '));
+      if (replace) {
+        const [photo] = draft;
+        if (photo && photos.some((item, position) => position !== index && item.id === photo.id)) notices.push(duplicateMessage(1));
+        else if (photo) setPhotos((items) => items.map((item, position) => position === index ? photo : item));
+      } else if (draft.length > 0) {
+        setPhotos(draft);
+        setIndex(0);
+        setStage('review');
+      }
+      if (notices.length > 0 || !replace) setNotice(notices.join(' '));
+      setShowPhoto(false);
     } catch {
-      setError('Could not open the selected photos. Try again.');
+      if (scan.current === control) setError('Could not open the selected photos. Try again.');
     } finally {
-      working.current = false;
-      setBusy(false);
-      setProgress('');
+      if (scan.current === control) {
+        scan.current = null;
+        setBusy(false);
+        setProgress(null);
+      }
     }
   }
 
-  function close() {
-    if (!working.current) onClose(pending.current !== null);
+  const cancelScan = useCallback(() => {
+    if (!scan.current) return;
+    scan.current.mode = 'cancel';
+    scan.current.stopRecognition?.();
+    scan.current = null;
+    setBusy(false);
+    setProgress(null);
+  }, []);
+
+  function manualScan() {
+    if (!scan.current) return;
+    scan.current.mode = 'manual';
+    scan.current.stopRecognition?.();
+    setManualRequested(true);
+  }
+
+  const close = useCallback(() => {
+    if (writing.current) return;
+    cancelScan();
+    onClose(pending.current !== null);
+  }, [cancelScan, onClose]);
+
+  const back = useCallback(() => {
+    if (writing.current) return;
+    if (scan.current) { cancelScan(); return; }
+    if (pending.current || stage === 'choose') { close(); return; }
+    setError('');
+    setShowPhoto(false);
+    if (stage === 'category') setStage('review');
+    else if (stage === 'confirm') setStage('review');
+    else if (index > 0) setIndex(index - 1);
+    else setStage('choose');
+  }, [stage, index, close, cancelScan]);
+
+  useFocusEffect(useCallback(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; });
+    return () => subscription.remove();
+  }, [back]));
+
+  function updatePhoto(fields: Partial<PhotoDraft>) {
+    if (scan.current || writing.current || pending.current) return;
+    setPhotos((items) => items.map((item, position) => position === index ? { ...item, ...fields } : item));
+  }
+
+  function prepare(photo: PhotoDraft, position: number) {
+    try {
+      return slipExpense(photo, photo.dateKey.trim());
+    } catch (failure) {
+      if (failure instanceof RangeError) throw new RangeError(`Slip ${position + 1}. ${failure.message}`);
+      throw failure;
+    }
   }
 
   async function save() {
-    if (working.current || !photos.length) return;
-    working.current = true;
-    setBusy(true);
+    if (scan.current || writing.current || !photos.length) return;
     setError('');
+    writing.current = true;
+    setBusy(true);
+    setSaving(true);
     try {
-      pending.current ??= photos.map((photo, index) => {
-        try {
-          return slipExpense(photo, date.trim());
-        } catch (failure) {
-          if (failure instanceof RangeError) throw new RangeError(`Slip ${index + 1}. ${failure.message}`);
-          throw failure;
-        }
+      pending.current ??= photos.map(prepare);
+      const batch = pending.current;
+      const inserted = new Set(await localMoney.recordSlipExpenses(batch));
+      let entries = batch.filter((entry) => inserted.has(entry.id));
+      if (retry) {
+        // A retry may follow a committed batch. Verify the saved details before showing a receipt.
+        const dates = [...new Set(batch.map(({ dateKey }) => dateKey))];
+        const stored = new Map((await Promise.all(dates.map((day) => localMoney.list(day)))).flat().map((entry) => [entry.id, entry]));
+        entries = batch.filter((entry) => {
+          const saved = stored.get(entry.id);
+          return saved?.dateKey === entry.dateKey && saved.category === entry.category && saved.satang === entry.satang
+            && saved.kind === entry.kind && saved.name === entry.name;
+        });
+      }
+      const skipped = batch.length - entries.length;
+      const skippedNotice = !skipped ? '' : retry
+        ? `${skipped} ${skipped === 1 ? 'slip differs' : 'slips differ'} from the recorded transactions. Review your transactions for current details.`
+        : duplicateMessage(skipped);
+      const summary = [notice, skippedNotice].filter(Boolean).join(' ');
+      onSave({
+        dateKey: entries[0]?.dateKey ?? batch[0].dateKey,
+        entries, notice: summary,
+        heading: `${entries.length} ${entries.length === 1 ? 'expense' : 'expenses'} ${retry ? 'recorded' : 'added'}`,
       });
-      const added = await localMoney.addSlipExpenses(pending.current);
-      const total = pending.current.length;
-      const duplicates = total - added;
-      const message = retry
-        ? `${total} ${total === 1 ? 'expense is' : 'expenses are'} recorded.`
-        : `${added} ${added === 1 ? 'expense' : 'expenses'} imported.${duplicates ? ` ${duplicateMessage(duplicates)}` : ''}`;
-      onSave(pending.current[0].dateKey, [notice, message].filter(Boolean).join(' '));
     } catch (failure) {
       if (pending.current) {
         setRetry(true);
@@ -88,72 +171,165 @@ export function SlipImport({ initialDate, colors, onClose, onSave }: {
         setError(failure instanceof RangeError ? failure.message : 'Could not prepare the import. Try again.');
       }
     } finally {
-      working.current = false;
+      writing.current = false;
       setBusy(false);
+      setSaving(false);
     }
   }
 
+  function advance() {
+    if (photos.length === 1) { void save(); return; }
+    setError('');
+    try {
+      prepare(current, index);
+      if (index < photos.length - 1) {
+        setIndex(index + 1);
+        setShowPhoto(false);
+      } else {
+        const invalid = photos.findIndex((photo, position) => {
+          try { prepare(photo, position); return false; } catch { return true; }
+        });
+        if (invalid >= 0) {
+          setIndex(invalid);
+          prepare(photos[invalid], invalid);
+        }
+        setStage('confirm');
+      }
+    } catch (failure) {
+      setError(failure instanceof RangeError ? failure.message : 'Could not prepare the import. Try again.');
+    }
+  }
+
+  function removePhoto() {
+    if (scan.current || writing.current || pending.current) return;
+    const remaining = photos.filter(({ id }) => id !== current.id);
+    setPhotos(remaining);
+    setIndex(Math.max(0, Math.min(index, remaining.length - 1)));
+    setShowPhoto(false);
+    setError('');
+    if (!remaining.length) setStage('choose');
+  }
+
+  function previewCategory() {
+    setCategoryChoice(current.category);
+    setCustomCategory(false);
+    setStage('category');
+    setError('');
+  }
+
+  function applyCategory() {
+    const category = normalizeMoneyCategory(categoryChoice);
+    if (!category || category.length > moneyCategoryLimit) {
+      setError('Enter a category of 1 to 64 characters.');
+      return;
+    }
+    updatePhoto({ category });
+    setStage('review');
+    setError('');
+  }
+
+  const cancel = <MoneyButton colors={colors} label="Cancel import" disabled={saving} onPress={close}>Cancel</MoneyButton>;
+  const feedback = <>
+    {error !== '' && <MoneyNotice colors={colors} alert>{error}</MoneyNotice>}
+    {notice !== '' && <MoneyNotice colors={colors}>{notice}</MoneyNotice>}
+  </>;
+
+  if (progress) {
+    const { completed, total, phase } = progress;
+    const scanning = phase === 'scanning';
+    return <MoneyPage key="scan" colors={colors} action={<MoneyButton colors={colors} primary onPress={manualScan}
+      disabled={manualRequested}>Enter manually</MoneyButton>}>
+      <MoneyTitle colors={colors} title="Scanning slips" back={cancelScan} right={cancel} />
+      <MoneyHeading colors={colors}>{manualRequested ? 'Preparing manual review' : scanning ? `${completed} of ${total} scanned` : 'Preparing photos'}</MoneyHeading>
+      {Array.from({ length: total }, (_, position) => <MoneyRow key={position} colors={colors}
+        label={`Slip ${position + 1}`} value={position < completed ? 'Ready' : position === completed ? scanning ? 'Scanning…' : 'Opening…' : 'Waiting'} />)}
+      <MoneyNotice colors={colors}>No expenses saved yet.</MoneyNotice>
+    </MoneyPage>;
+  }
+
+  if (stage === 'choose' || !current) return <MoneyPage key="pick" colors={colors} action={<MoneyButton colors={colors}
+    primary disabled={busy} onPress={() => void choosePhotos()}>Open Photos</MoneyButton>}>
+    <MoneyTitle colors={colors} title="Import slips" back={back} right={cancel} />
+    <MoneyHeading colors={colors}>Choose from Photos</MoneyHeading>
+    <MoneyNotice colors={colors}>Select one or more payment slips. Text recognition runs on your device.</MoneyNotice>
+    <MoneyRow colors={colors} selected={!multiple} label="Single photo" value={!multiple ? '●' : '›'} onPress={() => setMultiple(false)} />
+    <MoneyRow colors={colors} selected={multiple} label="Multiple photos" value={multiple ? '●' : '›'} onPress={() => setMultiple(true)} />
+    <MoneyNotice colors={colors}>Review each entry before saving.</MoneyNotice>
+    {feedback}
+    {photos.length > 0 && <MoneyRow colors={colors} label="Resume review" value="›" onPress={() => setStage('review')} />}
+    {!busy && <MoneyRow colors={colors} label="Enter expense manually" value="›" onPress={onManual} />}
+  </MoneyPage>;
+
+  if (stage === 'category') {
+    const choices = [...new Set(['Food', 'Travel', 'Shopping', 'Other', ...categories, ...(current.category ? [current.category] : [])])];
+    return <MoneyPage key="choose-category" colors={colors} action={<MoneyButton colors={colors} primary onPress={applyCategory}>Use selected category</MoneyButton>}>
+      <MoneyTitle colors={colors} title="Select category" back={back} />
+      {feedback}
+      {choices.map((category) => <MoneyRow key={category} colors={colors} label={category}
+        selected={!customCategory && categoryChoice === category} value={!customCategory && categoryChoice === category ? '●' : '○'}
+        onPress={() => { setCategoryChoice(category); setCustomCategory(false); }} />)}
+      {customCategory ? <MoneyField colors={colors} label="Custom category" value={categoryChoice} maxLength={moneyCategoryLimit} onChangeText={setCategoryChoice} />
+        : <MoneyRow colors={colors} label="Enter custom category" value="›" onPress={() => { setCategoryChoice(''); setCustomCategory(true); }} />}
+    </MoneyPage>;
+  }
+
+  if (stage === 'confirm') {
+    const entries = photos.map(prepare);
+    return <MoneyPage key="batch-review" colors={colors} action={<MoneyButton colors={colors} primary disabled={busy} onPress={() => void save()}>
+      {retry ? 'Retry import' : `Save ${entries.length} expenses`}
+    </MoneyButton>}>
+      <MoneyTitle colors={colors} title="Review expenses" back={back} right={retry ? cancel
+        : <MoneyButton colors={colors} disabled={busy} onPress={() => { setIndex(0); setStage('review'); }}>Edit</MoneyButton>} />
+      <MoneyHeading colors={colors}>{`${entries.length} slips · ${formatBaht(entries.reduce((sum, entry) => sum + entry.satang, 0), true)}`}</MoneyHeading>
+      {feedback}
+      {entries.map((entry, position) => <View key={entry.id}>
+        <MoneyRow colors={colors} label={entry.name ?? entry.category} value={formatBaht(entry.satang, true)}
+          accessibilityLabel={`Edit slip ${position + 1}, ${entry.name}`}
+          onPress={busy || retry ? undefined : () => { setIndex(position); setStage('review'); }} />
+        <MoneyNotice colors={colors}>{`${entry.category} · ${moneyDateLabel(entry.dateKey, { day: 'numeric', month: 'short' })}`}</MoneyNotice>
+      </View>)}
+    </MoneyPage>;
+  }
+
+  if (!current.manual && current.warning && !current.name && !current.amount) return <MoneyPage key="scan-failed" colors={colors}
+    action={<MoneyButton colors={colors} primary disabled={busy} onPress={() => updatePhoto({ manual: true })}>Enter manually</MoneyButton>}>
+    <MoneyTitle colors={colors} title="Scan failed" back={back} right={cancel} />
+    <MoneyHeading colors={colors}>Couldn’t read this slip</MoneyHeading>
+    <MoneyNotice colors={colors}>Choose a clearer photo or type the details.</MoneyNotice>
+    <MoneyRow colors={colors} label="Choose another photo" value="›" onPress={busy ? undefined : () => void choosePhotos(true)} />
+    {feedback}
+  </MoneyPage>;
+
+  const missing = !current.name.trim() || !current.amount.trim();
+  const suffix = `Slip ${index + 1}`;
   const locked = busy || retry;
-  return <Modal presentationStyle="pageSheet" onRequestClose={close}>
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
-      <View style={styles.row}>
-        <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>
-          {photos.length ? 'Review payment slips' : 'Import payment slips'}
-        </Text>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={close} style={styles.button}>
-          <Text style={{ color: colors.text }}>Cancel import</Text>
-        </Pressable>
-      </View>
-      {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
-      {notice !== '' && <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>{notice}</Text>}
-      {progress !== '' && <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>{progress}</Text>}
-      {!photos.length ? <>
-        <Text style={{ color: colors.muted }}>Choose one or more photos. Kengy reads slip text on your device.</Text>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => void choosePhotos()}
-          style={[styles.button, { backgroundColor: colors.text }]}>
-          <Text style={{ color: colors.background }}>Choose slip photos</Text>
-        </Pressable>
-      </> : <>
-        <Text style={{ color: colors.muted }}>Check the name and amount for each slip. Enter a category before saving.</Text>
-        <View style={styles.field}>
-          <Text style={{ color: colors.text }}>Date (YYYY-MM-DD)</Text>
-          <TextInput accessibilityLabel="Slip date (YYYY-MM-DD)" value={date} onChangeText={setDate} editable={!locked} maxLength={10}
-            style={[styles.input, { borderColor: colors.border, color: colors.text }]} />
-        </View>
-        {photos.map((photo, index) => <View key={photo.id} style={[styles.photo, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-          <View style={styles.row}>
-            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{`Slip ${index + 1}`}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={`Remove slip ${index + 1}`} style={styles.button} disabled={locked}
-              onPress={() => setPhotos((current) => current.filter(({ id }) => id !== photo.id))}>
-              <Text style={{ color: colors.text }}>Remove</Text>
-            </Pressable>
-          </View>
-          <Image accessible accessibilityLabel={`Slip ${index + 1} photo`} source={{ uri: photo.uri }} resizeMode="contain" style={styles.image} />
-          {photo.recipient ? <Text style={{ color: colors.muted }}>{`Paid to ${photo.recipient}`}</Text> : null}
-          {photo.warning && <Text style={{ color: colors.text }}>{photo.warning}</Text>}
-          {fields.map(({ key, label, maxLength, keyboardType }) => <View key={key} style={styles.field}>
-            <Text style={{ color: colors.text }}>{label}</Text>
-            <TextInput accessibilityLabel={`Slip ${index + 1} ${label}`} value={photo[key]} editable={!locked} maxLength={maxLength} keyboardType={keyboardType}
-              onChangeText={(value) => setPhotos((current) => current.map((item) => item.id === photo.id ? { ...item, [key]: value } : item))}
-              style={[styles.input, { borderColor: colors.border, color: colors.text }]} />
-          </View>)}
-        </View>)}
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => void save()}
-          style={[styles.button, { backgroundColor: colors.text }]}>
-          <Text style={{ color: colors.background }}>{retry ? 'Retry import' : `Save ${photos.length} ${photos.length === 1 ? 'expense' : 'expenses'}`}</Text>
-        </Pressable>
-      </>}
-    </ScrollView>
-  </Modal>;
+  const buttonLabel = retry ? 'Retry import' : !current.amount ? 'Edit amount'
+    : photos.length === 1 ? 'Save expense' : index === photos.length - 1 ? 'Review expenses' : 'Next slip';
+  return <MoneyPage key={current.id} colors={colors} action={<MoneyButton colors={colors} primary disabled={busy} onPress={() => {
+    if (!retry && !current.amount) { amountInput.current?.focus(); return; }
+    advance();
+  }}>{buttonLabel}</MoneyButton>}>
+    <MoneyTitle colors={colors} title={missing ? 'Missing details' : 'Review slip'} back={back} right={cancel} />
+    <MoneyHeading colors={colors}>{photos.length === 1 ? 'Single photo' : `${suffix} of ${photos.length}`}</MoneyHeading>
+    {feedback}
+    {photos.length > 1 && <>
+      <MoneyRow colors={colors} label="Note" value={current.note || 'None'} />
+      <MoneyRow colors={colors} label="Recipient" value={current.recipient || 'None'} />
+    </>}
+    <MoneyField colors={colors} label={photos.length === 1 ? 'Name' : 'Expense name'} accessibilityLabel={`${suffix} Expense name`}
+      value={current.name} editable={!locked} maxLength={moneyNameLimit} placeholder="Required" onChangeText={(name) => updatePhoto({ name })} />
+    <MoneyField colors={colors} label="Amount" accessibilityLabel={`${suffix} Amount (THB)`} value={current.amount}
+      ref={amountInput} editable={!locked} maxLength={16} placeholder="Required" keyboardType="decimal-pad" onChangeText={(amount) => updatePhoto({ amount })} />
+    <MoneyRow colors={colors} label="Category" value={current.category || 'Choose'} accessibilityLabel="Choose category" onPress={locked ? undefined : previewCategory} />
+    <MoneyField colors={colors} label="Date" accessibilityLabel={`${suffix} Date (YYYY-MM-DD)`} value={current.dateKey}
+      editable={!locked} maxLength={10} onChangeText={(dateKey) => updatePhoto({ dateKey })} />
+    {missing && <MoneyNotice colors={colors}>{current.amount ? 'Enter an expense name to continue.' : 'Enter the paid amount to continue.'}</MoneyNotice>}
+    <MoneyButton colors={colors} onPress={() => setShowPhoto(!showPhoto)}>{showPhoto ? 'Hide slip photo' : 'Show slip photo'}</MoneyButton>
+    {showPhoto && <Image accessible accessibilityLabel={`${suffix} photo`} source={{ uri: current.uri }} resizeMode="contain" style={styles.image} />}
+    {!locked && <MoneyButton colors={colors} label={`Remove slip ${index + 1}`} onPress={removePhoto}>Remove slip</MoneyButton>}
+  </MoneyPage>;
 }
 
 const styles = StyleSheet.create({
-  screen: { padding: 20, paddingBottom: 32, gap: 14 },
-  row: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  heading: { fontSize: 17, fontWeight: '600' },
-  button: { minHeight: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 22, paddingHorizontal: 14 },
-  field: { gap: 5 },
-  input: { minHeight: 44, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10 },
-  photo: { gap: 8, padding: 12, borderWidth: 1, borderRadius: 8 },
   image: { height: 220, width: '100%' },
 });

@@ -7,6 +7,8 @@ import { createSlipReader } from './read-slip-text';
 import { reviewSlip, type SlipReview } from './slip';
 
 export type ReviewedPhoto = SlipReview & { uri: string };
+export type ScanProgress = { completed: number; total: number; phase: 'preparing' | 'scanning' };
+export type ScanControl = { mode: 'scan' | 'manual' | 'cancel'; stopRecognition?: () => void };
 
 async function photoId(photo: ImagePickerAsset) {
   const bytes = await (photo.file ?? new File(photo.uri)).arrayBuffer();
@@ -15,18 +17,20 @@ async function photoId(photo: ImagePickerAsset) {
   return `slip:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
-export async function selectSlipPhotos(onProgress: (index: number, total: number) => void) {
+export async function selectSlipPhotos(multiple: boolean, control: ScanControl, onProgress: (progress: ScanProgress) => void) {
+  const cancelled = () => control.mode === 'cancel';
   const selection = await launchImageLibraryAsync({
-    mediaTypes: ['images'], allowsMultipleSelection: true, quality: 1,
+    mediaTypes: ['images'], allowsMultipleSelection: multiple, quality: 1,
     preferredAssetRepresentationMode: UIImagePickerPreferredAssetRepresentationMode.Current,
   });
-  if (selection.canceled) return null;
+  if (selection.canceled || cancelled()) return null;
 
   let unreadable = 0;
   let duplicates = 0;
   const photos = new Map<string, ImagePickerAsset>();
   for (const [index, photo] of selection.assets.entries()) {
-    onProgress(index + 1, selection.assets.length);
+    if (cancelled()) return null;
+    onProgress({ completed: index, total: selection.assets.length, phase: 'preparing' });
     try {
       const id = await photoId(photo);
       if (photos.has(id)) duplicates += 1;
@@ -37,16 +41,21 @@ export async function selectSlipPhotos(onProgress: (index: number, total: number
   }
 
   const existing = await localMoney.existingSlipIds([...photos.keys()]);
+  if (cancelled()) return null;
   for (const id of existing) photos.delete(id);
   duplicates += existing.size;
 
   const reviews: ReviewedPhoto[] = [];
   if (photos.size) {
-    const recognize = await createSlipReader();
+    onProgress({ completed: 0, total: photos.size, phase: 'scanning' });
+    const stopped = new Promise<null>((resolve) => { control.stopRecognition = () => resolve(null); });
+    const recognize = control.mode === 'scan' ? await Promise.race([createSlipReader().catch(() => null), stopped]) : null;
     for (const [id, photo] of photos) {
-      onProgress(reviews.length + 1, photos.size);
-      const text = await recognize(photo.uri).catch(() => null);
+      if (cancelled()) return null;
+      const text = control.mode === 'scan' && recognize ? await Promise.race([recognize(photo.uri).catch(() => null), stopped]) : null;
+      if (cancelled()) return null;
       reviews.push({ ...reviewSlip(id, text), uri: photo.uri });
+      onProgress({ completed: reviews.length, total: photos.size, phase: 'scanning' });
     }
   }
   return { reviews, unreadable, duplicates };

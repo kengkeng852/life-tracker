@@ -142,6 +142,35 @@ test('persists separate calendar-month limits and totals only current expenses a
   assert.deepEqual(await afterClear.readMonthlyBudget('2028-03'), { limit: 15000, spent: 0 });
 });
 
+test('compares full Money snapshots for correction, undo and removal without recreating stale rows', async (t) => {
+  const open = moneyDatabaseFixture(t);
+  const store = createMoneyStorage(open);
+  const other = createMoneyStorage(open);
+  const original = { id: 'food\0entry', dateKey: '2027-01-04', category: 'Food', satang: 8705, kind: 'expense' };
+  const corrected = { ...original, dateKey: '2027-02-01', category: 'Meals', name: 'Takeout\0fixture', satang: 8000 };
+  await store.add(original);
+
+  assert.equal(await store.correct(original, corrected), true);
+  assert.equal(await store.correct(original, corrected), false);
+  assert.equal(await store.correct(original, corrected, true), true);
+  assert.equal(await store.correct(corrected, original), true);
+  assert.equal(await store.correct(corrected, original, true), true);
+  assert.deepEqual(await store.list(original.dateKey), [original]);
+  assert.deepEqual(await store.readMonthlyBudget('2027-02'), { limit: null, spent: 0 });
+
+  await store.correct(original, corrected);
+  const newer = { ...corrected, name: 'A newer edit' };
+  await other.update(newer);
+  assert.equal(await store.correct(corrected, original), false);
+  assert.equal(await store.correct(original, corrected, true), false);
+  await assert.rejects(store.remove(corrected.id, corrected), /This transaction changed/);
+  assert.deepEqual(await store.list(corrected.dateKey), [newer]);
+  await other.remove(newer.id, newer);
+  await other.remove(newer.id, newer);
+  assert.equal(await store.correct(corrected, original, true), false);
+  assert.deepEqual(await store.list(original.dateKey, corrected.dateKey), []);
+});
+
 test('saves reviewed slips atomically, skips existing photo IDs, and keeps retry names and amounts', async (t) => {
   const open = moneyDatabaseFixture(t);
   const store = createMoneyStorage(open);
@@ -160,7 +189,7 @@ test('saves reviewed slips atomically, skips existing photo IDs, and keeps retry
 
   const reopened = createMoneyStorage(open);
   assert.deepEqual(await reopened.existingSlipIds([first.id, second.id]), new Set([first.id]));
-  assert.equal(await reopened.addSlipExpenses([{ ...first, satang: 1 }, second]), 1);
+  assert.deepEqual(await reopened.recordSlipExpenses([{ ...first, satang: 1 }, second]), [second.id]);
   assert.equal(await reopened.addSlipExpenses([first, second]), 0);
   assert.deepEqual(await reopened.list(day), [second, first]);
   assert.deepEqual(await reopened.readMonthlyBudget('2028-02'), { limit: null, spent: 20700 });
