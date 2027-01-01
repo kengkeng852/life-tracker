@@ -102,14 +102,20 @@ jest.mock('../storage/local-money', () => ({ localMoney: {
   newId: jest.fn(async () => `transaction-${++mockMoneySequence}`),
   add: jest.fn(async (entry: Transaction) => { mockMoneyEntries.set(entry.id, entry); }),
   existingSlipIds: jest.fn(async (ids: string[]) => new Set(ids.filter((id) => mockMoneyEntries.has(id)))),
-  addSlipExpenses: jest.fn(async (expenses: Transaction[]) => {
-    let added = 0;
+  recordSlipExpenses: jest.fn(async (expenses: Transaction[]) => {
+    const added: string[] = [];
     for (const entry of expenses) {
       if (mockMoneyEntries.has(entry.id)) continue;
       mockMoneyEntries.set(entry.id, entry);
-      added += 1;
+      added.push(entry.id);
     }
     return added;
+  }),
+  correct: jest.fn(async (before: Transaction, after: Transaction, retry = false) => {
+    const stored = mockMoneyEntries.get(before.id);
+    if (JSON.stringify(stored) !== JSON.stringify(before)) return retry && JSON.stringify(stored) === JSON.stringify(after);
+    mockMoneyEntries.set(after.id, after);
+    return true;
   }),
   update: jest.fn(async (entry: Transaction) => {
     if (!mockMoneyEntries.has(entry.id)) throw new RangeError('This transaction is no longer available.');
@@ -239,16 +245,33 @@ jest.mock('../storage/local-notes', () => {
       createFolder: jest.fn(async (id: string, value: string) => {
         const { name, nameKey } = normalizeFolderName(value);
         if ([...mockFolderRows.values()].some((row) => row.id !== id && normalizeFolderName(row.name).nameKey === nameKey)) {
-          throw new NoteFolderError('A folder with that name already exists. Choose another name.');
+          throw new NoteFolderError('A folder with that name already exists. Choose another name.', true);
         }
         mockFolderRows.set(id, { id, name });
       }),
       create: jest.fn(async (note: Note) => { mockNoteRows.set(note.id, note); }),
-      update: jest.fn(async (id: string, text: string, folderId: string | null) => {
-        const note = mockNoteRows.get(id);
-        if (note) mockNoteRows.set(id, { ...note, text, folderId });
+      updateMatching: jest.fn(async (before: Note, text: string, folderId: string | null, retry = false) => {
+        const existing = mockNoteRows.get(before.id);
+        const updated = { ...before, text, folderId };
+        if (JSON.stringify(existing) !== JSON.stringify(before)) {
+          return retry && JSON.stringify(existing) === JSON.stringify(updated);
+        }
+        mockNoteRows.set(before.id, updated);
+        return true;
       }),
-      remove: jest.fn(async (id: string) => { mockNoteRows.delete(id); }),
+      removeMatching: jest.fn(async (note: Note, retry = false) => {
+        const existing = mockNoteRows.get(note.id);
+        if (!existing) return retry;
+        if (JSON.stringify(existing) !== JSON.stringify(note)) return false;
+        return mockNoteRows.delete(note.id);
+      }),
+      restoreDeleted: jest.fn(async (note: Note, retry = false) => {
+        const restored = note.folderId && !mockFolderRows.has(note.folderId) ? { ...note, folderId: null } : note;
+        const existing = mockNoteRows.get(note.id);
+        if (existing) return retry && JSON.stringify(existing) === JSON.stringify(restored);
+        mockNoteRows.set(note.id, restored);
+        return true;
+      }),
     },
   };
 });
@@ -341,8 +364,37 @@ function habitWeekLabel(now: Date, offset: number) {
   return date(week[0].date) + ' to ' + date(week[6].date);
 }
 
+test('centers all five tab captions, including More, without changing the selected route on drawer open', async () => {
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const tab = (name: string) => screen.getByRole('button', { name });
+
+  for (const name of ['Habits', 'Planner', 'Nutrition', 'Money', 'More']) {
+    const label = within(tab(name)).getByText(name);
+    expect(label.parent).toHaveStyle({ flexGrow: 1, justifyContent: 'center', alignItems: 'center' });
+    expect(label.props).toMatchObject({ numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.7 });
+  }
+
+  await user.press(tab('Money'));
+  expect(screen).toHavePathname('/money');
+  expect(tab('Money')).toBeSelected();
+  expect(within(tab('Money')).getByTestId('active-tab-indicator')).toBeOnTheScreen();
+  expect(screen.getAllByTestId('active-tab-indicator')).toHaveLength(1);
+  expect(tab('More')).not.toBeSelected();
+
+  await user.press(tab('More'));
+  expect(screen.getByRole('header', { name: 'More' })).toBeOnTheScreen();
+  expect(tab('Money')).toBeSelected();
+  expect(within(tab('Money')).queryByTestId('active-tab-indicator')).toBeNull();
+  expect(screen.queryByTestId('active-tab-indicator')).toBeNull();
+  await user.press(tab('Close More'));
+  expect(screen).toHavePathname('/money');
+  expect(tab('Money')).toBeSelected();
+});
+
 test.each(appThemes)('launches Habits and keeps the selected week and review when returning from Planner in $name', async ({ scheme, palette }) => {
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   const now = new Date();
   const tab = (name: string) => screen.getByRole('button', { name });
@@ -351,7 +403,7 @@ test.each(appThemes)('launches Habits and keeps the selected week and review whe
   await renderRouter('./src/app');
   const user = userEvent.setup();
   expect(screen).toHavePathname('/');
-  expect(screen.getByRole('header', { name: 'Habits' })).toHaveStyle({ color: palette.text });
+  expect(screen.getByRole('header', { name: weekLabel(0) })).toHaveStyle({ color: palette.text });
   const mark = (status: string) => screen.getByRole('checkbox', { name: `Stretch, ${now.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}, ${status}` });
   await user.press(mark('Open'));
   expect(mark('Done')).toBeChecked();
@@ -360,6 +412,9 @@ test.each(appThemes)('launches Habits and keeps the selected week and review whe
   expect(screen.getByLabelText(weekLabel(0))).toBeOnTheScreen();
   expect(tab('Habits')).toBeSelected();
   expect(tab('Planner')).not.toBeSelected();
+  expect(within(tab('Habits')).getByTestId('active-tab-indicator')).toHaveStyle({ width: 24, height: 3 });
+  expect(within(tab('Planner')).queryByTestId('active-tab-indicator')).toBeNull();
+  expect(screen.getAllByTestId('active-tab-indicator')).toHaveLength(1);
   const tabButtons = screen.getAllByRole('button').filter(({ props }) => typeof props.accessibilityState?.selected === 'boolean');
   expect(tabButtons).toHaveLength(4);
 
@@ -369,18 +424,46 @@ test.each(appThemes)('launches Habits and keeps the selected week and review whe
 
   await user.press(tab('Planner'));
   expect(screen).toHavePathname('/planner');
-  expect(screen.getByRole('header', { name: 'Planner' })).toBeOnTheScreen();
-  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
-  expect(screen.queryByRole('header', { name: 'Week review' })).toBeNull();
+  expect(screen.getByRole('header', { name: 'Today' })).toBeOnTheScreen();
+  expect(await screen.findByText('No tasks planned')).toBeOnTheScreen();
+  expect(screen.queryByRole('header', { name: 'Weekly review' })).toBeNull();
   expect(tab('Planner')).toBeSelected();
   expect(tab('Habits')).not.toBeSelected();
+  expect(within(tab('Planner')).getByTestId('active-tab-indicator')).toBeOnTheScreen();
 
   await user.press(tab('Habits'));
   expect(screen).toHavePathname('/');
   expect(screen.getByLabelText(weekLabel(-1))).toBeOnTheScreen();
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(tab('Habits')).toBeSelected();
   expect(localCheckIns.load).toHaveBeenCalledTimes(priorLoads + 1);
+});
+
+test('restores a habit from the archived list and retains its check-in', async () => {
+  const now = new Date(2026, 11, 24, 12);
+  jest.useFakeTimers({ now });
+  const [stretch] = presetHabits;
+  const checkIns = new Map([['2026-12-24', new Set([stretch.id])]]);
+  jest.mocked(localCheckIns.load).mockResolvedValueOnce({ checkIns, habits: [{ ...stretch, archived: true }] });
+  jest.mocked(localCheckIns.changeHabitLifecycle).mockResolvedValueOnce({ data: { checkIns, habits: [stretch] } });
+
+  await renderRouter('./src/app');
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const savedLabel = `Stretch, ${now.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}, Done`;
+  expect(screen.getByRole('header', { name: 'No habits yet' })).toBeOnTheScreen();
+  await press('Manage habits');
+  await press('Archived habits');
+  expect(screen.getByRole('header', { name: 'Archived habits' })).toBeOnTheScreen();
+  await press('Stretch history');
+  expect(screen.getByLabelText(savedLabel)).toBeOnTheScreen();
+  expect(screen.queryByRole('checkbox', { name: savedLabel })).toBeNull();
+  await press('Back to manage');
+  expect(screen.getByRole('header', { name: 'Archived habits' })).toBeOnTheScreen();
+  await press('Restore or delete Stretch');
+  await press('Restore');
+  expect(localCheckIns.changeHabitLifecycle).toHaveBeenLastCalledWith({ action: 'restore', id: stretch.id });
+  expect(screen.getByRole('checkbox', { name: savedLabel })).toBeChecked();
 });
 
 test.each(appThemes)('opens the monthly Habits overview and reads scheduled and historical dates in $name', async ({ scheme, palette }) => {
@@ -410,7 +493,11 @@ test.each(appThemes)('opens the monthly Habits overview and reads scheduled and 
   const historicalButton = () => dateButton('2026-12-26', '1 of 1 due completed');
   const firstJanuaryButton = () => dateButton('2027-01-01', 'No habits scheduled');
 
-  await press('Previous week');
+  if (scheme === 'dark') {
+    for (let day = 0; day < 3; day++) await press('Previous day');
+  } else {
+    await press('Previous week');
+  }
   await press('Review week');
   await press('Month overview');
   expect(screen.getByRole('header', { name: 'Month overview' })).toHaveStyle({ color: palette.text });
@@ -447,7 +534,7 @@ test.each(appThemes)('opens the monthly Habits overview and reads scheduled and 
   expect(todayButton()).toBeSelected();
   await press('Done');
   expect(screen.queryByRole('header', { name: 'Month overview' })).toBeNull();
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(screen.getByLabelText(habitWeekLabel(new Date(), -1))).toBeOnTheScreen();
 });
 
@@ -576,8 +663,8 @@ test.each(appThemes)('logs known nutrients and repeats a favorite with one tap i
   await press('Nutrition');
   expect(screen).toHavePathname('/nutrition');
   expect(screen.getByRole('header', { name: 'Nutrition' })).toHaveStyle({ color: palette.text });
-  await screen.findByText('No meals logged for this day.');
-  await press('Log food');
+  await screen.findByText('No food logged');
+  await press('Add food');
   await press('Enter known totals');
   await press('Log meal');
   expect(screen.getByRole('alert')).toBeOnTheScreen();
@@ -588,7 +675,7 @@ test.each(appThemes)('logs known nutrients and repeats a favorite with one tap i
   await user.press(screen.getByRole('checkbox'));
   await press('Log meal');
   expect(await screen.findByText('Krapao')).toBeOnTheScreen();
-  await press('Log food');
+  await press('Add food');
   await press('Add Krapao');
   expect(await screen.findAllByText('Krapao')).toHaveLength(2);
   expect([...mockMealRows.values()].map(({ nutrients }) => nutrients)).toEqual([[670.25, 38.3, 80, 22], [670.25, 38.3, 80, 22]]);
@@ -605,7 +692,7 @@ test.each(appThemes)('retries the exact unconfirmed meal and reconciles an uncon
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Enter known totals');
   for (const [label, value] of [['Meal name', 'Rice bowl'], ['Energy (kcal)', '400'], ['Protein (g)', '32'], ['Carbs (g)', '40'], ['Fat (g)', '12']]) {
     await fireEvent.changeText(screen.getByLabelText(label), value);
@@ -629,7 +716,7 @@ test.each(appThemes)('retries the exact unconfirmed meal and reconciles an uncon
     await save(...args);
     throw new Error('Lost write acknowledgement');
   });
-  await press('Log food');
+  await press('Add food');
   await press('Add Rice bowl');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm this meal was saved\./);
   expect(screen.getByRole('button', { name: 'Add Rice bowl' })).toBeDisabled();
@@ -652,7 +739,7 @@ test.each(['Cancel', 'Retry save'])('shows the original Nutrition day when using
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Enter known totals');
   for (const [label, value] of [['Meal name', 'Late dinner'], ['Energy (kcal)', '400'], ['Protein (g)', '32'], ['Carbs (g)', '40'], ['Fat (g)', '12']]) {
     await fireEvent.changeText(screen.getByLabelText(label), value);
@@ -681,7 +768,7 @@ test('keeps ingredient validation editable and refreshes an unconfirmed committe
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Create ingredient');
   await press('Save ingredient');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Enter a meal name/);
@@ -717,11 +804,13 @@ test('returns to the intact recipe with the refreshed pantry when canceling an u
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Build from ingredients');
   await fireEvent.changeText(screen.getByLabelText('Recipe name'), 'Porridge');
+  await press('Add ingredient');
   await fireEvent.changeText(screen.getByLabelText('Amount (g)'), '50');
   await press('Add to recipe');
+  expect(screen.queryByLabelText('Amount (g)')).toBeNull();
   await press('Create ingredient');
   for (const [label, value] of [['Ingredient name', 'Banana'], ['Reference weight (g)', '100'], ['Energy (kcal)', '90'], ['Protein (g)', '1'], ['Carbs (g)', '23'], ['Fat (g)', '0']]) {
     await fireEvent.changeText(screen.getByLabelText(label), value);
@@ -729,7 +818,7 @@ test('returns to the intact recipe with the refreshed pantry when canceling an u
   await press('Save ingredient');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm this ingredient was saved\./);
   await press('Cancel');
-  expect(await screen.findByRole('header', { name: 'Build a recipe' })).toBeOnTheScreen();
+  expect(await screen.findByRole('header', { name: 'Weigh ingredients' })).toBeOnTheScreen();
   expect(screen.getByLabelText('Recipe name')).toHaveDisplayValue('Porridge');
   expect(screen.getByText('Oats · 50 g')).toBeOnTheScreen();
   expect(await screen.findByRole('radio', { name: /Banana/ })).toBeOnTheScreen();
@@ -738,11 +827,60 @@ test('returns to the intact recipe with the refreshed pantry when canceling an u
   expect([...mockMealRows.values()][0].nutrients).toEqual([190, 6.5, 34, 3.5]);
 });
 
+test('validates separate Nutrition date fields and opens a leap day with its original log', async () => {
+  mockMealRows.set('leap', { id: 'leap', dateKey: '2024-02-29', name: 'Late lunch', nutrients: [430, 21, 50, 16] });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Today');
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2025');
+  await fireEvent.changeText(screen.getByLabelText('Month'), '2');
+  await fireEvent.changeText(screen.getByLabelText('Day'), '29');
+  await press('View day');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid month, year and day.');
+  expect(mockMealRows.size).toBe(1);
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2024');
+  expect(screen.getByText(new Date(2024, 1, 29).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }))).toBeOnTheScreen();
+  await press('View day');
+  expect(await screen.findByRole('button', { name: 'Meal details, Late lunch' })).toBeOnTheScreen();
+  expect(localNutrition.listMeals).toHaveBeenLastCalledWith('2024-02-29');
+});
+
+test('undo retries the same logged food and date across midnight while keeping the favorite and earlier serving', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 30, 23, 59) });
+  const favorite = { id: 'original-food', name: 'Yogurt', nutrients: [160, 15, 16, 4] } satisfies MealEntry;
+  mockMealFavorites.set(favorite.id, favorite);
+  mockMealRows.set(favorite.id, { ...favorite, dateKey: '2026-12-30' });
+  const remove = jest.mocked(localNutrition.removeLog);
+  const originalRemove = remove.getMockImplementation()!;
+  remove.mockImplementationOnce(async (...args) => {
+    await originalRemove(...args);
+    throw new Error('Lost undo acknowledgement');
+  });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Add food');
+  await press('Add Yogurt');
+  expect(await screen.findByText('Daily total · 320 kcal')).toBeOnTheScreen();
+  const id = jest.mocked(localNutrition.log).mock.lastCall?.[0];
+  await act(() => { jest.advanceTimersByTime(120_000); });
+  await press('Undo');
+  expect(screen.getByRole('alert')).toHaveTextContent('Could not undo this food log. Try again.');
+  expect(remove).toHaveBeenLastCalledWith(id, '2026-12-30', expect.objectContaining({ name: 'Yogurt' }));
+  const attempted = remove.mock.lastCall;
+  await press('Undo');
+  expect(remove.mock.lastCall).toEqual(attempted);
+  expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  expect([...mockMealRows.keys()]).toEqual([favorite.id]);
+  expect(mockMealFavorites.get(favorite.id)).toEqual(favorite);
+});
+
 test('creates a private ingredient with nutrient amounts for a positive reference weight', async () => {
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
-  await press('Log food');
+  await press('Add food');
   await press('Create ingredient');
   for (const [label, value] of [['Ingredient name', 'Nut butter'], ['Energy (kcal)', '190.5'], ['Protein (g)', '7.25'],
     ['Carbs (g)', '7'], ['Fat (g)', '16'], ['Reference weight (g)', '0']]) {
@@ -764,15 +902,17 @@ test('adds weighed ingredients to a recipe and starts the next recipe empty', as
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   const build = async (name: string) => {
-    await press('Log food');
+    await press('Add food');
     await press('Build from ingredients');
     expect(screen.getByRole('button', { name: 'Save favorite and log' })).toBeDisabled();
     await fireEvent.changeText(screen.getByLabelText('Recipe name'), name);
   };
   const add = async (ingredient: string, grams: string) => {
+    await press('Add ingredient');
     await user.press(screen.getByRole('radio', { name: new RegExp(ingredient) }));
     await fireEvent.changeText(screen.getByLabelText('Amount (g)'), grams);
     await press('Add to recipe');
+    expect(screen.queryByLabelText('Amount (g)')).toBeNull();
   };
   await build('Smoothie One');
   await add('Yogurt', '150');
@@ -793,14 +933,16 @@ test('jumps across a month boundary, edits Nutrition targets and returns to Toda
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2026');
+  await fireEvent.changeText(screen.getByLabelText('Month'), '12');
+  await fireEvent.changeText(screen.getByLabelText('Day'), '31');
   await press('View day');
   expect(await screen.findByText('Dinner')).toBeOnTheScreen();
   expect(screen.getByText('200 kcal from protein')).toBeOnTheScreen();
   await press('Targets');
   await fireEvent.changeText(screen.getByLabelText('Rest Energy (kcal)'), '900');
   await fireEvent.changeText(screen.getByLabelText('Weights Energy (kcal)'), '1200');
-  await fireEvent.changeText(screen.getByLabelText('Run / incline walk Energy (kcal)'), '1050');
+  await fireEvent.changeText(screen.getByLabelText('Cardio Energy (kcal)'), '1050');
   await press('Save targets');
   expect(await screen.findByText('Goal met')).toBeOnTheScreen();
   expect(mockTargets?.weights[0]).toBe(1200);
@@ -809,7 +951,7 @@ test('jumps across a month boundary, edits Nutrition targets and returns to Toda
   expect(screen.getByRole('button', { name: '2027-01-01' })).toBeOnTheScreen();
   await press('2027-01-01');
   await press('Today');
-  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  expect(await screen.findByText('No food logged')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Next day' })).toBeDisabled();
 });
 
@@ -834,12 +976,14 @@ test('shows a lifting plan alongside one manual target and moves the plan throug
   expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
   expect(screen.queryByText('Lifting planned in Habits')).toBeNull();
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2026');
+  await fireEvent.changeText(screen.getByLabelText('Month'), '12');
+  await fireEvent.changeText(screen.getByLabelText('Day'), '31');
   await press('View day');
   expect(await screen.findByText('Lifting planned in Habits')).toBeOnTheScreen();
   expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
   expect(screen.getByRole('radio', { name: 'Weights' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Log food' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Add food' })).toBeDisabled();
 });
 
 test('keeps a manual Nutrition choice through Habits lifting save, retry and undo', async () => {
@@ -857,7 +1001,7 @@ test('keeps a manual Nutrition choice through Habits lifting save, retry and und
   expect(screen.queryByText('Lifting logged in Habits')).toBeNull();
   jest.mocked(localCheckIns.save).mockClear();
   jest.mocked(localNutrition.log).mockClear();
-  await user.press(screen.getByRole('radio', { name: 'Run / incline walk' }));
+  await user.press(screen.getByRole('radio', { name: 'Cardio' }));
   expect(await screen.findByText('of 130 g')).toBeOnTheScreen();
   expect(localCheckIns.save).not.toHaveBeenCalled();
   expect(localNutrition.log).not.toHaveBeenCalled();
@@ -866,17 +1010,17 @@ test('keeps a manual Nutrition choice through Habits lifting save, retry and und
   expect(await screen.findByRole('button', { name: 'Lifting, 1 of 3 sessions' })).toBeOnTheScreen();
   await press('Nutrition');
   expect(await screen.findByText('Lifting logged in Habits')).toBeOnTheScreen();
-  expect(screen.getByRole('radio', { name: 'Run / incline walk' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: 'Cardio' })).toBeChecked();
   expect(screen.getByText('of 130 g')).toBeOnTheScreen();
-  expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
+  expect(screen.getByText('900 kcal')).toBeOnTheScreen();
   await press('Habits');
   await press('Undo, lifting, today');
   expect(await screen.findByRole('button', { name: 'Lifting, 0 of 3 sessions' })).toBeOnTheScreen();
   await press('Nutrition');
   expect(await screen.findByText('of 130 g')).toBeOnTheScreen();
-  expect(screen.getByRole('radio', { name: 'Run / incline walk' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: 'Cardio' })).toBeChecked();
   expect(screen.queryByText('Lifting logged in Habits')).toBeNull();
-  expect(screen.getByText('900 kcal · 50 g protein')).toBeOnTheScreen();
+  expect(screen.getByText('900 kcal')).toBeOnTheScreen();
   expect(mockSavedCheckIns.size).toBe(0);
 });
 
@@ -1018,7 +1162,7 @@ test.each(appThemes)('saves each mode per date and starts the new local day at R
   expect(await screen.findByText('of 140 g')).toBeOnTheScreen();
   expect(mode('Weights')).toBeChecked();
   expect(screen.queryByText('of 120 g')).toBeNull();
-  await choose('Run / incline walk');
+  await choose('Cardio');
   expect(await screen.findByText('of 130 g')).toBeOnTheScreen();
   await choose('Rest');
   expect(await screen.findByText('of 120 g')).toBeOnTheScreen();
@@ -1053,7 +1197,7 @@ test('loads local presets into a reviewable Targets draft and retains saved edit
   expect(screen.getByText('Review the local presets below, then save your targets.')).toBeOnTheScreen();
   expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('1800');
   expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2100');
-  expect(screen.getByLabelText('Run / incline walk Energy (kcal)')).toHaveDisplayValue('2000');
+  expect(screen.getByLabelText('Cardio Energy (kcal)')).toHaveDisplayValue('2000');
   expect(write).not.toHaveBeenCalled();
   await press('Cancel');
   expect(mockTargets).toBe(source);
@@ -1081,7 +1225,7 @@ test.each(appThemes)('searches and reviews Thai foods before saving an editable 
   const change = (name: string, value: string) => fireEvent.changeText(screen.getByLabelText(name), value);
 
   await press('Previous day');
-  await press('Log food');
+  await press('Add food');
   await press('Browse Thai foods');
   await change('Find Thai food', 'ข้าวเหนียวมะม่วง');
   expect(screen.getByText('No matching Thai foods.')).toBeOnTheScreen();
@@ -1098,10 +1242,10 @@ test.each(appThemes)('searches and reviews Thai foods before saving an editable 
   expect(screen.getByLabelText('Protein (g)')).toHaveDisplayValue('16.26');
   expect(log).not.toHaveBeenCalled();
   await press('Cancel');
-  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  expect(await screen.findByText('No food logged')).toBeOnTheScreen();
   expect(log).not.toHaveBeenCalled();
 
-  await press('Log food');
+  await press('Add food');
   await press('Browse Thai foods');
   await change('Find Thai food', 'Chicken Pad Thai');
   await press(/Pad Thai with chicken/);
@@ -1122,9 +1266,9 @@ test.each(appThemes)('searches and reviews Thai foods before saving an editable 
   await press('Edit meal');
   await change('Protein (g)', '7');
   await press('Save correction');
-  expect(updateLog).toHaveBeenLastCalledWith(expect.any(String), '2026-12-30', expect.objectContaining({ ...saved, nutrients: [85, 7, 7.2, 3.75] }));
+  expect(updateLog).toHaveBeenLastCalledWith(expect.any(String), '2026-12-30', expect.objectContaining({ ...saved, nutrients: [85, 7, 7.2, 3.75] }), expect.objectContaining(saved));
   await press('Next day');
-  await press('Log food');
+  await press('Add food');
   await press('Add Pad Thai with chicken');
   expect(log).toHaveBeenLastCalledWith(expect.any(String), '2026-12-31', saved, false);
 });
@@ -1172,9 +1316,9 @@ test.each(appThemes)('reviews the maintenance estimate and saves only manually r
   expect(screen.getByText('Review and edit the estimated targets below before saving.')).toBeOnTheScreen();
   expect(screen.getByLabelText('Rest Energy (kcal)')).toHaveDisplayValue('2360');
   expect(screen.getByLabelText('Weights Energy (kcal)')).toHaveDisplayValue('2600');
-  expect(screen.getByLabelText('Run / incline walk Energy (kcal)')).toHaveDisplayValue('2450');
+  expect(screen.getByLabelText('Cardio Energy (kcal)')).toHaveDisplayValue('2450');
   expect(write).not.toHaveBeenCalled();
-  await change('Run / incline walk Protein (g)', '125');
+  await change('Cardio Protein (g)', '125');
   await press('Save targets');
   expect(await screen.findByText('of 2,360 kcal')).toBeOnTheScreen();
   expect(write).toHaveBeenCalledTimes(1);
@@ -1211,7 +1355,7 @@ test('shows daily totals after a failed Nutrition read succeeds on refocus', asy
   expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByRole('button', { name: 'Targets' })).toBeEnabled();
-  expect(screen.getByRole('button', { name: 'Log food' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Add food' })).toBeEnabled();
 });
 
 test('finds a favorite, corrects a past meal and confirms removal without changing the favorite', async () => {
@@ -1225,13 +1369,21 @@ test('finds a favorite, corrects a past meal and confirms removal without changi
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Log date'), '2026-12-31');
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2026');
+  await fireEvent.changeText(screen.getByLabelText('Month'), '12');
+  await fireEvent.changeText(screen.getByLabelText('Day'), '31');
   await press('View day');
   await press('Meal details, Krapao');
   await press('Edit meal');
-  await fireEvent.changeText(screen.getByLabelText('Energy (kcal)'), '330');
+  await fireEvent.changeText(screen.getByLabelText('Servings of current entry'), '0');
   await press('Save correction');
-  expect(await screen.findByText('330 kcal · 38 g protein')).toBeOnTheScreen();
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter servings greater than zero.');
+  await fireEvent.changeText(screen.getByLabelText('Servings of current entry'), '0.5');
+  await fireEvent.changeText(screen.getByLabelText('Energy (kcal)'), '660');
+  expect(screen.getByText('330 kcal')).toBeOnTheScreen();
+  await press('Save correction');
+  expect(await screen.findByText('330 kcal')).toBeOnTheScreen();
+  expect(mockMealRows.get('saved')?.nutrients).toEqual([330, 19, 40, 11]);
   expect(screen.getByText('1,670 left')).toBeOnTheScreen();
   await press('Meal details, Krapao');
   await press('Remove entry');
@@ -1239,25 +1391,68 @@ test('finds a favorite, corrects a past meal and confirms removal without changi
   expect(screen.getByRole('header', { name: 'Meal details' })).toBeOnTheScreen();
   await press('Remove entry');
   await press('Confirm remove');
-  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
-  await press('Log food');
+  expect(await screen.findByText('No food logged')).toBeOnTheScreen();
+  await press('Add food');
   await fireEvent.changeText(screen.getByLabelText('Find a favorite'), 'krap');
   expect(screen.queryByRole('button', { name: 'Add Omelette' })).toBeNull();
   await press('Add Krapao');
-  expect(await screen.findByText('670 kcal · 38 g protein')).toBeOnTheScreen();
+  expect(await screen.findByRole('button', { name: 'Meal details, Krapao' })).toBeOnTheScreen();
+  expect(screen.getByText('Daily total · 670 kcal')).toBeOnTheScreen();
   expect(mockMealRows.get('today')?.nutrients).toEqual(meal.nutrients);
   expect(mockMealFavorites.get('saved')).toEqual(meal);
 });
 
+async function renderMoneyTestApp(width = 390, fontScale = 1) {
+  const dimensions = { width, height: 844, scale: 2, fontScale };
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue(dimensions);
+  await renderRouter('./src/app');
+}
+
+test.each(appThemes)('highlights only the current Money period in $name', async ({ scheme, palette }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  await renderMoneyTestApp(320, 1.4);
+  const user = userEvent.setup();
+  const button = (name: string) => screen.getByRole('button', { name });
+  await user.press(button('Money'));
+  expect(screen.queryByRole('button', { name: 'Week' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Month' })).toBeNull();
+  await user.press(button('Overview'));
+  for (const period of ['Month', 'Week']) {
+    if (period !== 'Month') await user.press(button(period));
+    expect(button(period)).toBeSelected();
+    expect(button(period)).toHaveStyle({ backgroundColor: palette.text });
+    expect(within(button(period)).getByText(period)).toHaveStyle({ color: palette.background });
+    for (const other of ['Week', 'Month'].filter(name => name !== period)) {
+      expect(button(other)).not.toBeSelected();
+    }
+  }
+});
+
+test.each(appThemes)('highlights the selected transaction type in $name', async ({ scheme, palette }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  await renderMoneyTestApp();
+  const user = userEvent.setup();
+  const button = (name: string) => screen.getByRole('button', { name });
+  await user.press(button('Money'));
+  await user.press(await screen.findByRole('button', { name: 'Add transaction' }));
+  for (const [index, name] of ['Expense', 'Income', 'Expense'].entries()) {
+    if (index > 0) await user.press(button(name));
+    expect(button(name)).toBeSelected();
+    expect(button(name)).toHaveStyle({ backgroundColor: palette.text });
+    expect(within(button(name)).getByText(name)).toHaveStyle({ color: palette.background });
+    expect(button(name === 'Expense' ? 'Income' : 'Expense')).not.toBeSelected();
+  }
+});
+
 test.each(appThemes)('saves a categorized Money expense and rejects extra decimal places in $name', async ({ scheme, palette }) => {
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
   expect(screen).toHavePathname('/money');
   expect(screen.getByRole('header', { name: 'Money' })).toHaveStyle({ color: palette.text });
-  await press('Add expense');
+  await press('Add transaction');
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '87.055');
   await fireEvent.changeText(screen.getByLabelText('Category'), 'Food');
   await press('Save expense');
@@ -1265,9 +1460,8 @@ test.each(appThemes)('saves a categorized Money expense and rejects extra decima
   expect(mockMoneyEntries.size).toBe(0);
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '87.05');
   await press('Save expense');
-  expect(await screen.findByText('−฿87.05')).toBeOnTheScreen();
-  expect(screen.getByText('Net −฿87.05')).toBeOnTheScreen();
-  expect(screen.getByRole('button', { name: 'Food, ฿87.05' })).toBeOnTheScreen();
+  expect(await screen.findByText('Net −฿87.05')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: /^Edit expense, Food, ฿87\.05/ })).toBeOnTheScreen();
   expect(mockMoneyEntries.get('transaction-1')).toMatchObject({ kind: 'expense', satang: 8705 });
 });
 
@@ -1278,11 +1472,11 @@ test('retries the same Money entry after a committed add loses its acknowledgeme
     mockMoneyEntries.set(entry.id, entry);
     throw new Error('Lost write acknowledgement');
   });
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
-  await press('Add expense');
+  await press('Add transaction');
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '87.05');
   await fireEvent.changeText(screen.getByLabelText('Category'), 'Food');
   await press('Save expense');
@@ -1293,7 +1487,8 @@ test('retries the same Money entry after a committed add loses its acknowledgeme
   expect(screen.queryByDisplayValue('95')).toBeNull();
   await press('Retry save');
 
-  expect(await screen.findByText('Spent ฿87.05')).toBeOnTheScreen();
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿87.05')).toBeOnTheScreen();
+
   expect(screen.getAllByRole('button', { name: /Edit expense, Food, ฿87\.05/ })).toHaveLength(1);
   expect(add).toHaveBeenCalledTimes(2);
   expect(add.mock.calls[1]).toEqual(add.mock.calls[0]);
@@ -1305,12 +1500,13 @@ test('refreshes Money transactions when canceling after an unconfirmed add', asy
     mockMoneyEntries.set(entry.id, entry);
     throw new Error('Lost write acknowledgement');
   });
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
-  expect(await screen.findByText('Net ฿0')).toBeOnTheScreen();
-  await press('Add income');
+  expect(await screen.findByText('No transactions')).toBeOnTheScreen();
+  await press('Add transaction');
+  await press('Income');
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '100.75');
   await fireEvent.changeText(screen.getByLabelText('Category'), 'Salary');
   await press('Save income');
@@ -1318,17 +1514,18 @@ test('refreshes Money transactions when canceling after an unconfirmed add', asy
   await press('Cancel');
 
   expect(await screen.findByText('Net ฿100.75')).toBeOnTheScreen();
+
   expect(screen.getAllByRole('button', { name: /Edit income, Salary, ฿100\.75/ })).toHaveLength(1);
   expect(mockMoneyEntries.size).toBe(1);
 });
 
 test('keeps the Money draft editable when allocating an ID fails before writing', async () => {
   jest.mocked(localMoney.newId).mockRejectedValueOnce(new Error('Could not open storage'));
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
-  await press('Add expense');
+  await press('Add transaction');
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '87.05');
   await fireEvent.changeText(screen.getByLabelText('Category'), 'Food');
   await press('Save expense');
@@ -1337,7 +1534,7 @@ test('keeps the Money draft editable when allocating an ID fails before writing'
   expect(mockMoneyEntries.size).toBe(0);
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '95');
   await press('Save expense');
-  expect(await screen.findByText('Spent ฿95')).toBeOnTheScreen();
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿95.00')).toBeOnTheScreen();
   expect(mockMoneyEntries.size).toBe(1);
 });
 
@@ -1347,32 +1544,39 @@ test('shows Money spending and the largest category for the selected day, week, 
   mockMoneyEntries.set('monday', { id: 'monday', dateKey: '2027-01-04', category: 'Travel', satang: 2000, kind: 'expense' });
   mockMoneyEntries.set('monday-2', { id: 'monday-2', dateKey: '2027-01-04', category: 'Food', satang: 1050, kind: 'expense' });
   mockMoneyEntries.set('december', { id: 'december', dateKey: '2026-12-30', category: 'Food', satang: 500, kind: 'expense' });
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
+  await press('Overview');
+  await press('Week');
   expect(screen.getByRole('button', { name: 'Week' })).toBeSelected();
-  expect(await screen.findByText('Spent ฿30.5')).toBeOnTheScreen();
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿30.50')).toBeOnTheScreen();
   expect(within(screen.getByLabelText('Spending by category')).getAllByRole('button')[0]).toBe(screen.getByRole('button', { name: 'Travel, ฿20' }));
   await press('Earlier');
-  expect(screen.getByText('2026-12-28 – 2027-01-03')).toBeOnTheScreen();
-  expect(await screen.findByText('Spent ฿92.05')).toBeOnTheScreen();
+  expect(screen.getByText('28 December 2026–3 January 2027')).toBeOnTheScreen();
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿92.05')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Food, ฿92.05' })).toBeOnTheScreen();
   expect(screen.queryByText('Travel')).toBeNull();
   await press('Later');
-  await press('Day');
-  expect(await screen.findByText('Spent ฿30.5')).toBeOnTheScreen();
+  await press('Back');
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿117.55')).toBeOnTheScreen();
   await press('Later');
-  expect(screen.getByText('2027-01-05')).toBeOnTheScreen();
-  expect(await screen.findByText('Spent ฿0')).toBeOnTheScreen();
-  expect(screen.getByText('No spending yet')).toBeOnTheScreen();
-  expect(screen.getByText('No transactions this period.')).toBeOnTheScreen();
+  expect(screen.getByText('February 2027')).toBeOnTheScreen();
+  expect(await screen.findByText('No transactions')).toBeOnTheScreen();
+  await press('Choose date');
+  await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-02-29');
+  await press('Show date');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a date in YYYY-MM-DD format.');
+  await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-01-05');
+  await press('Show date');
+  await press('Overview');
   await press('Month');
-  expect(screen.getByText('2027-01-01 – 2027-01-31')).toBeOnTheScreen();
-  expect(await screen.findByText('Spent ฿117.55')).toBeOnTheScreen();
+  expect(screen.getByText('January 2027')).toBeOnTheScreen();
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿117.55')).toBeOnTheScreen();
   await press('Earlier');
-  expect(screen.getByText('2026-12-01 – 2026-12-31')).toBeOnTheScreen();
-  expect(await screen.findByText('Spent ฿5')).toBeOnTheScreen();
+  expect(screen.getByText('December 2026')).toBeOnTheScreen();
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿5.00')).toBeOnTheScreen();
 });
 
 test.each(appThemes)('reconciles the Money monthly budget through edits and month changes in $name', async ({ scheme, palette }) => {
@@ -1380,12 +1584,14 @@ test.each(appThemes)('reconciles the Money monthly budget through edits and mont
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
   mockMoneyEntries.set('other-week', { id: 'other-week', dateKey: '2027-01-23', category: 'Food', satang: 3000, kind: 'expense' });
   mockMoneyEntries.set('income', { id: 'income', dateKey: '2027-01-04', category: 'Salary', satang: 50000, kind: 'income' });
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string | RegExp) => user.press(screen.getByRole('button', { name }));
   const change = (label: string, value: string) => fireEvent.changeText(screen.getByLabelText(label), value);
   await press('Money');
-  expect(await screen.findByText('Spent ฿0')).toBeOnTheScreen();
+  await press('Overview');
+  await press('Week');
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿0.00')).toBeOnTheScreen();
   expect(await screen.findByText('Monthly budget · 2027-01')).toHaveStyle({ color: palette.text });
   await press('Set monthly limit');
   await change('Monthly limit (THB)', '0');
@@ -1396,18 +1602,26 @@ test.each(appThemes)('reconciles the Money monthly budget through edits and mont
   expect(await screen.findByText('฿30 of ฿100.05 spent')).toBeOnTheScreen();
   expect(screen.getByText('฿70.05 remaining')).toBeOnTheScreen();
 
-  await press('Add expense');
+  await press('Back');
+  await press('Add transaction');
   await change('Category', 'Travel');
   await change('Amount (THB)', '75');
   await press('Save expense');
+  await press('Overview');
   expect(await screen.findByText('฿4.95 over limit')).toBeOnTheScreen();
+  await press('Transactions');
   await press(/^Edit expense, Travel/);
   await change('Amount (THB)', '60');
-  await press('Save expense');
+  await press('Save correction');
+  await press('Done');
+  await press('Back');
   expect(await screen.findByText('฿10.05 remaining')).toBeOnTheScreen();
+  await press('Transactions');
   await press(/^Edit expense, Travel/);
   await change('Date (YYYY-MM-DD)', '2027-02-01');
-  await press('Save expense');
+  await press('Save correction');
+  await press('Done');
+  await press('Back');
   expect(await screen.findByText('Monthly budget · 2027-02')).toBeOnTheScreen();
   expect(await screen.findByText('No monthly limit set')).toBeOnTheScreen();
 
@@ -1415,9 +1629,11 @@ test.each(appThemes)('reconciles the Money monthly budget through edits and mont
   await change('Monthly limit (THB)', '50');
   await press('Save monthly limit');
   expect(await screen.findByText('฿10 over limit')).toBeOnTheScreen();
+  await press('Transactions');
   await press(/^Edit expense, Travel/);
-  await press('Delete expense');
-  await press('Confirm delete');
+  await press('Remove expense');
+  await press('Remove expense');
+  await press('Back');
   expect(await screen.findByText('฿0 of ฿50 spent')).toBeOnTheScreen();
   await press('Edit monthly limit');
   expect(screen.getByLabelText('Monthly limit (THB)')).toHaveDisplayValue('50.00');
@@ -1431,7 +1647,7 @@ test.each(appThemes)('reconciles the Money monthly budget through edits and mont
   await press('Month');
   await press('Earlier');
   expect(await screen.findByText('฿70.05 remaining')).toBeOnTheScreen();
-  expect(screen.getByText('Spent ฿30')).toBeOnTheScreen();
+  expect(within(screen.getByLabelText('Period totals')).getByText('฿30.00')).toBeOnTheScreen();
   expect(mockMonthlyLimits).toEqual(new Map([['2027-01', 10005]]));
 });
 
@@ -1442,11 +1658,12 @@ test('keeps Money transactions available after a budget read failure and refresh
     if (satang !== null) mockMonthlyLimits.set(month, satang);
     throw new Error('Budget write acknowledgement lost');
   });
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
-  expect(await screen.findByText('No transactions this period.')).toBeOnTheScreen();
+  expect(await screen.findByText('No transactions')).toBeOnTheScreen();
+  await press('Overview');
   await user.press(await screen.findByRole('button', { name: 'Retry loading monthly budget' }));
   await user.press(await screen.findByRole('button', { name: 'Set monthly limit' }));
   await fireEvent.changeText(screen.getByLabelText('Monthly limit (THB)'), '50');
@@ -1456,60 +1673,89 @@ test('keeps Money transactions available after a budget read failure and refresh
   expect(await screen.findByText('฿50 remaining')).toBeOnTheScreen();
 });
 
-test.each(appThemes)('reviews a batch of Money slips, corrects unreadable fields, and skips the same photo in $name', async ({ scheme, palette }) => {
-  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
-  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
-  const photo = (uri: string, byte: number): ImagePickerAsset => ({
+function moneyPhotoFixture(uri: string, byte: number): ImagePickerAsset {
+  return {
     uri, width: 600, height: 800,
     file: { arrayBuffer: async () => Uint8Array.of(byte).buffer } as ImagePickerAsset['file'],
-  });
-  const first = photo('file:///line-man.png', 1);
-  const duplicate = photo('file:///line-man-copy.png', 1);
-  const unreadable = photo('file:///unclear.png', 2);
-  const pick = jest.mocked(launchImageLibraryAsync);
-  pick.mockResolvedValueOnce({ canceled: false, assets: [first, duplicate, unreadable] });
-  pick.mockResolvedValueOnce({ canceled: false, assets: [duplicate] });
+  };
+}
+
+function mockMoneyPhotoDigest() {
   jest.mocked(digest).mockImplementation(async (_algorithm, data) => {
     const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
     return new Uint8Array(32).fill(bytes[0]).buffer;
   });
-  const read = jest.fn(async (uri: string) => uri === first.uri ? 'Paid to: LINE MAN\nAmount: 87.00 THB\nFee: 0.00 THB' : null);
+}
+
+test.each(appThemes)('reviews a multi-date Money batch, corrects unreadable fields, and skips duplicate photos in $name', async ({ scheme, palette }) => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  const first = moneyPhotoFixture('file:///line-man.png', 1);
+  const duplicate = moneyPhotoFixture('file:///line-man-copy.png', 1);
+  const unreadable = moneyPhotoFixture('file:///unclear.png', 2);
+  const pick = jest.mocked(launchImageLibraryAsync);
+  pick.mockResolvedValueOnce({ canceled: false, assets: [first, duplicate, unreadable] });
+  pick.mockResolvedValueOnce({ canceled: false, assets: [duplicate] });
+  mockMoneyPhotoDigest();
+  const read = jest.fn(async (uri: string) => uri === first.uri ? 'Note: LINE MAN\nPaid to: Cafe\nAmount: 87.00 THB' : 'Paid to: Example recipient');
   jest.mocked(createSlipReader).mockResolvedValueOnce(read);
 
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   const field = (name: string) => screen.getByLabelText(name);
   await press('Money');
   await press('Import slips');
-  await press('Choose slip photos');
-  expect(await screen.findByRole('header', { name: 'Review payment slips' })).toHaveStyle({ color: palette.text });
+  await press('Multiple photos');
+  await press('Open Photos');
+  expect(await screen.findByRole('header', { name: 'Review slip' })).toHaveStyle({ color: palette.text });
   expect(pick).toHaveBeenLastCalledWith(expect.objectContaining({ mediaTypes: ['images'], allowsMultipleSelection: true }));
   expect(read.mock.calls).toEqual([[first.uri], [unreadable.uri]]);
   expect(screen.getByText('1 duplicate photo skipped.')).toBeOnTheScreen();
   expect(field('Slip 1 Expense name')).toHaveDisplayValue('LINE MAN');
   expect(field('Slip 1 Amount (THB)')).toHaveDisplayValue('87.00');
-  expect(field('Slip 1 Category')).toHaveDisplayValue('');
-  expect(field('Slip 2 Expense name')).toHaveDisplayValue('');
-  await press('Save 2 expenses');
+  await press('Next slip');
   expect(screen.getByRole('alert')).toHaveTextContent(/Slip 1.*category/);
   expect(mockMoneyEntries.size).toBe(0);
 
-  await fireEvent.changeText(field('Slip 1 Category'), 'Food');
+  await press('Choose category');
+  await press('Food');
+  await press('Use selected category');
+  await press('Next slip');
+  expect(screen.getByRole('header', { name: 'Missing details' })).toBeOnTheScreen();
+  expect(field('Slip 2 Expense name')).toHaveDisplayValue('Example recipient');
   await fireEvent.changeText(field('Slip 2 Expense name'), 'Manual entry');
   await fireEvent.changeText(field('Slip 2 Amount (THB)'), '13');
-  await fireEvent.changeText(field('Slip 2 Category'), 'Travel');
+  await fireEvent.changeText(field('Slip 2 Date (YYYY-MM-DD)'), '2027-01-05');
+  await press('Choose category');
+  await press('Travel');
+  await press('Use selected category');
+  await press('Review expenses');
+  expect(screen.getByText('2 slips · ฿100.00')).toBeOnTheScreen();
+  expect(mockMoneyEntries.size).toBe(0);
+  jest.mocked(localMoney.recordSlipExpenses).mockImplementationOnce(async (entries) => {
+    entries.forEach((entry) => mockMoneyEntries.set(entry.id, entry));
+    throw new Error('Lost write acknowledgement');
+  });
   await press('Save 2 expenses');
-  expect(await screen.findByText('1 duplicate photo skipped. 2 expenses imported.')).toBeOnTheScreen();
-  expect(await screen.findByText('Spent ฿100')).toBeOnTheScreen();
+  expect(screen.getByRole('alert')).toHaveTextContent(/Could not confirm the import/);
+  await press('Retry import');
+  expect(await screen.findByRole('header', { name: 'Expenses saved' })).toBeOnTheScreen();
+  expect(screen.getByText('2 expenses recorded')).toBeOnTheScreen();
+  expect(screen.getByText('1 duplicate photo skipped.')).toBeOnTheScreen();
+  await press('View transactions');
+  expect(await screen.findByRole('button', { name: 'Edit expense, Manual entry, Travel, ฿13, 2027-01-05' })).toBeOnTheScreen();
   await press('Edit expense, LINE MAN, Food, ฿87, 2027-01-04');
   expect(field('Expense name')).toHaveDisplayValue('LINE MAN');
   await fireEvent.changeText(field('Expense name'), 'Lunch delivery');
-  await press('Save expense');
+  await press('Save correction');
+  await press('Done');
   expect(await screen.findByRole('button', { name: 'Edit expense, Lunch delivery, Food, ฿87, 2027-01-04' })).toBeOnTheScreen();
 
+  await press('Back');
   await press('Import slips');
-  await press('Choose slip photos');
+  await press('Open Photos');
+  expect(pick).toHaveBeenLastCalledWith(expect.objectContaining({ allowsMultipleSelection: false }));
   expect(await screen.findByText('1 duplicate photo skipped.')).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: /^Save \d/ })).toBeNull();
   await press('Cancel import');
@@ -1517,33 +1763,204 @@ test.each(appThemes)('reviews a batch of Money slips, corrects unreadable fields
 });
 
 test('records Money income separately and updates net without adding spending', async () => {
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
-  await press('Day');
-  await press('Add income');
-  expect(screen.getByRole('header', { name: 'New income' })).toBeOnTheScreen();
+
+  await press('Add transaction');
+  await press('Income');
+  expect(screen.getByRole('header', { name: 'New transaction' })).toBeOnTheScreen();
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '100.75');
   await fireEvent.changeText(screen.getByLabelText('Category'), 'Salary');
   await press('Save income');
   expect(await screen.findByText('Net ฿100.75')).toBeOnTheScreen();
-  expect(screen.getByText('Spent ฿0')).toBeOnTheScreen();
-  expect(screen.getByText('No spending yet')).toBeOnTheScreen();
-  expect(screen.getByText('+฿100.75')).toBeOnTheScreen();
-  expect(screen.getByText('Income')).toBeOnTheScreen();
+  expect(within(screen.getByLabelText('Period totals')).getByText('฿0.00')).toBeOnTheScreen();
 
-  await press('Add expense');
+
+  expect(screen.getByText('+฿100.75')).toBeOnTheScreen();
+
+
+  await press('Add transaction');
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '20.25');
   await fireEvent.changeText(screen.getByLabelText('Category'), 'Food');
   await press('Save expense');
-  expect(await screen.findByText('Net ฿80.5')).toBeOnTheScreen();
-  expect(screen.getByText('Income ฿100.75')).toBeOnTheScreen();
-  expect(screen.getByText('Spent ฿20.25')).toBeOnTheScreen();
-  expect(screen.getByRole('button', { name: 'Food, ฿20.25' })).toBeOnTheScreen();
-  expect(screen.getByText('Expense')).toBeOnTheScreen();
+  expect(await screen.findByText('Net ฿80.50')).toBeOnTheScreen();
+  expect(within(screen.getByLabelText('Period totals')).getByText('Income ฿100.75')).toBeOnTheScreen();
+  expect(within(screen.getByLabelText('Period totals')).getByText('฿20.25')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: /^Edit expense, Food, ฿20\.25/ })).toBeOnTheScreen();
   expect(mockMoneyEntries.size).toBe(2);
   expect(mockMoneyEntries.get('transaction-1')).toMatchObject({ kind: 'income', satang: 10075 });
+});
+
+test('reviews pasted slip text if the native reader is unavailable without saving automatically', async () => {
+  mockMoneyPhotoDigest();
+  const asset = moneyPhotoFixture('file:///paste.png', 12);
+  jest.mocked(launchImageLibraryAsync).mockResolvedValueOnce({ canceled: false, assets: [asset] });
+  jest.mocked(createSlipReader).mockResolvedValueOnce(async () => null);
+  await renderMoneyTestApp();
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Money');
+  await press('Import slips');
+  await press('Open Photos');
+  await fireEvent.changeText(await screen.findByLabelText('Slip text'), 'จำนวน:\n389.30 บาท\nบันทึกช่วยจำ: อาหาร');
+  await press('Use pasted text');
+  expect(screen.getByLabelText('Slip 1 Expense name')).toHaveDisplayValue('อาหาร');
+  expect(screen.getByLabelText('Slip 1 Amount (THB)')).toHaveDisplayValue('389.30');
+  expect(mockMoneyEntries.size).toBe(0);
+});
+
+test('can skip stalled local Money slip recognition, review manually, and save a single photo', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  mockMoneyPhotoDigest();
+  const asset = moneyPhotoFixture('file:///manual-fixture.png', 4);
+  jest.mocked(launchImageLibraryAsync).mockResolvedValueOnce({ canceled: false, assets: [asset] });
+  const read = jest.fn((_uri: string) => new Promise<string>(() => {}));
+  jest.mocked(createSlipReader).mockResolvedValueOnce(read);
+  await renderMoneyTestApp();
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  await press('Import slips');
+  await press('Open Photos');
+  expect(await screen.findByRole('header', { name: 'Scanning slips' })).toBeOnTheScreen();
+  expect(screen.getByText('0 of 1 scanned')).toBeOnTheScreen();
+  expect(mockMoneyEntries.size).toBe(0);
+  await press('Enter manually');
+  expect(await screen.findByRole('header', { name: 'Missing details' })).toBeOnTheScreen();
+  await fireEvent.changeText(screen.getByLabelText('Slip 1 Expense name'), 'Train ticket');
+  await fireEvent.changeText(screen.getByLabelText('Slip 1 Amount (THB)'), '12.50');
+  await press('Choose category');
+  await press('Enter custom category');
+  await fireEvent.changeText(screen.getByLabelText('Custom category'), 'Train');
+  await press('Use selected category');
+  await press('Save expense');
+  expect(await screen.findByText('1 expense added')).toBeOnTheScreen();
+  expect([...mockMoneyEntries.values()]).toEqual([expect.objectContaining({ name: 'Train ticket', category: 'Train', satang: 1250 })]);
+});
+
+test('shows scan failure for a Money photo, keeps review after canceling Photos and accepts a clear replacement', async () => {
+  mockMoneyPhotoDigest();
+  const poor = moneyPhotoFixture('file:///poor-fixture.png', 7);
+  const clear = moneyPhotoFixture('file:///clear-fixture.png', 8);
+  const pick = jest.mocked(launchImageLibraryAsync);
+  pick.mockResolvedValueOnce({ canceled: false, assets: [poor] });
+  pick.mockResolvedValueOnce({ canceled: true, assets: null });
+  pick.mockResolvedValueOnce({ canceled: false, assets: [clear] });
+  jest.mocked(createSlipReader)
+    .mockResolvedValueOnce(async () => null)
+    .mockResolvedValueOnce(async () => 'Paid to: Example shop\nAmount: 54.07 THB');
+  await renderMoneyTestApp();
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  await press('Import slips');
+  await press('Open Photos');
+  expect(await screen.findByRole('header', { name: 'Scan failed' })).toBeOnTheScreen();
+  await press('Choose another photo');
+  expect(screen.getByRole('header', { name: 'Scan failed' })).toBeOnTheScreen();
+  await press('Choose another photo');
+  expect(await screen.findByRole('header', { name: 'Review slip' })).toBeOnTheScreen();
+  expect(screen.getByLabelText('Slip 1 Expense name')).toHaveDisplayValue('Example shop');
+  expect(screen.getByLabelText('Slip 1 Amount (THB)')).toHaveDisplayValue('54.07');
+  expect(mockMoneyEntries.size).toBe(0);
+});
+
+test('keeps categories, transactions, and the monthly limit reachable in the narrow Money report', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  mockMoneyEntries.set('lunch', { id: 'lunch', dateKey: '2027-01-04', category: 'Food', satang: 12500, kind: 'expense' });
+  await renderMoneyTestApp(320, 2);
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+  await press('Overview');
+  expect(await screen.findByText('Net')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Set monthly limit' })).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Transactions' })).toBeOnTheScreen();
+  await press('Categories');
+  await press('Food, ฿125');
+  expect(await screen.findByText('฿125.00 spent')).toBeOnTheScreen();
+  await press('Back');
+  await press('Back');
+  await press('Back');
+  expect(screen.getByRole('button', { name: 'Add transaction' })).toBeOnTheScreen();
+});
+
+test('undoes an acknowledged Money correction and rejects undo after a newer edit', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  const original: Transaction = { id: 'meal', category: 'Food', dateKey: '2027-01-04', kind: 'expense', satang: 8705 };
+  mockMoneyEntries.set(original.id, original);
+  await renderMoneyTestApp();
+  const user = userEvent.setup();
+  const press = (name: string | RegExp) => user.press(screen.getByRole('button', { name }));
+  await press('Money');
+
+  await press(/^Edit expense, Food/);
+  await fireEvent.changeText(screen.getByLabelText('Expense name'), 'Lunch');
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '80');
+  await press('Save correction');
+  expect(await screen.findByRole('header', { name: 'Correction saved' })).toBeOnTheScreen();
+  expect(screen.getByText('Lunch ฿80.00')).toBeOnTheScreen();
+  expect(await screen.findByText('Daily spending')).toBeOnTheScreen();
+  await press('Undo correction');
+  expect(await screen.findByText('Net −฿87.05')).toBeOnTheScreen();
+  expect(mockMoneyEntries.get(original.id)).toEqual(original);
+
+  await press(/^Edit expense, Food/);
+  await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '80');
+  await press('Save correction');
+  const newer = { ...original, name: 'Later edit', satang: 9900 };
+  mockMoneyEntries.set(original.id, newer);
+  await press('Undo correction');
+  expect(screen.getByRole('alert')).toHaveTextContent(/This transaction changed after the correction/);
+  expect(screen.getByRole('button', { name: 'Undo correction' })).toBeDisabled();
+  expect(mockMoneyEntries.get(original.id)).toEqual(newer);
+});
+
+test('monthly spending bars switch across years and exclude income and other months', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  mockMoneyEntries.set('old', { id: 'old', dateKey: '2026-12-31', category: 'Travel', satang: 5500, kind: 'expense' });
+  mockMoneyEntries.set('food', { id: 'food', dateKey: '2027-01-01', category: 'Food', satang: 15000, kind: 'expense' });
+  mockMoneyEntries.set('pay', { id: 'pay', dateKey: '2027-01-02', category: 'Salary', satang: 90000, kind: 'income' });
+  await renderMoneyTestApp();
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Money');
+  expect(await screen.findByText('Net ฿750.00')).toBeOnTheScreen();
+  expect(screen.getByText('Day net −฿150.00')).toBeOnTheScreen();
+  expect(screen.queryByText('Travel')).toBeNull();
+  await press('December 2026, spent ฿55');
+  expect(await screen.findByText('Travel')).toBeOnTheScreen();
+  expect(screen.queryByText('Food')).toBeNull();
+  await press('Overview');
+  expect(await screen.findByLabelText('Expenses ฿55.00')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Month' })).toBeSelected();
+});
+
+test('Money calendar selects a date and Overview preserves the monthly list', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  mockMoneyEntries.set('sale', { id: 'sale', dateKey: '2027-01-03', category: 'Food', satang: 12000, kind: 'expense' });
+  await renderMoneyTestApp();
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Money');
+  expect(await screen.findByText('Monthly spending')).toBeOnTheScreen();
+  expect(screen.queryByText('Monthly budget · 2027-01')).toBeNull();
+  expect(screen.getByText('Day net −฿120.00')).toBeOnTheScreen();
+  await press('Choose date');
+  await press(plannerDateLabel('2027-01-03'));
+  expect(await screen.findByText('Food')).toBeOnTheScreen();
+  await press('Overview');
+  expect(await screen.findByText('Daily spending')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Expenses ฿120.00')).toBeOnTheScreen();
+  expect(screen.getByText('฿120.00 · 100%')).toBeOnTheScreen();
+  await press('Month');
+  await press('Earlier');
+  await press('Back');
+  expect(await screen.findByText('3 January 2027')).toBeOnTheScreen();
+  await press('Add transaction');
+  expect(screen.getByLabelText('Date (YYYY-MM-DD)')).toHaveDisplayValue('2027-01-03');
 });
 
 test('reconciles Money spending and opens only the selected category expenses for the period', async () => {
@@ -1556,15 +1973,17 @@ test('reconciles Money spending and opens only the selected category expenses fo
     { id: 'next-week', dateKey: '2027-01-11', kind: 'expense', category: 'Food', satang: 9900 },
   ];
   for (const entry of entries) mockMoneyEntries.set(entry.id, entry);
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
+  await press('Overview');
+  await press('Week');
   await press('Earlier');
 
-  expect(await screen.findByText('Net ฿750')).toBeOnTheScreen();
-  expect(screen.getByText('Income ฿1,000')).toBeOnTheScreen();
-  expect(screen.getByText('Spent ฿250')).toBeOnTheScreen();
+  expect(await screen.findByText('Net ฿750.00')).toBeOnTheScreen();
+  expect(within(screen.getByLabelText('Period totals')).getByText('฿1,000.00')).toBeOnTheScreen();
+  expect(within(screen.getByLabelText('Period totals')).getByText('฿250.00')).toBeOnTheScreen();
   const categories = within(screen.getByLabelText('Spending by category'));
   const food = categories.getByRole('button', { name: 'Food, ฿200' });
   const travel = categories.getByRole('button', { name: 'Travel, ฿50' });
@@ -1573,20 +1992,23 @@ test('reconciles Money spending and opens only the selected category expenses fo
 
   const details = within(screen.getByLabelText('Food transactions'));
   expect(details.getByRole('header', { name: 'Food' })).toBeOnTheScreen();
-  expect(details.getByText('2027-01-04 – 2027-01-10')).toBeOnTheScreen();
-  expect(details.getByText('2027-01-10 · Expense')).toBeOnTheScreen();
-  expect(details.getByText('2027-01-04 · Expense')).toBeOnTheScreen();
-  expect(details.getByText('−฿120')).toBeOnTheScreen();
-  expect(details.getByText('−฿80')).toBeOnTheScreen();
+  expect(details.getByText('4–10 January 2027')).toBeOnTheScreen();
+  expect(details.getByText('฿200.00 spent')).toBeOnTheScreen();
+  expect(details.getByRole('button', { name: 'Edit expense, Food, ฿120, 2027-01-10' })).toBeOnTheScreen();
+  expect(details.getByRole('button', { name: 'Edit expense, Food, ฿80, 2027-01-04' })).toBeOnTheScreen();
   expect(details.queryByText('Travel')).toBeNull();
-  expect(details.queryByText('2027-01-08 · Income')).toBeNull();
-  expect(details.queryByText('2027-01-11 · Expense')).toBeNull();
+  expect(details.queryByRole('button', { name: /Edit income/ })).toBeNull();
+  expect(details.queryByRole('button', { name: /2027-01-11/ })).toBeNull();
 
-  await user.press(details.getByRole('button', { name: 'Back to Money' }));
+  await press('Add expense');
+  expect(screen.getByLabelText('Category')).toHaveDisplayValue('Food');
+  await press('Cancel');
+
+  await press('Back');
   expect(screen.queryByLabelText('Food transactions')).toBeNull();
   expect(screen.getByRole('button', { name: 'Week' })).toBeSelected();
-  expect(screen.getByText('2027-01-04 – 2027-01-10')).toBeOnTheScreen();
-  expect(screen.getByText('Net ฿750')).toBeOnTheScreen();
+  expect(screen.getByText('4–10 January 2027')).toBeOnTheScreen();
+  expect(screen.getByText('Net ฿750.00')).toBeOnTheScreen();
 });
 
 test('edits, moves and confirms deletion of Money transactions while preserving other entries', async () => {
@@ -1598,66 +2020,171 @@ test('edits, moves and confirms deletion of Money transactions while preserving 
     { id: 'salary', dateKey: '2027-01-04', kind: 'income', category: 'Salary', satang: 100000 },
   ];
   for (const entry of entries) mockMoneyEntries.set(entry.id, entry);
-  await renderRouter('./src/app');
+  await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
-  expect(await screen.findByText('Net ฿750')).toBeOnTheScreen();
+  await press('Overview');
+  await press('Week');
+  expect(await screen.findByText('Net ฿750.00')).toBeOnTheScreen();
   await press('Food, ฿200');
   await user.press(within(screen.getByLabelText('Food transactions')).getByRole('button', { name: 'Edit expense, Food, ฿80, 2027-01-05' }));
   expect(screen.getByRole('header', { name: 'Edit expense' })).toBeOnTheScreen();
   expect(screen.getByDisplayValue('80.00')).toBeOnTheScreen();
   await fireEvent.changeText(screen.getByLabelText('Category'), 'Travel');
-  await press('Save expense');
+  await press('Save correction');
+  expect(await screen.findByRole('header', { name: 'Correction saved' })).toBeOnTheScreen();
+  await press('Done');
   expect(await screen.findByRole('button', { name: 'Food, ฿120' })).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Travel, ฿130' })).toBeOnTheScreen();
-  expect(screen.getByText('Net ฿750')).toBeOnTheScreen();
+  expect(screen.getByText('Net ฿750.00')).toBeOnTheScreen();
 
+  await press('Transactions');
   await press('Edit expense, Travel, ฿80, 2027-01-05');
   await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-01-11');
-  jest.mocked(localMoney.update).mockImplementationOnce(async (entry) => {
+  jest.mocked(localMoney.correct).mockImplementationOnce(async (_original, entry) => {
     mockMoneyEntries.set(entry.id, entry);
     throw new Error('Lost write acknowledgement');
   });
-  await press('Save expense');
-  expect(screen.getByRole('alert')).toHaveTextContent('Could not save expense. Try again.');
+  await press('Save correction');
+  expect(screen.getByRole('alert')).toHaveTextContent(/Could not confirm this expense was saved/);
   expect(screen.getByDisplayValue('2027-01-11')).toBeOnTheScreen();
-  await press('Save expense');
-  expect(await screen.findByText('Net −฿80')).toBeOnTheScreen();
+  await press('Retry save');
+  await press('Done');
+  await press('Back');
+  expect(await screen.findByText('Net −฿80.00')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Travel, ฿80' })).toBeOnTheScreen();
   expect(mockMoneyEntries.size).toBe(4);
   expect(mockMoneyEntries.get('food-2')).toMatchObject({ id: 'food-2', category: 'Travel', dateKey: '2027-01-11' });
   await press('Earlier');
-  expect(await screen.findByText('Net ฿830')).toBeOnTheScreen();
+  expect(await screen.findByText('Net ฿830.00')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Travel, ฿50' })).toBeOnTheScreen();
 
+  await press('Transactions');
   await press('Edit income, Salary, ฿1,000, 2027-01-04');
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '900');
-  await press('Save income');
-  expect(await screen.findByText('Net ฿730')).toBeOnTheScreen();
+  await press('Save correction');
+  await press('Done');
+  expect(await screen.findByText('+฿900.00')).toBeOnTheScreen();
   await press('Edit expense, Travel, ฿50, 2027-01-04');
-  await press('Delete expense');
-  expect(screen.getByRole('header', { name: 'Delete this expense?' })).toBeOnTheScreen();
-  expect(screen.getByText('Travel · 2027-01-04 · ฿50')).toBeOnTheScreen();
-  await press('Cancel deletion');
+  await press('Remove expense');
+  expect(screen.getByRole('header', { name: 'Remove expense?' })).toBeOnTheScreen();
+  expect(screen.getByText('This changes the totals for 4 January.')).toBeOnTheScreen();
+  await press('Cancel');
   expect(mockMoneyEntries.has('travel')).toBe(true);
   expect(screen.getByRole('header', { name: 'Edit expense' })).toBeOnTheScreen();
-  await press('Delete expense');
+  await press('Remove expense');
   jest.mocked(localMoney.remove).mockImplementationOnce(async (id) => {
     mockMoneyEntries.delete(id);
     throw new Error('Lost delete acknowledgement');
   });
-  await press('Confirm delete');
+  await press('Remove expense');
   expect(screen.getByRole('alert')).toHaveTextContent('Could not delete expense. Try again.');
-  await press('Confirm delete');
-  expect(await screen.findByText('Net ฿780')).toBeOnTheScreen();
+  await press('Remove expense');
+  await press('Back');
+  expect(await screen.findByText('Net ฿780.00')).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Travel, ฿50' })).toBeNull();
   expect([...mockMoneyEntries.keys()]).toEqual(['food-1', 'food-2', 'salary']);
   await press('Later');
-  expect(await screen.findByText('Net −฿80')).toBeOnTheScreen();
+  expect(await screen.findByText('Net −฿80.00')).toBeOnTheScreen();
+});
+
+test.each(appThemes)('shows the More destinations and returns to the same Planner date in $name', async ({ scheme, palette }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner?date=2026-12-30' });
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const selectedDate = plannerDateButton('2026-12-30');
+  const requests = jest.mocked(localAppointments.list).mock.calls.length;
+  expect(selectedDate).toBeSelected();
+
+  await press('More');
+  const panel = screen.getByTestId('more-drawer-panel');
+  expect(panel.props.accessibilityViewIsModal).toBe(true);
+  expect(panel).toHaveStyle({ backgroundColor: palette.background, width: '78%' });
+  expect(screen.queryByRole('header', { name: 'Wednesday' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+  const drawer = within(panel);
+  const row = (name: string) => drawer.getByRole('button', { name });
+  expect(drawer.getAllByRole('button')).toEqual([
+    'Close More', 'Habits', 'Planner', 'Nutrition', 'Money', 'Notes', 'Reflection', 'Backup', 'Week review', 'Return to Planner',
+  ].map(row));
+  expect(row('Planner')).toBeSelected();
+  expect(within(row('Planner')).getByText('Planner')).toHaveStyle({ fontWeight: '700' });
+  expect(drawer.getAllByRole('button', { selected: true })).toEqual([row('Planner')]);
+  expect(screen).toHavePathnameWithParams('/planner?date=2026-12-30');
+  await press('Return to Planner');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  expect(screen).toHavePathnameWithParams('/planner?date=2026-12-30');
+  expect(plannerDateButton('2026-12-30')).toBeSelected();
+  expect(jest.mocked(localAppointments.list).mock.calls).toHaveLength(requests);
+
+  for (const [name, pathname] of [['Habits', '/'], ['Nutrition', '/nutrition'], ['Money', '/money'], ['Planner', '/planner']]) {
+    await press('More');
+    await press(name);
+    expect(screen).toHavePathname(pathname);
+    await press('More');
+    expect(screen.getByRole('button', { name })).toBeSelected();
+    await press(`Return to ${name}`);
+  }
+});
+
+test('keeps More actions reachable with large text and preserves the selected Planner child', async () => {
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 320, height: 640, scale: 2, fontScale: 1.8 });
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner/calendar?date=2027-01-01' });
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+
+  await press('More');
+  const panel = screen.getByTestId('more-drawer-panel');
+  expect(panel).toHaveStyle({ width: '87%' });
+  const drawer = within(panel);
+  expect(drawer.getByText('Nutrition').props.numberOfLines).toBeUndefined();
+  expect(drawer.getByText('‹ Return to Planner').props.numberOfLines).toBeUndefined();
+  expect(drawer.getByRole('button', { name: 'Close More' })).toBeEnabled();
+  expect(drawer.getByRole('button', { name: 'Planner' })).toBeSelected();
+  await press('Planner');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  expect(screen).toHavePathnameWithParams('/planner/calendar?date=2027-01-01');
+  expect(plannerDateButton('2027-01-01')).toBeSelected();
+
+  await press('More');
+  await press('Return to Planner');
+  expect(screen).toHavePathnameWithParams('/planner/calendar?date=2027-01-01');
+  await press('Back');
+  expect(screen).toHavePathnameWithParams('/planner?date=2027-01-01');
+});
+
+test('opens More from a deliberate Planner edge swipe and returns without leaving the current date', async () => {
+  const panResponder = jest.spyOn(ReactNative.PanResponder, 'create');
+  await renderRouter('./src/app', { initialUrl: '/planner?date=2026-12-30' });
+  const user = userEvent.setup();
+  const config = panResponder.mock.calls.at(-1)?.[0];
+  if (!config) throw new Error('Missing the More gesture responder');
+  const swipe = (startX: number, distance: number, vertical = 0) => {
+    const event = (pageX: number, pageY: number) => ({
+      nativeEvent: { pageX, pageY, touches: [{ pageX, pageY }] },
+    } as unknown as ReactNative.GestureResponderEvent);
+    const gestureState = {} as ReactNative.PanResponderGestureState;
+    config.onStartShouldSetPanResponderCapture?.(event(startX, 160), gestureState);
+    const end = event(startX + distance, 160 + vertical);
+    if (config.onMoveShouldSetPanResponderCapture?.(end, gestureState)) config.onPanResponderRelease?.(end, gestureState);
+  };
+
+  await act(async () => { swipe(22, 110); swipe(40, 75); swipe(40, 110, 35); });
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  await act(async () => { swipe(40, 76); });
+  expect(screen.getByRole('button', { name: 'Planner' })).toBeSelected();
+  await user.press(screen.getByRole('button', { name: 'Return to Planner' }));
+  expect(screen).toHavePathnameWithParams('/planner?date=2026-12-30');
+  expect(plannerDateButton('2026-12-30')).toBeSelected();
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
   jest.useFakeTimers({ now: new Date(2026, 11, 30, 12) });
   await renderRouter('./src/app');
   const user = userEvent.setup();
@@ -1668,9 +2195,10 @@ test('opens and dismisses More and returns to the selected week for its review',
   expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
 
   expect(screen.queryByRole('button', { name: 'Backup' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'More' }).props.accessibilityState).toMatchObject({ expanded: false });
   await press('More');
   expect(screen.getByRole('header', { name: 'More' })).toBeOnTheScreen();
-  expect(screen.queryByRole('header', { name: 'Habits' })).toBeNull();
+  expect(screen.queryByRole('header', { name: habitWeekLabel(now, -1) })).toBeNull();
   await press('Close More');
   expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
 
@@ -1691,17 +2219,27 @@ test('opens and dismisses More and returns to the selected week for its review',
 
   await press('More');
   await press('Week review');
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
   expect(screen).toHavePathnameWithParams('/');
   await press('Back to habits');
-  expect(screen.queryByRole('header', { name: 'Week review' })).toBeNull();
+  expect(screen.queryByRole('header', { name: 'Weekly review' })).toBeNull();
 
   await press('Stretch history');
-  expect(screen.getByRole('header', { name: 'Stretch history' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Stretch' })).toBeOnTheScreen();
   await press('More');
   await press('Week review');
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
+  expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
+
+  await press('Back to habits');
+  await press('Manage habits');
+  await press('Archived habits');
+  expect(screen.getByRole('header', { name: 'Archived habits' })).toBeOnTheScreen();
+  await press('More');
+  await press('Week review');
+  expect(screen.queryByRole('header', { name: 'Archived habits' })).toBeNull();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(screen.getByLabelText(habitWeekLabel(now, -1))).toBeOnTheScreen();
 });
 
@@ -1969,13 +2507,12 @@ test.each(appThemes)('opens Notes from More, retries a note across midnight and 
   await renderRouter('./src/app');
   const user = userEvent.setup();
   const press = async (name: string) => user.press(screen.getByRole('button', { name }));
-  const dateHeading = captureDate.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
-
   await press('More');
   expect(screen.getByRole('header', { name: 'More' })).toHaveStyle({ color: palette.text });
   await press('Notes');
   expect(screen).toHavePathname('/notes');
   expect(screen.getByRole('header', { name: 'Notes' })).toHaveStyle({ color: palette.text });
+  expect(screen.getByRole('button', { name: 'More' })).toBeSelected();
   expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
 
   const beforeOpening = Date.now();
@@ -1989,10 +2526,15 @@ test.each(appThemes)('opens Notes from More, retries a note across midnight and 
   await press('Save note');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Try again\./);
   expect(screen.getByLabelText('Note')).toHaveDisplayValue('Keep this thought');
+  await press('Back');
+  expect(screen.getByRole('header', { name: 'Discard changes?' })).toBeOnTheScreen();
+  await press('Keep writing');
+  expect(screen.getByLabelText('Note')).toHaveDisplayValue('Keep this thought');
   jest.setSystemTime(new Date(2027, 0, 1, 0, 1));
+  await act(async () => jest.advanceTimersByTime(60_000));
   await press('Save note');
 
-  expect(await screen.findByRole('header', { name: dateHeading })).toBeOnTheScreen();
+  expect(await screen.findByRole('header', { name: 'Yesterday' })).toBeOnTheScreen();
   const [[firstAttempt], [retry]] = jest.mocked(localNotes.create).mock.calls.slice(-2);
   expect(retry).toEqual(firstAttempt);
   expect(retry.dateKey).toBe('2026-12-31');
@@ -2000,12 +2542,17 @@ test.each(appThemes)('opens Notes from More, retries a note across midnight and 
   expect(retry.createdAt).toBeLessThanOrEqual(afterOpening);
   expect(mockNoteRows.size).toBe(1);
 
-  await press('Edit Keep this thought');
+  await press('Open Keep this thought');
+  expect(screen.getByText('31 Dec 2026')).toBeOnTheScreen();
+  expect(screen.queryByLabelText('Note')).toBeNull();
+  await press('Edit');
   await user.clear(screen.getByLabelText('Note'));
   await user.type(screen.getByLabelText('Note'), 'An edited thought');
-  await press('Save note');
-  expect(await screen.findByRole('button', { name: 'Edit An edited thought' })).toBeOnTheScreen();
-  expect(screen.getByRole('header', { name: dateHeading })).toBeOnTheScreen();
+  await press('Save changes');
+  expect(await screen.findByRole('header', { name: 'An edited thought' })).toBeOnTheScreen();
+  expect(screen.getByText('31 Dec 2026')).toBeOnTheScreen();
+  await press('Back to notes');
+  expect(screen.getByRole('header', { name: 'Yesterday' })).toBeOnTheScreen();
 });
 
 test('keeps an unsaved note when asked and discards it only after confirmation', async () => {
@@ -2019,28 +2566,104 @@ test('keeps an unsaved note when asked and discards it only after confirmation',
   expect(screen.getByRole('alert')).toHaveTextContent('Enter a note.');
   await user.type(screen.getByLabelText('Note'), 'A draft');
   await press('Cancel');
-  expect(screen.getByRole('header', { name: 'Discard note changes?' })).toBeOnTheScreen();
-  await press('Keep editing');
+  expect(screen.getByRole('header', { name: 'Discard changes?' })).toBeOnTheScreen();
+  await press('Keep writing');
   expect(screen.getByLabelText('Note')).toHaveDisplayValue('A draft');
   await press('Cancel');
-  await press('Discard');
+  await press('Discard draft');
   expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
   expect(localNotes.create).not.toHaveBeenCalled();
+});
+
+test.each(['create', 'edit'] as const)('preserves a Notes draft after a rejected %s until explicit discard', async (mode) => {
+  const original: Note = { id: 'existing-note', text: 'Original title\nOriginal body', dateKey: '2026-12-31', createdAt: 1798761000000, folderId: null };
+  if (mode === 'edit') mockNoteRows.set(original.id, original);
+  const create = jest.mocked(localNotes.create);
+  const update = jest.mocked(localNotes.updateMatching);
+  const write = mode === 'create' ? create : update;
+  write.mockClear();
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  if (mode === 'edit') {
+    await press('Open Original title');
+    await press('Edit');
+    await user.clear(screen.getByLabelText('Note'));
+    await user.clear(screen.getByLabelText('Note body'));
+  } else {
+    await press('New note');
+  }
+  await user.type(screen.getByLabelText('Note'), 'Pending title');
+  await user.type(screen.getByLabelText('Note body'), 'Pending body');
+  const save = mode === 'edit' ? 'Save changes' : 'Save note';
+  write.mockRejectedValueOnce(new Error('Rejected before commit'));
+  await press(save);
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Try again\./);
+  await press('Cancel');
+  expect(screen.getByRole('header', { name: 'Discard changes?' })).toBeOnTheScreen();
+  await press('Keep writing');
+  expect(screen.getByLabelText('Note')).toHaveDisplayValue('Pending title');
+  expect(screen.getByLabelText('Note body')).toHaveDisplayValue('Pending body');
+  expect(screen.getByRole('alert')).toHaveTextContent(/Try again\./);
+
+  write.mockRejectedValueOnce(new Error('Still unavailable'));
+  await press(save);
+  expect(await screen.findByRole('alert')).toBeOnTheScreen();
+  if (mode === 'create') expect(create.mock.calls[1]).toEqual(create.mock.calls[0]);
+  else expect(update.mock.calls[1]).toEqual([original, 'Pending title\nPending body', null, true]);
+  await press('Back');
+  expect(screen.getByRole('header', { name: 'Discard changes?' })).toBeOnTheScreen();
+  await press('Discard draft');
+  if (mode === 'edit') {
+    expect(await screen.findByRole('button', { name: 'Open Original title' })).toBeOnTheScreen();
+    expect([...mockNoteRows.values()]).toEqual([original]);
+  } else {
+    expect(await screen.findByText('No notes yet')).toBeOnTheScreen();
+    expect(mockNoteRows.size).toBe(0);
+  }
+  expect(write).toHaveBeenCalledTimes(2);
+});
+
+test('keeps a Notes draft and capture date when creating a folder from the picker', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 23, 59) });
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('New note');
+  await user.type(screen.getByLabelText('Note'), 'Library list');
+  await user.type(screen.getByLabelText('Note body'), 'Bring the returns.');
+  await press('Folder: No folder');
+  await press('New folder');
+  await user.type(screen.getByLabelText('Folder name'), 'Library');
+  await press('Save folder');
+  expect(await screen.findByRole('radio', { name: 'Library' })).toBeChecked();
+  jest.setSystemTime(new Date(2027, 0, 1, 0, 1));
+  await press('Use folder');
+  expect(screen.getByLabelText('Note')).toHaveDisplayValue('Library list');
+  expect(screen.getByLabelText('Note body')).toHaveDisplayValue('Bring the returns.');
+  expect(screen.getByRole('button', { name: 'Folder: Library' })).toBeOnTheScreen();
+  await press('Save note');
+  expect(await screen.findByRole('button', { name: 'Open Library list' })).toBeOnTheScreen();
+  expect([...mockNoteRows.values()]).toEqual([expect.objectContaining({
+    text: 'Library list\nBring the returns.', dateKey: '2026-12-31', folderId: [...mockFolderRows.keys()][0],
+  })]);
 });
 
 test('creates optional folders and filters assigned and unfiled notes independently of Planner', async () => {
   await renderRouter('./src/app', { initialUrl: '/notes' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(screen.getByRole('button', { name }));
-  const choose = async (name: string) => user.press(screen.getByRole('radio', { name }));
   const taskWrites = jest.mocked(localTasks.save).mock.calls.length;
   const eventWrites = jest.mocked(localAppointments.save).mock.calls.length;
 
   await press('New note');
   await user.type(screen.getByLabelText('Note'), 'Loose thought');
   await press('Save note');
-  expect(await screen.findByRole('button', { name: 'Edit Loose thought' })).toBeOnTheScreen();
+  expect(await screen.findByRole('button', { name: 'Open Loose thought' })).toBeOnTheScreen();
 
+  await press('Folders');
+  expect(within(screen.getByRole('button', { name: 'All notes' })).getByText('1')).toBeOnTheScreen();
+  expect(within(screen.getByRole('button', { name: 'No folder' })).getByText('1')).toBeOnTheScreen();
   await press('New folder');
   await press('Save folder');
   expect(screen.getByRole('alert')).toHaveTextContent('Enter a folder name.');
@@ -2055,94 +2678,222 @@ test('creates optional folders and filters assigned and unfiled notes independen
   await user.type(screen.getByLabelText('Folder name'), 'learning');
   await press('Save folder');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Choose another name\./);
+  expect(screen.getByRole('header', { name: 'Name already in use' })).toBeOnTheScreen();
   expect(screen.getByLabelText('Folder name')).toHaveDisplayValue('learning');
-  await press('Cancel');
-  await screen.findByRole('button', { name: 'Edit Loose thought' });
+  await user.clear(screen.getByLabelText('Folder name'));
+  await user.type(screen.getByLabelText('Folder name'), 'Ideas');
+  await press('Rename folder');
+  expect(within(await screen.findByRole('button', { name: 'Ideas' })).getByText('0')).toBeOnTheScreen();
 
-  await press('Filter notes: All notes');
-  await choose('Learning');
+  await press('Learning');
   expect(screen.getByText('No notes in this folder')).toBeOnTheScreen();
   await press('New note');
   expect(screen.getByRole('button', { name: 'Folder: Learning' })).toBeOnTheScreen();
   await user.type(screen.getByLabelText('Note'), 'A filed thought');
   await press('Save note');
-  expect(await screen.findByRole('button', { name: 'Edit A filed thought' })).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Edit Loose thought' })).toBeNull();
+  expect(await screen.findByRole('button', { name: 'Open A filed thought' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Open Loose thought' })).toBeNull();
 
-  await press('Filter notes: Learning');
-  await choose('Unfiled');
-  expect(screen.getByRole('button', { name: 'Edit Loose thought' })).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Edit A filed thought' })).toBeNull();
-  await press('Filter notes: Unfiled');
-  await choose('All notes');
-  expect(screen.getByRole('button', { name: 'Edit A filed thought' })).toBeOnTheScreen();
-  await press('Edit Loose thought');
-  await press('Folder: Unfiled');
-  await choose('Learning');
-  await press('Save note');
-  expect(await screen.findByRole('button', { name: 'Edit Loose thought' })).toBeOnTheScreen();
-  expect([...mockNoteRows.values()].every((note) => note.folderId === [...mockFolderRows.keys()][0])).toBe(true);
+  await press('Folders');
+  await press('No folder');
+  expect(screen.getByRole('button', { name: 'Open Loose thought' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Open A filed thought' })).toBeNull();
+  await press('Folders');
+  await press('All notes');
+  expect(screen.getByRole('button', { name: 'Open A filed thought' })).toBeOnTheScreen();
+  await press('Open Loose thought');
+  await press('Edit');
+  await press('Folder: No folder');
+  await user.press(screen.getByRole('radio', { name: 'Learning' }));
+  await press('Use folder');
+  await press('Save changes');
+  expect(await screen.findByRole('header', { name: 'Loose thought' })).toBeOnTheScreen();
+  const learning = [...mockFolderRows.values()].find((folder) => folder.name === 'Learning');
+  expect([...mockNoteRows.values()].every((note) => note.folderId === learning?.id)).toBe(true);
   expect(localTasks.save).toHaveBeenCalledTimes(taskWrites);
   expect(localAppointments.save).toHaveBeenCalledTimes(eventWrites);
 });
 
-test('finds a note by capture date, moves it and deletes only that note after confirmation', async () => {
+test('combines live text, date and folder filters, moves a note and safely undoes one confirmed deletion', async () => {
   const target: Note = { id: 'target-note', text: 'Target thought\nMore detail', dateKey: '2026-12-29', createdAt: 1798563600000, folderId: null };
   mockNoteRows.set(target.id, target);
   mockNoteRows.set('same-date', { ...target, id: 'same-date', text: 'Same date' });
   mockNoteRows.set('different-date', { ...target, id: 'different-date', text: 'Other date', dateKey: '2026-12-30' });
   mockFolderRows.set('learning', { id: 'learning', name: 'Learning' });
-  const remove = jest.mocked(localNotes.remove);
+  const remove = jest.mocked(localNotes.removeMatching);
   remove.mockClear();
   await renderRouter('./src/app', { initialUrl: '/notes' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(screen.getByRole('button', { name }));
   const choose = async (name: string) => user.press(screen.getByRole('radio', { name }));
-  const field = () => screen.getByLabelText('Find notes');
-  const dateHeading = new Date(2026, 11, 29).toLocaleDateString(undefined, {
-    weekday: 'long', month: 'short', day: 'numeric', year: 'numeric',
-  });
-
-  expect(await screen.findByRole('button', { name: 'Edit Other date' })).toBeOnTheScreen();
-  await user.type(field(), 'MORE DETAIL');
-  expect(screen.getByRole('button', { name: 'Edit Target thought' })).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Edit Same date' })).toBeNull();
-  await user.clear(field());
-  await user.type(field(), target.dateKey);
-  expect(screen.getByRole('button', { name: 'Edit Same date' })).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Edit Other date' })).toBeNull();
-  await press('Filter notes: All notes');
-  await choose('Unfiled');
-  await press('Edit Target thought');
-  await press('Folder: Unfiled');
+  expect(await screen.findByRole('button', { name: 'Open Other date' })).toBeOnTheScreen();
+  await press('Folders');
+  await press('No folder');
+  await press('Search notes');
+  await user.type(screen.getByLabelText('Search'), 'MORE DETAIL');
+  expect(screen.getByRole('button', { name: 'Open Target thought' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Open Same date' })).toBeNull();
+  await press('Filter by date');
+  await user.type(screen.getByLabelText('Day'), '31');
+  await user.type(screen.getByLabelText('Month'), 'November');
+  await user.type(screen.getByLabelText('Year'), '2026');
+  await press('Show results');
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid day, month and four-digit year.');
+  await press('Clear');
+  await user.type(screen.getByLabelText('Day'), '29');
+  await user.type(screen.getByLabelText('Month'), 'December');
+  await user.type(screen.getByLabelText('Year'), '2026');
+  expect(screen.getByRole('header', { name: '1 matching note' })).toBeOnTheScreen();
+  await press('Show results');
+  expect(screen.getByLabelText('Search')).toHaveDisplayValue('MORE DETAIL');
+  await press('Show note');
+  expect(screen.getByText('More detail')).toBeOnTheScreen();
+  await press('Move note');
   await choose('Learning');
-  await press('Save note');
-  expect(await screen.findByRole('button', { name: 'Edit Same date' })).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Edit Target thought' })).toBeNull();
-  expect(field()).toHaveDisplayValue(target.dateKey);
-
-  await press('Filter notes: Unfiled');
-  await choose('Learning');
-  expect(screen.getByRole('header', { name: dateHeading })).toBeOnTheScreen();
-  expect(mockNoteRows.get(target.id)).toEqual({ ...target, folderId: 'learning' });
-  await press('Edit Target thought');
-  await press('Delete note');
-  expect(screen.getByRole('header', { name: 'Delete this note?' })).toBeOnTheScreen();
   await press('Cancel');
-  expect(screen.getByLabelText('Note')).toHaveDisplayValue(target.text);
+  expect(mockNoteRows.get(target.id)).toEqual(target);
+  await press('Move note');
+  await choose('Learning');
+  expect(mockNoteRows.get(target.id)).toEqual(target);
+  await press('Move to Learning');
+  expect(await screen.findByRole('header', { name: 'Target thought' })).toBeOnTheScreen();
+  expect(mockNoteRows.get(target.id)).toEqual({ ...target, folderId: 'learning' });
+  await press('Back to search');
+  expect(await screen.findByRole('header', { name: 'No matches' })).toBeOnTheScreen();
+  await press('Clear filters');
+  expect(screen.getByLabelText('Search')).toHaveDisplayValue('');
+  expect(screen.getByText('Any date')).toBeOnTheScreen();
+  await press('Back');
+  await press('Folders');
+  await press('Learning');
+  await press('Open Target thought');
+  await press('Delete note');
+  expect(screen.getByRole('header', { name: 'Delete note?' })).toBeOnTheScreen();
+  await press('Back');
+  expect(screen.getByText('More detail')).toBeOnTheScreen();
   expect(remove).not.toHaveBeenCalled();
   await press('Delete note');
   await press('Confirm delete');
-  expect(await screen.findByText('No matching notes')).toBeOnTheScreen();
+  expect(await screen.findByRole('header', { name: 'Note deleted' })).toBeOnTheScreen();
+  expect(await screen.findByText('No notes in this folder')).toBeOnTheScreen();
   expect(remove).toHaveBeenCalledTimes(1);
-  expect(remove).toHaveBeenCalledWith(target.id);
+  expect(remove).toHaveBeenCalledWith({ ...target, folderId: 'learning' }, false);
+  expect(mockNoteRows.size).toBe(2);
+  await press('Undo');
+  expect(await screen.findByRole('button', { name: 'Open Target thought' })).toBeOnTheScreen();
+  expect(mockNoteRows.get(target.id)).toEqual({ ...target, folderId: 'learning' });
+  expect(mockNoteRows.size).toBe(3);
+});
 
-  await press('Filter notes: Learning');
-  await choose('All notes');
-  expect(screen.getByRole('button', { name: 'Edit Same date' })).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Edit Target thought' })).toBeNull();
-  await user.clear(field());
-  expect(screen.getByRole('button', { name: 'Edit Other date' })).toBeOnTheScreen();
+test.each([true, false])('reconciles cancellation of an unconfirmed delete (committed %s) without reissuing deletion', async (committed) => {
+  const note: Note = { id: 'recovery-note', text: 'Retain this draft\nFull content', dateKey: '2027-01-01', createdAt: 1798761000000, folderId: 'filed' };
+  mockNoteRows.set(note.id, note);
+  mockFolderRows.set('filed', { id: 'filed', name: 'Library' });
+  const remove = jest.mocked(localNotes.removeMatching);
+  remove.mockClear();
+  remove.mockImplementationOnce(async () => {
+    if (committed) mockNoteRows.delete(note.id);
+    throw new Error('Unconfirmed delete');
+  });
+  const list = jest.mocked(localNotes.list);
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Open Retain this draft');
+  await press('Delete note');
+  await press('Confirm delete');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Couldn’t delete/);
+  list.mockRejectedValueOnce(new Error('Read unavailable'));
+  await press('Cancel');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Couldn’t check/);
+  expect(screen.getByRole('header', { name: 'Delete note?' })).toBeOnTheScreen();
+  await press('Back');
+  if (committed) {
+    expect(await screen.findByRole('header', { name: 'Note deleted' })).toBeOnTheScreen();
+    await press('Undo');
+    expect(await screen.findByRole('button', { name: 'Open Retain this draft' })).toBeOnTheScreen();
+  } else {
+    expect(await screen.findByText('Full content')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  }
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(mockNoteRows.get(note.id)).toEqual(note);
+});
+
+test('virtualizes Notes search and date matches while counting every matching record', async () => {
+  const count = 200;
+  for (let index = 0; index < count; index += 1) {
+    const note: Note = {
+      id: 'indexed-' + index, text: 'Indexed note ' + index, dateKey: '2027-01-01',
+      createdAt: 1798847400000 + index, folderId: null,
+    };
+    mockNoteRows.set(note.id, note);
+  }
+  await renderRouter('./src/app', { initialUrl: '/notes' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Search notes');
+  await fireEvent.changeText(screen.getByLabelText('Search'), 'indexed');
+  expect(screen.getByRole('header', { name: '200 results' })).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Open Indexed note 199' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Open Indexed note 0' })).toBeNull();
+  await press('Filter by date');
+  await fireEvent.changeText(screen.getByLabelText('Day'), '1');
+  await fireEvent.changeText(screen.getByLabelText('Month'), 'January');
+  await fireEvent.changeText(screen.getByLabelText('Year'), '2027');
+  expect(screen.getByRole('header', { name: '200 matching notes' })).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Show results' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Open Indexed note 199' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Open Indexed note 0' })).toBeNull();
+});
+
+test('opens the Planner month from a selected day, crosses a year, and returns to Today', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner?date=2026-12-30' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  await press('Open calendar');
+  expect(screen.getByRole('header', { name: new Date(2026, 11, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) })).toBeOnTheScreen();
+  expect(plannerDateButton('2026-12-30')).toBeSelected();
+  await press('Back');
+  expect(screen).toHavePathnameWithParams('/planner?date=2026-12-30');
+
+  await press('Open calendar');
+  await press('Next month');
+  expect(screen.getByRole('header', { name: new Date(2027, 0, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) })).toBeOnTheScreen();
+  await user.press(plannerDateButton('2027-01-19'));
+  expect(screen).toHavePathnameWithParams('/planner?date=2027-01-19');
+  expect(screen.getByRole('header', { name: new Date(2027, 0, 19).toLocaleDateString(undefined, { weekday: 'long' }) })).toBeOnTheScreen();
+  expect(plannerDateButton('2027-01-19')).toBeSelected();
+  await press('Open calendar');
+  await press('Go to today');
+  expect(screen).toHavePathnameWithParams('/planner');
+  expect(plannerDateButton('2026-12-31')).toBeSelected();
+  await press('Open calendar');
+  await press('Back');
+  expect(screen).toHavePathnameWithParams('/planner');
+});
+
+test('returns from a Planner calendar deep link to the selected day', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner/calendar?date=2027-01-01' });
+  const user = userEvent.setup();
+  expect(plannerDateButton('2027-01-01')).toBeSelected();
+  await user.press(screen.getByRole('button', { name: 'Back' }));
+  expect(screen).toHavePathnameWithParams('/planner?date=2027-01-01');
+  expect(plannerDateButton('2027-01-01')).toBeSelected();
+});
+
+test('keeps adding tasks available when the Planner schedule fails to load', async () => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  jest.mocked(localAppointments.list).mockRejectedValueOnce(new Error('Cannot read SQLite'));
+  await renderRouter('./src/app', { initialUrl: '/planner' });
+  const user = userEvent.setup();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t load events.');
+  expect(screen.queryByText('Your day is clear.')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Add task' })).toBeOnTheScreen();
+  await user.press(screen.getByRole('button', { name: 'Retry loading events' }));
+  expect(await screen.findByText('Your day is clear.')).toBeOnTheScreen();
 });
 
 test('moves a Planner event across New Year and deletes it only after confirmation', async () => {
@@ -2151,48 +2902,63 @@ test('moves a Planner event across New Year and deletes it only after confirmati
   const user = userEvent.setup();
   const press = async (name: string) => user.press(screen.getByRole('button', { name }));
   const setField = async (label: string, value: string) => {
+    if (label === 'Date (YYYY-MM-DD)') await press('Choose date');
     await user.clear(screen.getByLabelText(label));
     await user.type(screen.getByLabelText(label), value);
+    if (label === 'Date (YYYY-MM-DD)') await press('Use date');
   };
 
-  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
+  expect(await screen.findByText('No tasks planned')).toBeOnTheScreen();
   await press('Add event');
-  await press('Save');
+  await press('Save event');
   expect(screen.getByRole('alert')).toHaveTextContent('Enter an event title.');
   await setField('Event title', 'Checkup');
   await setField('Time (HH:MM)', '09:30');
-  await press('Save');
+  await setField('End time (HH:MM)', '09:15');
+  await press('Save event');
+  expect(screen.getByRole('alert')).toHaveTextContent('Choose an end time after the start time on the same day.');
+  await setField('End time (HH:MM)', '10:15');
+  await press('Save event');
   expect(await screen.findByRole('header', { name: 'Schedule' })).toBeOnTheScreen();
+  expect(screen.getByText('45 min')).toBeOnTheScreen();
 
   await press('09:30 Checkup');
   await setField('Date (YYYY-MM-DD)', '2027-01-01');
-  await press('Save');
-  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
+  await press('Save changes');
+  expect(await screen.findByText('No tasks planned')).toBeOnTheScreen();
   expect(screen.queryByRole('header', { name: 'Schedule' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Add event' })).toBeOnTheScreen();
 
   await press('Add event');
   await setField('Event title', 'Dinner');
   await setField('Time (HH:MM)', '19:00');
-  await press('Save');
+  await press('Save event');
   await screen.findByRole('button', { name: '19:00 Dinner' });
   await user.press(plannerDateButton('2027-01-01'));
   expect(screen).toHavePathnameWithParams('/planner?date=2027-01-01');
   await screen.findByRole('button', { name: '09:30 Checkup' });
   await press('09:30 Checkup');
-  await setField('Date (YYYY-MM-DD)', '2026-12-31');
-  await press('Save');
-  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
-  expect(screen.queryByRole('header', { name: 'Schedule' })).toBeNull();
-  await user.press(plannerDateButton('2026-12-31'));
+  await press('Reschedule');
+  expect(screen.getByRole('header', { name: 'Reschedule' })).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Choose date', value: { text: plannerDateLabel('2027-01-01') } })).toBeOnTheScreen();
+  await press('Choose date');
+  await press('Previous month');
+  await user.press(screen.getAllByRole('button', { name: plannerDateLabel('2026-12-31') }).at(-1)!);
+  expect(screen.getByRole('button', { name: 'Choose date', value: { text: plannerDateLabel('2026-12-31') } })).toBeOnTheScreen();
+  expect(screen.getByLabelText('End time (HH:MM)')).toHaveDisplayValue('10:15');
+  await press('Move to ' + new Date(2026, 11, 31).toLocaleDateString(undefined, { weekday: 'long' }));
+  expect(screen).toHavePathnameWithParams('/planner?date=2026-12-31');
   await screen.findByRole('button', { name: '09:30 Checkup' });
+  expect(screen.getByText('45 min')).toBeOnTheScreen();
   const events = screen.getAllByRole('button', { name: /^\d{2}:\d{2} / });
   expect(events.map(({ props }) => props.accessibilityLabel)).toEqual(['09:30 Checkup', '19:00 Dinner']);
 
   await press('Add task');
   await setField('Task title', 'Pack insurance card');
+  await press('Show until');
   await user.press(screen.getByRole('radio', { name: 'End of start day' }));
-  await press('Save');
+  expect(screen.getByRole('button', { name: 'Show until', value: { text: 'End of start day' } })).toBeOnTheScreen();
+  await press('Save task');
   await screen.findByRole('checkbox', { name: 'Complete Pack insurance card' });
 
   const removeEvent = jest.mocked(localAppointments.remove);
@@ -2241,7 +3007,7 @@ test('browses complete Monday to Sunday weeks and returns to Today with narrow l
     await user.press(day('2027-01-03'));
     expect(screen).toHavePathnameWithParams('/planner?date=2027-01-03');
     expect(day('2027-01-03')).toBeSelected();
-    const selectedDate = new Date(2027, 0, 3).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    const selectedDate = new Date(2027, 0, 3).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
     expect(screen.getByText(selectedDate)).toBeOnTheScreen();
     await press('Next week');
     expect(screen).toHavePathnameWithParams('/planner?date=2027-01-10');
@@ -2263,24 +3029,26 @@ test.each(appThemes)('creates, moves, completes, restores, and confirms deletion
   const user = userEvent.setup();
   const press = async (name: string) => user.press(screen.getByRole('button', { name }));
   const set = async (label: string, value: string) => {
+    if (label === 'Date (YYYY-MM-DD)') await press('Choose date');
     await user.clear(screen.getByLabelText(label));
     await user.type(screen.getByLabelText(label), value);
+    if (label === 'Date (YYYY-MM-DD)') await press('Use date');
   };
 
-  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
-  expect(screen.getByRole('header', { name: 'Planner' })).toHaveStyle({ color: palette.text });
+  expect(await screen.findByText('No tasks planned')).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Today' })).toHaveStyle({ color: palette.text });
   expect(screen.queryByRole('header', { name: 'Schedule' })).toBeNull();
   await press('Add task');
   await set('Task title', 'Buy beans');
-  await press('Save');
+  await press('Save task');
   const active = await screen.findByRole('checkbox', { name: 'Complete Buy beans' });
   expect(active).not.toBeChecked();
 
   await press('Edit Buy beans');
   await set('Task title', 'Buy coffee beans');
   await set('Date (YYYY-MM-DD)', '2028-01-08');
-  await press('Save');
-  await screen.findByText('No tasks scheduled');
+  await press('Save task');
+  await screen.findByText('No tasks planned');
   expect(screen.queryByRole('button', { name: 'Edit Buy coffee beans' })).toBeNull();
 
   await user.press(plannerDateButton('2028-01-08'));
@@ -2288,17 +3056,15 @@ test.each(appThemes)('creates, moves, completes, restores, and confirms deletion
   await press('Add event');
   await set('Event title', 'Dinner');
   await set('Time (HH:MM)', '20:00');
-  await press('Save');
+  await press('Save event');
   await screen.findByRole('button', { name: '20:00 Dinner' });
 
   await user.press(movedTask);
   await screen.findByText('All tasks complete');
   expect(screen.queryByRole('checkbox', { name: 'Complete Buy coffee beans' })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Edit Buy coffee beans' })).toBeNull();
-  await press('Completed · 1');
-  const completed = screen.getByRole('checkbox', { name: 'Restore Buy coffee beans' });
-  expect(completed).toBeChecked();
-  expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+  const completed = screen.getByRole('button', { name: 'Undo Buy coffee beans' });
+  expect(completed).toBeOnTheScreen();
+  expect(screen.queryByRole('checkbox')).toBeNull();
   expect(screen.queryByText('Stretch')).toBeNull();
 
   await user.press(completed);
@@ -2312,28 +3078,28 @@ test.each(appThemes)('creates, moves, completes, restores, and confirms deletion
   expect(screen.getByRole('header', { name: 'Edit task' })).toBeOnTheScreen();
   await press('Delete task');
   await press('Confirm delete');
-  await screen.findByText('No tasks scheduled');
+  await screen.findByText('No tasks planned');
   expect(screen.queryByRole('checkbox')).toBeNull();
   expect(screen.getByRole('button', { name: '20:00 Dinner' })).toBeOnTheScreen();
   const headings = screen.getAllByRole('header').map(({ props }) => props.children);
-  expect(headings).toEqual(['Planner', 'Schedule', 'To do']);
+  expect(headings).toEqual([new Date(2028, 0, 8).toLocaleDateString(undefined, { weekday: 'long' }), 'Schedule', 'To do']);
 });
 
 test('carries a single task across New Year and stops after its recorded completion day', async () => {
   jest.useFakeTimers({ now: new Date(2030, 11, 31, 12) });
-  const original = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const original = 'From ' + new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
   await renderRouter('./src/app', { initialUrl: '/planner' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(screen.getByRole('button', { name }));
 
   await press('Add task');
   await user.type(screen.getByLabelText('Task title'), 'Return the library book');
-  await press('Save');
+  await press('Save task');
   await screen.findByRole('button', { name: 'Edit Return the library book' });
-  expect(screen.queryByText('Yesterday')).toBeNull();
+  expect(screen.queryByText(original)).toBeNull();
 
   await user.press(plannerDateButton('2031-01-01'));
-  expect(await screen.findByText('Yesterday')).toBeOnTheScreen();
+  expect(await screen.findByText(original)).toBeOnTheScreen();
   expect(screen.getAllByRole('checkbox', { name: 'Complete Return the library book' })).toHaveLength(1);
 
   await user.press(plannerDateButton('2031-01-02'));
@@ -2341,18 +3107,17 @@ test('carries a single task across New Year and stops after its recorded complet
   expect(screen.queryByText('Yesterday')).toBeNull();
   expect(screen.getAllByRole('checkbox', { name: 'Complete Return the library book' })).toHaveLength(1);
   await user.press(screen.getByRole('checkbox', { name: 'Complete Return the library book' }));
-  await user.press(await screen.findByRole('button', { name: 'Completed · 1' }));
-  expect(screen.getByRole('checkbox', { name: 'Restore Return the library book' })).toBeChecked();
+  expect(screen.getByRole('button', { name: 'Undo Return the library book' })).toBeOnTheScreen();
 
   await user.press(plannerDateButton('2031-01-03'));
-  await screen.findByText('No tasks scheduled');
+  await screen.findByText('No tasks planned');
   expect(screen.queryByRole('button', { name: 'Edit Return the library book' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Completed · 1' })).toBeNull();
 
   await user.press(plannerDateButton('2031-01-02'));
-  expect(await screen.findByRole('checkbox', { name: 'Restore Return the library book' })).toBeChecked();
+  expect(await screen.findByRole('button', { name: 'Undo Return the library book' })).toBeOnTheScreen();
   await user.press(plannerDateButton('2031-01-01'));
-  expect(await screen.findByText('Yesterday')).toBeOnTheScreen();
+  expect(await screen.findByText(original)).toBeOnTheScreen();
   expect(screen.getByRole('checkbox', { name: 'Complete Return the library book' })).not.toBeChecked();
 });
 
@@ -2364,12 +3129,13 @@ test('edits an expired task from All tasks and makes it visible again without cr
 
   await press('Add task');
   await user.type(screen.getByLabelText('Task title'), 'Check the pantry');
+  await press('Show until');
   expect(screen.getByRole('radio', { name: 'No end date' })).toBeChecked();
   await user.press(screen.getByRole('radio', { name: 'End of start day' }));
-  await press('Save');
+  await press('Save task');
   await screen.findByRole('button', { name: 'Edit Check the pantry' });
   await user.press(plannerDateButton('2032-12-31'));
-  await screen.findByText('No tasks scheduled');
+  await screen.findByText('No tasks planned');
   expect(screen.queryByRole('button', { name: 'Edit Check the pantry' })).toBeNull();
 
   expect(screen).toHavePathnameWithParams('/planner?date=2032-12-31');
@@ -2379,7 +3145,7 @@ test('edits an expired task from All tasks and makes it visible again without cr
   expect(screen.getByRole('button', { name: 'Habits' })).not.toBeSelected();
   await testRouter.back('/planner?date=2032-12-31');
   expect(screen).toHavePathnameWithParams('/planner?date=2032-12-31');
-  await screen.findByText('No tasks scheduled');
+  await screen.findByText('No tasks planned');
 
   await press('All tasks');
   expect(screen).toHavePathname('/planner/all-tasks');
@@ -2387,11 +3153,12 @@ test('edits an expired task from All tasks and makes it visible again without cr
   const expired = await screen.findByRole('button', { name: 'Edit Check the pantry' });
   expect(expired).toBeOnTheScreen();
   await user.press(expired);
+  await press('Show until');
   expect(screen.getByRole('radio', { name: 'End of start day' })).toBeChecked();
   await user.clear(screen.getByLabelText('Task title'));
   await user.type(screen.getByLabelText('Task title'), 'Check the kitchen cabinets');
   await user.press(screen.getByRole('radio', { name: 'End of start month' }));
-  await press('Save');
+  await press('Save task');
   expect(await screen.findByRole('button', { name: 'Edit Check the kitchen cabinets' })).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Edit Check the pantry' })).toBeNull();
 
@@ -2401,7 +3168,7 @@ test('edits an expired task from All tasks and makes it visible again without cr
   expect(resumed).not.toBeChecked();
   expect(screen.getAllByRole('checkbox', { name: 'Complete Check the kitchen cabinets' })).toHaveLength(1);
   await user.press(plannerDateButton('2033-01-01'));
-  await screen.findByText('No tasks scheduled');
+  await screen.findByText('No tasks planned');
   expect(screen.queryByRole('button', { name: 'Edit Check the kitchen cabinets' })).toBeNull();
 
   await press('All tasks');
@@ -2436,9 +3203,10 @@ test('skips Monday, completes only Tuesday, and restores the same recurring occu
 
   await press('Add task');
   await user.type(screen.getByLabelText('Task title'), 'Morning walk');
+  await user.press(screen.getByRole('radio', { name: 'Selected days' }));
   await user.press(screen.getByRole('checkbox', { name: 'Monday' }));
   await user.press(screen.getByRole('checkbox', { name: 'Tuesday' }));
-  await press('Save');
+  await press('Save task');
   await screen.findByRole('checkbox', { name: 'Complete Morning walk' });
   expect(screen.getByText('Mon · Tue')).toBeOnTheScreen();
 
@@ -2446,14 +3214,13 @@ test('skips Monday, completes only Tuesday, and restores the same recurring occu
   expect(screen.getAllByRole('checkbox', { name: 'Complete Morning walk' })).toHaveLength(1);
   expect(screen.queryByText('Yesterday')).toBeNull();
   await user.press(screen.getByRole('checkbox', { name: 'Complete Morning walk' }));
-  await user.press(await screen.findByRole('button', { name: 'Completed · 1' }));
-  expect(screen.getByRole('checkbox', { name: 'Restore Morning walk' })).toBeChecked();
+  expect(screen.getByRole('button', { name: 'Undo Morning walk' })).toBeOnTheScreen();
 
   await user.press(plannerDateButton('2034-01-04'));
-  await screen.findByText('No tasks scheduled');
+  await screen.findByText('No tasks planned');
   expect(screen.queryByRole('button', { name: 'Edit Morning walk' })).toBeNull();
   await user.press(plannerDateButton('2034-01-03'));
-  await user.press(await screen.findByRole('checkbox', { name: 'Restore Morning walk' }));
+  await user.press(await screen.findByRole('button', { name: 'Undo Morning walk' }));
   expect(await screen.findByRole('checkbox', { name: 'Complete Morning walk' })).not.toBeChecked();
   await user.press(plannerDateButton('2034-01-02'));
   expect(await screen.findByRole('checkbox', { name: 'Complete Morning walk' })).not.toBeChecked();
@@ -2473,13 +3240,13 @@ test('warns that deleting a recurring day row deletes the whole series and its s
 
   await press('Add task');
   await user.type(screen.getByLabelText('Task title'), 'Fill the bird feeder');
+  await user.press(screen.getByRole('radio', { name: 'Selected days' }));
   await user.press(screen.getByRole('checkbox', { name: 'Monday' }));
   await user.press(screen.getByRole('checkbox', { name: 'Tuesday' }));
-  await press('Save');
+  await press('Save task');
   const seriesId = jest.mocked(localTasks.save).mock.calls.at(-1)![0];
   await user.press(await screen.findByRole('checkbox', { name: 'Complete Fill the bird feeder' }));
-  await user.press(await screen.findByRole('button', { name: 'Completed · 1' }));
-  expect(screen.getByRole('checkbox', { name: 'Restore Fill the bird feeder' })).toBeChecked();
+  expect(screen.getByRole('button', { name: 'Undo Fill the bird feeder' })).toBeOnTheScreen();
 
   await user.press(plannerDateButton('2034-01-17'));
   await user.press(await screen.findByRole('button', { name: 'Edit Fill the bird feeder' }));
@@ -2522,15 +3289,20 @@ test('adds Office morning and custom checklists, retrying the same payload after
 
   await press('Checklist preset');
   await press('Office morning');
+  expect(screen.getByRole('header', { name: 'Office morning' })).toBeOnTheScreen();
+  expect(screen.getByText('Pack laptop')).toBeOnTheScreen();
+  expect(screen.getByText('Fill water bottle')).toBeOnTheScreen();
+  expect(screen.getByText('Check train times')).toBeOnTheScreen();
+  await press('Edit checklist');
   expect(screen.getByLabelText('One task per line')).toHaveDisplayValue('Pack laptop\nFill water bottle\nCheck train times');
   expect(screen.getByRole('checkbox', { name: 'Monday' })).toBeChecked();
   expect(screen.getByRole('checkbox', { name: 'Sunday' })).not.toBeChecked();
-  await press('Save');
+  await press('Apply preset');
   expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t save the checklist. Try again.');
   expect(screen.getByLabelText('One task per line').props.editable).toBe(false);
-  expect(screen.getByLabelText('Date (YYYY-MM-DD)').props.editable).toBe(false);
+  expect(screen.getByRole('button', { name: 'Choose date' })).toBeDisabled();
   expect(screen.getByRole('checkbox', { name: 'Monday' })).toBeDisabled();
-  expect(screen.getByRole('radio', { name: 'No end date' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Show until' })).toBeDisabled();
   await press('Retry save');
   expect(persistChecklist.mock.calls.at(-1)).toEqual(persistChecklist.mock.calls.at(-2));
   for (const title of ['Pack laptop', 'Fill water bottle', 'Check train times']) {
@@ -2540,13 +3312,42 @@ test('adds Office morning and custom checklists, retrying the same payload after
   await press('Checklist preset');
   await press('Custom checklist');
   await user.type(screen.getByLabelText('One task per line'), 'Water the plants\nPack a snack');
-  await press('Save');
+  await press('Apply preset');
   for (const title of ['Water the plants', 'Pack a snack']) {
     expect(await screen.findByRole('checkbox', { name: 'Complete ' + title })).not.toBeChecked();
   }
   await user.press(plannerDateButton('2034-02-07'));
   expect(await screen.findByRole('checkbox', { name: 'Complete Water the plants' })).not.toBeChecked();
   expect(screen.getAllByRole('checkbox', { name: 'Complete Water the plants' })).toHaveLength(1);
+});
+
+test('refreshes committed preset rows when discarding a failed acknowledgement in the new-task editor', async () => {
+  jest.useFakeTimers({ now: new Date(2034, 1, 6, 12) });
+  const alert = jest.spyOn(ReactNative.Alert, 'alert').mockImplementation(() => {});
+  await renderRouter('./src/app', { initialUrl: '/planner' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(screen.getByRole('button', { name }));
+  const persistChecklist = jest.mocked(localTasks.saveChecklist);
+  const save = persistChecklist.getMockImplementation()!;
+  const writes = persistChecklist.mock.calls.length;
+  persistChecklist.mockImplementationOnce(async (id, values) => {
+    await save(id, values);
+    throw new Error('Lost acknowledgement after commit');
+  });
+
+  await press('Add task');
+  await press('Use checklist preset');
+  await press('Office morning');
+  await press('Apply preset');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t save the checklist. Try again.');
+  await press('Back');
+  const discard = alert.mock.lastCall?.[2]?.find((option) => option.text === 'Discard');
+  expect(discard).toBeDefined();
+  await act(() => discard?.onPress?.());
+
+  expect(await screen.findByRole('checkbox', { name: 'Complete Pack laptop' })).not.toBeChecked();
+  expect(screen.getAllByRole('checkbox', { name: 'Complete Pack laptop' })).toHaveLength(1);
+  expect(persistChecklist).toHaveBeenCalledTimes(writes + 1);
 });
 
 const backupUri = 'file:///cache/DocumentPicker/kengy.json';
@@ -2654,7 +3455,7 @@ test.each(['notes', 'reflections'] as const)('a pending %s cloud update protects
     }
     await act(async () => finishPull());
     if (section === 'notes') {
-      expect(await screen.findByRole('button', { name: 'Edit Note from the cloud' })).toBeOnTheScreen();
+      expect(await screen.findByRole('button', { name: 'Open Note from the cloud' })).toBeOnTheScreen();
     } else {
       expect(screen.getByRole('alert')).toHaveTextContent('Finish or discard your open edits before applying the cloud version.');
     }
@@ -2665,6 +3466,64 @@ test.each(['notes', 'reflections'] as const)('a pending %s cloud update protects
   } finally {
     await act(async () => finishPull());
     jest.mocked(hasCloudConfig).mockReturnValue(false);
+  }
+});
+
+test('blocks a Notes sync replacement while choosing a draft folder and invalidates undo after applying cloud Notes', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 1, 12) });
+  const local: Note = { id: 'local-note', text: 'Local outline', folderId: null, dateKey: '2027-01-01', createdAt: Date.now() };
+  const cloud: Note = { ...local, text: 'Cloud version' };
+  mockNoteRows.set(local.id, local);
+  const configured = jest.mocked(hasCloudConfig);
+  configured.mockReturnValue(true);
+  jest.mocked(signInPrivateSync).mockResolvedValueOnce({
+    endpoint: 'https://sync.example.invalid', owner: 'synthetic-owner',
+    pull: jest.fn(async () => []), push: jest.fn(async () => 1), signOut: jest.fn(async () => true),
+  });
+  jest.mocked(localPrivateSync.status).mockResolvedValue({ enabled: true, conflicts: [] });
+  const apply: typeof localPrivateSync.sync = async (_, onApplied, beforeApply) => {
+    beforeApply?.(['notes']);
+    mockNoteRows.set(cloud.id, cloud);
+    onApplied(['notes']);
+  };
+  jest.mocked(localPrivateSync.sync).mockImplementationOnce(apply).mockImplementationOnce(apply);
+
+  try {
+    await renderRouter('./src/app', { initialUrl: '/notes' });
+    const user = userEvent.setup();
+    const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+    const openMore = async (name: string) => { await press('More'); await press(name); };
+    await press('New note');
+    await user.type(screen.getByLabelText('Note'), 'Unfinished outline');
+    await press('Folder: No folder');
+    await openMore('Backup');
+    await fireEvent.changeText(screen.getByLabelText('Owner email'), 'owner@example.invalid');
+    await fireEvent.changeText(screen.getByLabelText('Owner password'), 'synthetic-test-password');
+    await press('Sign in to private sync');
+    await press('Sync now');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Finish or discard your open edits before applying the cloud version.');
+    expect(mockNoteRows.get(local.id)).toEqual(local);
+
+    await openMore('Notes');
+    expect(screen.getByRole('header', { name: 'Choose folder' })).toBeOnTheScreen();
+    await press('Use folder');
+    expect(screen.getByLabelText('Note')).toHaveDisplayValue('Unfinished outline');
+    await press('Cancel');
+    await press('Discard draft');
+    await press('Open Local outline');
+    await press('Delete note');
+    await press('Confirm delete');
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeOnTheScreen();
+
+    await openMore('Backup');
+    await press('Sync now');
+    expect(await screen.findByText('Cloud sync finished.')).toBeOnTheScreen();
+    await openMore('Notes');
+    expect(await screen.findByRole('button', { name: 'Open Cloud version' })).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(mockNoteRows.get(cloud.id)).toEqual(cloud);
+  } finally {
+    configured.mockReturnValue(false);
   }
 });
 
@@ -2799,7 +3658,7 @@ test('leaves data and mounted Habits alone after picker cancellation, malformed 
   expect(await screen.findByRole('alert')).toHaveTextContent(/This installation already has data\./);
   expect(screen.queryByText(/Backup restored/)).toBeNull();
   await press('Habits');
-  expect(screen.getByRole('header', { name: 'Week review' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Weekly review' })).toBeOnTheScreen();
   expect(localCheckIns.load).toHaveBeenCalledTimes(loads);
 });
 
@@ -2810,13 +3669,14 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   const user = userEvent.setup();
   const press = async (name: string) => user.press(screen.getByRole('button', { name }));
 
-  expect(await screen.findByRole('button', { name: 'Stretch history' })).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Draw history' })).toBeNull();
+  expect(await screen.findByRole('checkbox', { name: /^Stretch,/ })).toBeOnTheScreen();
+  expect(screen.queryByRole('checkbox', { name: /^Draw,/ })).toBeNull();
   await press('Money');
-  expect(await screen.findByText('Net ฿0')).toBeOnTheScreen();
+  expect(await screen.findByText('No transactions')).toBeOnTheScreen();
+  await press('Overview');
   expect(await screen.findByText('No monthly limit set')).toBeOnTheScreen();
   await press('Nutrition');
-  expect(await screen.findByText('No meals logged for this day.')).toBeOnTheScreen();
+  expect(await screen.findByText('No food logged')).toBeOnTheScreen();
   expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
   await press('More');
   await press('Notes');
@@ -2826,7 +3686,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(await screen.findByRole('radio', { name: 'Good' })).not.toBeChecked();
   await press('Planner');
   await user.press(plannerDateButton('2026-12-31'));
-  expect(await screen.findByText('No tasks scheduled')).toBeOnTheScreen();
+  expect(await screen.findByText('No tasks planned')).toBeOnTheScreen();
   await press('All tasks');
   expect(screen).toHavePathname('/planner/all-tasks');
   expect(await screen.findByText('No tasks yet')).toBeOnTheScreen();
@@ -2860,7 +3720,7 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(screen).toHavePathname('/backup');
 
   await press('Habits');
-  expect(await screen.findByRole('button', { name: 'Draw history' })).toBeOnTheScreen();
+  expect(await screen.findByRole('checkbox', { name: /^Draw,.*Done$/ })).toBeChecked();
   expect(screen.getByRole('checkbox', { name: /Draw,.*Done/ })).toBeChecked();
   await press('Planner');
   expect(screen).toHavePathname('/planner/all-tasks');
@@ -2871,23 +3731,68 @@ test.each(appThemes)('reloads every mounted core screen after restoring a backup
   expect(await screen.findByRole('button', { name: '15:00 Drawing class' })).toBeOnTheScreen();
   await press('More');
   await press('Notes');
-  expect(await screen.findByRole('button', { name: 'Edit Ink study' })).toBeOnTheScreen();
-  await press('Filter notes: All notes');
-  await user.press(screen.getByRole('radio', { name: 'Sketching' }));
-  expect(screen.getByRole('button', { name: 'Edit Ink study' })).toBeOnTheScreen();
+  expect(await screen.findByRole('button', { name: 'Open Ink study' })).toBeOnTheScreen();
+  await press('Folders');
+  await press('Sketching');
+  expect(screen.getByRole('button', { name: 'Open Ink study' })).toBeOnTheScreen();
   await press('More');
   await press('Reflection');
   expect(await screen.findByText('Restored evening reflection')).toBeOnTheScreen();
   expect(screen.getByRole('radio', { name: 'Good' })).toBeChecked();
   await press('Money');
-  expect(await screen.findByText('Net −฿99.5')).toBeOnTheScreen();
+  expect(await within(screen.getByLabelText('Period totals')).findByText('−฿99.5')).toBeOnTheScreen();
   expect(await screen.findByText('฿150.5 remaining')).toBeOnTheScreen();
+  await press('Categories');
   expect(screen.getByRole('button', { name: 'Stationery, ฿99.5' })).toBeOnTheScreen();
   await press('Nutrition');
   expect(await screen.findByRole('button', { name: 'Meal details, Training lunch' })).toBeOnTheScreen();
   expect(screen.getByText('Lifting logged in Habits')).toBeOnTheScreen();
   expect(screen.getByRole('radio', { name: 'Weights' })).toBeChecked();
   expect(screen.getByText('of 145 g')).toBeOnTheScreen();
-  await press('Log food');
+  await press('Add food');
   expect(await screen.findByRole('button', { name: 'Add Training lunch' })).toBeOnTheScreen();
+});
+test('reviews a Thai recipe, changes rice weight and logs once without creating a favorite', async () => {
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Add food');
+  await press('Browse Thai foods');
+  await fireEvent.changeText(screen.getByLabelText('Find Thai food'), 'กระเพราหมู');
+  await press('ข้าวกะเพราหมูสับ, Pork basil rice');
+  await press('Adjust ข้าวสวย, 150 g');
+  await fireEvent.changeText(screen.getByLabelText('Ingredient grams'), '0');
+  await press('Update weight');
+  expect(screen.getByRole('alert')).toHaveTextContent(/greater than zero/);
+  await fireEvent.changeText(screen.getByLabelText('Ingredient grams'), '120');
+  await press('Update weight');
+  expect(mockMealRows.size).toBe(0);
+  await press('Log once');
+  expect([...mockMealRows.values()][0].parts?.[0].grams).toBe(120);
+  expect(mockMealFavorites.size).toBe(0);
+});
+
+test('Thai ingredient search preserves the recipe and scales each portion once', async () => {
+  const log = jest.mocked(localNutrition.log);
+  log.mockClear();
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string | RegExp) => user.press(await screen.findByRole('button', { name }));
+  await press('Add food');
+  await press('Build from ingredients');
+  await fireEvent.changeText(screen.getByLabelText('Recipe name'), 'Keng smoothie');
+  for (const [query, grams] of [['เนยถั่ว', '50'], ['Frozen strawberries', '100']]) {
+    await press('Search ingredients');
+    await fireEvent.changeText(screen.getByLabelText('Find Thai food'), query);
+    await press(new RegExp(query));
+    await fireEvent.changeText(screen.getByLabelText('Portion (g)'), grams);
+    await press('Add to recipe');
+  }
+  await press('Search ingredients');
+  await press('Cancel');
+  expect(screen.getByLabelText('Recipe name')).toHaveDisplayValue('Keng smoothie');
+  expect(screen.getByText('Total 334 kcal')).toBeOnTheScreen();
+  expect(log).not.toHaveBeenCalled();
+  await press('Save favorite and log');
+  expect(log).toHaveBeenCalledTimes(1);
 });

@@ -390,7 +390,8 @@ test('restores USDA provenance on edited meals and their independent favorites',
   const original = catalogMeal(food, 16);
   await source.nutrition.log('sourced-food', firstDay, original, true);
   const edited = { ...original, name: 'Fish sauce for dinner', source: { ...original.source, edited: true } };
-  await source.nutrition.updateLog('sourced-food', firstDay, edited);
+  const [captured] = await source.nutrition.listMeals(firstDay);
+  await source.nutrition.updateLog('sourced-food', firstDay, edited, captured);
   const json = await source.exportJson();
   const directory = fixtureDirectory(t);
   const target = fixture(t, directory);
@@ -485,7 +486,7 @@ test('restores stored calendar dates across time zones on an unopened installati
   const source = fixture(t);
   await source.exportJson();
   // This date exists in the calendar but did not occur locally in Pacific/Apia.
-  source.plannerDb.db.exec("INSERT INTO planner_appointments VALUES ('old', 'Past event', '2011-12-30', '14:00')");
+  source.plannerDb.db.exec("INSERT INTO planner_appointments (id, title, date_key, time) VALUES ('old', 'Past event', '2011-12-30', '14:00')");
   const backup = await source.exportJson();
   const target = fixture(t, fixtureDirectory(t));
   const originalZone = process.env.TZ;
@@ -899,6 +900,59 @@ test('an exact dashboard Money entry syncs into mobile storage and survives a ba
   await restored.restoreJson(await device.exportJson());
   assert.deepEqual(await restored.money.list('2026-12-29'), [desktopDraft]);
   assert.deepEqual(await restored.money.readMonthlyBudget('2026-12'), { limit: 250_001, spent: 1307 });
+});
+
+test('optional appointment ends survive backup and gated Planner sync alongside start-only events', async (t) => {
+  const source = fixture(t, fixtureDirectory(t));
+  const synced = fixture(t, fixtureDirectory(t));
+  const restored = fixture(t, fixtureDirectory(t));
+  const remote = mockSyncRemote();
+  const timed = { title: 'Dental checkup', dateKey: firstDay, time: '10:30', endTime: '11:00' };
+  const legacy = { title: 'Book pickup', dateKey: firstDay, time: '16:00' };
+  await source.appointments.save('timed', timed, true);
+  await source.appointments.save('legacy', legacy, true);
+  const json = await source.exportJson();
+  assert.equal(JSON.parse(json).version, 10);
+  assert.deepEqual(JSON.parse(json).planner.appointments, [
+    { id: 'legacy', title: legacy.title, date_key: firstDay, time: legacy.time },
+    { id: 'timed', title: timed.title, date_key: firstDay, time: timed.time, end_time: timed.endTime },
+  ]);
+  for (const end of [null, '10:00', '25:00', 1100]) {
+    const bad = JSON.parse(json);
+    bad.planner.appointments[1].end_time = end;
+    await assert.rejects(restored.restoreJson(JSON.stringify(bad)), /appointment/);
+  }
+  const wronglyVersioned = { ...JSON.parse(json), version: 9 };
+  await assert.rejects(restored.restoreJson(JSON.stringify(wronglyVersioned)), /appointment/);
+  await restored.restoreJson(json);
+  assert.deepEqual(await restored.appointments.list(firstDay), [{ id: 'timed', ...timed }, { id: 'legacy', ...legacy }]);
+
+  await assert.rejects(source.sync.sync(remote, () => {}), /enabled connection/);
+  await source.sync.setEnabled(remote, true);
+  await source.sync.sync(remote, () => {});
+  const plannerPayload = JSON.parse(remote.sections.get('planner').payload);
+  assert.deepEqual(plannerPayload.appointments, { version: 1, rows: JSON.parse(json).planner.appointments });
+  await synced.sync.setEnabled(remote, true);
+  await synced.sync.sync(remote, (areas) => assert.deepEqual(areas, ['planner']));
+  assert.equal(await synced.exportJson(), json);
+
+  await source.reflections.saveMood(firstDay, 'good');
+  await source.sync.sync(remote, () => {});
+  await synced.sync.sync(remote, (areas) => assert.deepEqual(areas, ['reflections']));
+  assert.equal((await synced.appointments.list(firstDay))[0].endTime, '11:00');
+  assert.equal(remote.sections.get('planner').revision, 1);
+
+  await source.appointments.save('timed', { ...timed, endTime: '' }, false);
+  await source.sync.sync(remote, () => {});
+  assert.equal(JSON.parse(await source.exportJson()).version, 9);
+  assert.equal(remote.sections.get('planner').payload, JSON.stringify({
+    tasks: [], taskOccurrences: [], appointments: [
+      { id: 'legacy', title: legacy.title, date_key: firstDay, time: legacy.time },
+      { id: 'timed', title: timed.title, date_key: firstDay, time: timed.time },
+    ],
+  }));
+  await synced.sync.sync(remote, (areas) => assert.deepEqual(areas, ['planner']));
+  assert.equal((await synced.appointments.list(firstDay))[0].endTime, undefined);
 });
 
 test('private sync starts disabled, retains an uncertain upload across reopen, and syncs only changed sections', async (t) => {

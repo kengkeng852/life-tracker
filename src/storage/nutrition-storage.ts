@@ -9,6 +9,7 @@ import { newPlannerId, preparePlannerTable, type PlannerDatabase } from './plann
 type StoredMeal = { id: string; meal: string };
 export type LiftingPlan = { id: string; dateKey: string };
 export class NutritionNameConflictError extends RangeError {}
+export class NutritionEntryChangedError extends RangeError {}
 
 function readMeals(rows: StoredMeal[]): MealEntry[] {
   return rows.map(({ id, meal }) => ({ ...(JSON.parse(meal) as Meal), id }));
@@ -66,6 +67,11 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>, {
 
   let targetsReady: Promise<void> | undefined;
   let targetCutoff: string | undefined;
+  const mealSnapshots = new WeakMap<MealEntry, string>();
+
+  function mealSnapshot(expected: MealEntry) {
+    return mealSnapshots.get(expected) ?? JSON.stringify(normalizeMeal(expected));
+  }
 
   function prepareTargets() {
     targetCutoff ??= today();
@@ -121,8 +127,11 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>, {
     readPlanning,
     async newId() { return newPlannerId(await database()); },
     async listMeals(dateKey: string) {
-      return readMeals(await (await database()).getAllAsync<StoredMeal>(
-        'SELECT id, meal FROM meal_logs WHERE date_key = ? ORDER BY rowid DESC', dateKey));
+      const rows = await (await database()).getAllAsync<StoredMeal>(
+        'SELECT id, meal FROM meal_logs WHERE date_key = ? ORDER BY rowid DESC', dateKey);
+      const meals = readMeals(rows);
+      meals.forEach((entry, index) => mealSnapshots.set(entry, rows[index].meal));
+      return meals;
     },
     async listFavorites() {
       return readMeals(await (await database()).getAllAsync<StoredMeal>(
@@ -199,14 +208,29 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>, {
         throw new NutritionNameConflictError('A favorite with that name already exists.');
       }
     },
-    async updateLog(id: string, dateKey: string, meal: Meal) {
-      const values = normalizeMeal(meal);
-      const { changes } = await (await database()).runAsync(
-        "UPDATE meal_logs SET meal = ? WHERE id = ? ->> '$' AND date_key = ?", JSON.stringify(values), JSON.stringify(id), dateKey);
-      if (changes === 0) throw new RangeError('This meal entry is unavailable.');
+    async updateLog(id: string, dateKey: string, meal: Meal, expected: MealEntry) {
+      const values = JSON.stringify(normalizeMeal(meal));
+      const db = await database();
+      const key = JSON.stringify(id);
+      const { changes } = await db.runAsync(
+        "UPDATE meal_logs SET meal = ? WHERE id = ? ->> '$' AND date_key = ? AND meal = ?",
+        values, key, dateKey, mealSnapshot(expected));
+      if (changes > 0) return;
+      const [current] = await db.getAllAsync<{ meal: string }>(
+        "SELECT meal FROM meal_logs WHERE id = ? ->> '$' AND date_key = ?", key, dateKey);
+      if (current?.meal === values) return;
+      throw new NutritionEntryChangedError(current ? 'This entry changed. Reopen it to see the latest values.' : 'This meal entry is unavailable.');
     },
-    async removeLog(id: string, dateKey: string) {
-      await (await database()).runAsync("DELETE FROM meal_logs WHERE id = ? ->> '$' AND date_key = ?", JSON.stringify(id), dateKey);
+    async removeLog(id: string, dateKey: string, expected: MealEntry) {
+      const db = await database();
+      const key = JSON.stringify(id);
+      const { changes } = await db.runAsync(
+        "DELETE FROM meal_logs WHERE id = ? ->> '$' AND date_key = ? AND meal = ?",
+        key, dateKey, mealSnapshot(expected));
+      if (changes === 0 && (await db.getAllAsync(
+        "SELECT 1 FROM meal_logs WHERE id = ? ->> '$' AND date_key = ?", key, dateKey)).length) {
+        throw new NutritionEntryChangedError('This entry changed. Reopen it to see the latest values.');
+      }
     },
   };
 }

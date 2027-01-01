@@ -99,3 +99,22 @@ test('deletes only the selected event and survives a retry and SQLite reopen', a
   assert.deepEqual((await reopened.list(separateDay.dateKey)).map((row) => ({ ...row })), [{ id: 'another-day', ...separateDay }]);
   assert.equal((await createTaskStorage(open).list(destination))[0].title, 'Pack insurance card');
 });
+
+test('keeps legacy starts and preserves an optional end when moving or reopening an event', async (t) => {
+  const open = appointmentDatabase(t);
+  const db = await open();
+  await db.execAsync(`
+    CREATE TABLE planner_appointments (id TEXT PRIMARY KEY, title TEXT, date_key TEXT, time TEXT);
+    INSERT INTO planner_appointments VALUES ('legacy', 'Meet', '2026-12-31', '09:30');
+  `);
+  const store = createAppointmentStorage(open);
+  const [legacy] = await store.list('2026-12-31');
+  assert.deepEqual({ ...legacy }, { id: 'legacy', title: 'Meet', dateKey: '2026-12-31', time: '09:30' });
+  const moved = { ...legacy, dateKey: '2027-01-01', endTime: '10:15' };
+  await assert.rejects(store.save(legacy.id, { ...moved, endTime: '09:15' }, false), RangeError);
+  await store.save(legacy.id, moved, false);
+  const reopened = createAppointmentStorage(open);
+  assert.deepEqual((await reopened.list('2027-01-01')).map((row) => ({ ...row })), [moved]);
+  await reopened.save(legacy.id, { ...moved, endTime: '' }, false);
+  assert.equal((await reopened.list('2027-01-01'))[0].endTime, undefined);
+});

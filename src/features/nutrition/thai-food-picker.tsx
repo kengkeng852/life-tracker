@@ -4,9 +4,9 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { palettes } from '../../theme/palette';
 import { foodSourceUrl, type FoodSource } from './food-source';
-import { readDecimal } from './meal';
+import { readDecimal, type RecipePart } from './meal';
 import { Action } from './nutrition-action';
-import { catalogMeal, findThaiFoods, type CatalogFood, type CatalogMeal } from './thai-foods';
+import { catalogMeal, findThaiFoods, findThaiRecipes, recipeParts, type CatalogFood, type CatalogMeal } from './thai-foods';
 
 type Colors = typeof palettes.ink;
 
@@ -23,8 +23,15 @@ export function FoodSourceNote({ fdcId, source, colors }: { fdcId: number; sourc
   </View>;
 }
 
-export function ThaiFoodPicker({ colors, onReview }: { colors: Colors; onReview: (meal: CatalogMeal) => void }) {
+export function ThaiFoodPicker({ colors, onReview, forRecipe, onRecipe }: {
+  onRecipe?: (name: string, parts: RecipePart[]) => void;
+  colors: Colors;
+  onReview: (meal: CatalogMeal, food: CatalogFood) => void;
+  forRecipe?: boolean;
+}) {
   const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(16);
+  const [recipeLimit, setRecipeLimit] = useState(5);
   const [food, setFood] = useState<CatalogFood | null>(null);
   const [grams, setGrams] = useState('');
   const [error, setError] = useState('');
@@ -37,7 +44,7 @@ export function ThaiFoodPicker({ colors, onReview }: { colors: Colors; onReview:
 
   function reviewPortion(selected: CatalogFood) {
     try {
-      onReview(catalogMeal(selected, readDecimal(grams)));
+      onReview(catalogMeal(selected, readDecimal(grams)), selected);
     } catch (failure) {
       if (failure instanceof RangeError) setError(failure.message);
     }
@@ -54,22 +61,36 @@ export function ThaiFoodPicker({ colors, onReview }: { colors: Colors; onReview:
     <TextInput accessibilityLabel="Portion (g)" value={grams} keyboardType="decimal-pad"
       onChangeText={(value) => { setGrams(value); setError(''); }} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
     {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
-    <Action colors={colors} disabled={false} label="Review totals" primary onPress={() => reviewPortion(food)} />
+    <Action colors={colors} disabled={false} label={forRecipe ? 'Add to recipe' : 'Review totals'} primary onPress={() => reviewPortion(food)} />
     <Action colors={colors} disabled={false} label="Back to Thai foods" onPress={() => setFood(null)} />
   </>;
 
   const results = findThaiFoods(query);
+  const dishes = onRecipe ? findThaiRecipes(query) : [];
   return <>
     <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Thai foods</Text>
-    <Text style={{ color: colors.muted }}>Thai dishes and ingredients from USDA FoodData Central</Text>
+    <Text style={{ color: colors.muted }}>Search foods and ingredients by Thai or English name.</Text>
     <TextInput accessibilityLabel="Find Thai food" placeholder="Search in Thai or English" placeholderTextColor={colors.muted}
-      value={query} onChangeText={setQuery} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
-    {results.length === 0 && <Text style={{ color: colors.muted }}>No matching Thai foods.</Text>}
-    {results.map((item) => <Pressable key={item.fdcId} accessibilityRole="button" accessibilityLabel={`${item.name}, ${item.thaiName}`}
+      value={query} onChangeText={value => { setQuery(value); setLimit(16); setRecipeLimit(5); }}
+      style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+    {dishes.length > 0 && <>
+      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Thai recipes · estimates</Text>
+      {dishes.slice(0, recipeLimit).map(dish => <Pressable key={dish.thaiName} accessibilityRole="button"
+        accessibilityLabel={`${dish.thaiName}, ${dish.name}`} style={[styles.result, { borderColor: colors.border }]}
+        onPress={() => onRecipe?.(dish.thaiName, recipeParts(dish))}>
+        <Text style={{ color: colors.text }}>{dish.thaiName}</Text>
+        <Text style={{ color: colors.muted }}>{dish.name}</Text>
+      </Pressable>)}
+      {dishes.length > recipeLimit && <Action colors={colors} disabled={false} label="More recipes" onPress={() => setRecipeLimit(n => n + 12)} />}
+    </>}
+    {results.length === 0 && dishes.length === 0 && <Text style={{ color: colors.muted }}>No matching Thai foods.</Text>}
+    {results.length > 0 && <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>USDA foods · {results.length}</Text>}
+    {results.slice(0, limit).map((item) => <Pressable key={item.fdcId} accessibilityRole="button" accessibilityLabel={`${item.name}, ${item.thaiName}`}
       onPress={() => chooseFood(item)} style={[styles.result, { borderColor: colors.border }]}>
       <Text style={{ color: colors.text }}>{item.name}</Text>
       <Text style={{ color: colors.muted }}>{item.thaiName}</Text>
     </Pressable>)}
+    {results.length > limit && <Action colors={colors} disabled={false} label="More foods" onPress={() => setLimit(n => n + 20)} />}
   </>;
 }
 
