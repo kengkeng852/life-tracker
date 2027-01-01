@@ -97,7 +97,7 @@ export function PrivateSyncSettings({ disabled, onBusyChange }: {
   const input = [styles.input, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }];
 
   return (
-    <View style={styles.section}>
+    <View style={[styles.section, styles.syncSection, { borderColor: colors.border }]}>
       <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Private cloud sync</Text>
       <Text style={body}>Sync Habits, Planner, Nutrition, Money, Notes, and Reflection with your private owner account. Tap Sync now whenever you want to exchange changes.</Text>
       {!session ? (
@@ -201,7 +201,8 @@ export function PrivateSyncSettings({ disabled, onBusyChange }: {
 
 const styles = StyleSheet.create({
   section: { gap: 8 },
-  heading: { fontSize: 20, fontWeight: '600' },
+  syncSection: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12 },
+  heading: { fontSize: 20, fontWeight: '700' },
   body: { fontSize: 16, lineHeight: 23 },
   input: { minHeight: 44, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, fontSize: 16 },
   action: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', borderRadius: 8,

@@ -98,8 +98,8 @@ export default function RootLayout() {
           <SafeAreaView edges={['top', 'left', 'right']} style={[styles.safeArea, { backgroundColor: colors.background }]}
             accessibilityElementsHidden={moreOpen || syncBlocking}
             importantForAccessibility={moreOpen || syncBlocking ? 'no-hide-descendants' : 'auto'}
-            pointerEvents={syncBlocking ? 'none' : 'auto'}
-            {...(syncBlocking ? {} : moreSwipe.panHandlers)}>
+            pointerEvents={moreOpen || syncBlocking ? 'none' : 'auto'}
+            {...(moreOpen || syncBlocking ? {} : moreSwipe.panHandlers)}>
             <StatusBar style={dark ? 'light' : 'dark'} />
             <Tabs tabBar={(props) => (
               <View style={[styles.tabBar, { backgroundColor: colors.background, borderColor: colors.border }]}>
@@ -111,6 +111,8 @@ export default function RootLayout() {
                     paddingBottom: props.insets.bottom,
                     backgroundColor: pressed ? colors.currentDay : colors.background,
                   }]}>
+                  <View pointerEvents="none" style={[styles.moreOutline,
+                    { borderColor: colors.muted, bottom: props.insets.bottom + 4 }]} />
                   <TabCaption label="More" color={notesActive ? colors.text : colors.muted} focused={notesActive} />
                 </Pressable>
               </View>
@@ -136,7 +138,7 @@ export default function RootLayout() {
             </Tabs>
           </SafeAreaView>
         </WeekReviewContext.Provider>
-        {moreOpen && <MoreDrawer colors={colors} onClose={() => setMoreOpen(false)} onOpenWeekReview={openWeekReview} />}
+        {moreOpen && <MoreDrawer colors={colors} pathname={pathname} onClose={() => setMoreOpen(false)} onOpenWeekReview={openWeekReview} />}
         {syncBlocking && (
           <Modal presentationStyle="fullScreen" onRequestClose={() => {}} testID="private-sync-progress">
             <View accessibilityViewIsModal style={[styles.syncProgress, { backgroundColor: colors.background }]}>
@@ -158,6 +160,7 @@ const styles = StyleSheet.create({
   mainTabs: { flex: 4 },
   nativeTabBar: { borderTopWidth: 0, elevation: 0 },
   moreTab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  moreOutline: { position: 'absolute', top: 4, left: 4, right: 4, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12 },
   hiddenIcon: { display: 'none' },
   // The below-icon button starts its children at the top. Center the caption in the space it fills.
   tabCaption: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', alignSelf: 'stretch', gap: 5 },
