@@ -384,7 +384,9 @@ test('centers all five tab captions, including More, without changing the select
 
   await user.press(tab('More'));
   expect(screen.getByRole('header', { name: 'More' })).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Money' })).toBeNull();
+  expect(tab('Money')).toBeSelected();
+  expect(within(tab('Money')).queryByTestId('active-tab-indicator')).toBeNull();
+  expect(screen.queryByTestId('active-tab-indicator')).toBeNull();
   await user.press(tab('Close More'));
   expect(screen).toHavePathname('/money');
   expect(tab('Money')).toBeSelected();
@@ -1972,6 +1974,100 @@ test('edits, moves and confirms deletion of Money transactions while preserving 
   expect([...mockMoneyEntries.keys()]).toEqual(['food-1', 'food-2', 'salary']);
   await press('Later');
   expect(await screen.findByText('Net −฿80.00')).toBeOnTheScreen();
+});
+
+test.each(appThemes)('shows the More destinations and returns to the same Planner date in $name', async ({ scheme, palette }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner?date=2026-12-30' });
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+  const selectedDate = plannerDateButton('2026-12-30');
+  const requests = jest.mocked(localAppointments.list).mock.calls.length;
+  expect(selectedDate).toBeSelected();
+
+  await press('More');
+  const panel = screen.getByTestId('more-drawer-panel');
+  expect(panel.props.accessibilityViewIsModal).toBe(true);
+  expect(panel).toHaveStyle({ backgroundColor: palette.background, width: '78%' });
+  expect(screen.queryByRole('header', { name: 'Wednesday' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+  const drawer = within(panel);
+  const row = (name: string) => drawer.getByRole('button', { name });
+  expect(drawer.getAllByRole('button')).toEqual([
+    'Close More', 'Habits', 'Planner', 'Nutrition', 'Money', 'Notes', 'Reflection', 'Backup', 'Week review', 'Return to Planner',
+  ].map(row));
+  expect(row('Planner')).toBeSelected();
+  expect(within(row('Planner')).getByText('Planner')).toHaveStyle({ fontWeight: '700' });
+  expect(drawer.getAllByRole('button', { selected: true })).toEqual([row('Planner')]);
+  expect(screen).toHavePathnameWithParams('/planner?date=2026-12-30');
+  await press('Return to Planner');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  expect(screen).toHavePathnameWithParams('/planner?date=2026-12-30');
+  expect(plannerDateButton('2026-12-30')).toBeSelected();
+  expect(jest.mocked(localAppointments.list).mock.calls).toHaveLength(requests);
+
+  for (const [name, pathname] of [['Habits', '/'], ['Nutrition', '/nutrition'], ['Money', '/money'], ['Planner', '/planner']]) {
+    await press('More');
+    await press(name);
+    expect(screen).toHavePathname(pathname);
+    await press('More');
+    expect(screen.getByRole('button', { name })).toBeSelected();
+    await press(`Return to ${name}`);
+  }
+});
+
+test('keeps More actions reachable with large text and preserves the selected Planner child', async () => {
+  jest.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 320, height: 640, scale: 2, fontScale: 1.8 });
+  jest.useFakeTimers({ now: new Date(2026, 11, 31, 12) });
+  await renderRouter('./src/app', { initialUrl: '/planner/calendar?date=2027-01-01' });
+  const user = userEvent.setup();
+  const press = (name: string) => user.press(screen.getByRole('button', { name }));
+
+  await press('More');
+  const panel = screen.getByTestId('more-drawer-panel');
+  expect(panel).toHaveStyle({ width: '87%' });
+  const drawer = within(panel);
+  expect(drawer.getByText('Nutrition').props.numberOfLines).toBeUndefined();
+  expect(drawer.getByText('‹ Return to Planner').props.numberOfLines).toBeUndefined();
+  expect(drawer.getByRole('button', { name: 'Close More' })).toBeEnabled();
+  expect(drawer.getByRole('button', { name: 'Planner' })).toBeSelected();
+  await press('Planner');
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  expect(screen).toHavePathnameWithParams('/planner/calendar?date=2027-01-01');
+  expect(plannerDateButton('2027-01-01')).toBeSelected();
+
+  await press('More');
+  await press('Return to Planner');
+  expect(screen).toHavePathnameWithParams('/planner/calendar?date=2027-01-01');
+  await press('Back');
+  expect(screen).toHavePathnameWithParams('/planner?date=2027-01-01');
+});
+
+test('opens More from a deliberate Planner edge swipe and returns without leaving the current date', async () => {
+  const panResponder = jest.spyOn(ReactNative.PanResponder, 'create');
+  await renderRouter('./src/app', { initialUrl: '/planner?date=2026-12-30' });
+  const user = userEvent.setup();
+  const config = panResponder.mock.calls.at(-1)?.[0];
+  if (!config) throw new Error('Missing the More gesture responder');
+  const swipe = (startX: number, distance: number, vertical = 0) => {
+    const event = (pageX: number, pageY: number) => ({
+      nativeEvent: { pageX, pageY, touches: [{ pageX, pageY }] },
+    } as unknown as ReactNative.GestureResponderEvent);
+    const gestureState = {} as ReactNative.PanResponderGestureState;
+    config.onStartShouldSetPanResponderCapture?.(event(startX, 160), gestureState);
+    const end = event(startX + distance, 160 + vertical);
+    if (config.onMoveShouldSetPanResponderCapture?.(end, gestureState)) config.onPanResponderRelease?.(end, gestureState);
+  };
+
+  await act(async () => { swipe(22, 110); swipe(40, 75); swipe(40, 110, 35); });
+  expect(screen.queryByRole('header', { name: 'More' })).toBeNull();
+  await act(async () => { swipe(40, 76); });
+  expect(screen.getByRole('button', { name: 'Planner' })).toBeSelected();
+  await user.press(screen.getByRole('button', { name: 'Return to Planner' }));
+  expect(screen).toHavePathnameWithParams('/planner?date=2026-12-30');
+  expect(plannerDateButton('2026-12-30')).toBeSelected();
 });
 
 test('opens and dismisses More and returns to the selected week for its review', async () => {

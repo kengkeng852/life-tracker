@@ -116,13 +116,13 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Backup</Text>
       {Platform.OS === 'ios' ? (
         <>
-          <View style={styles.section}>
+          <View style={[styles.section, { borderColor: colors.border }]}>
             <Text style={[styles.body, { color: colors.muted }]}>
               Export Habits, Planner, Nutrition, Money, Notes, and Reflection data as a JSON file. Choose Save to Files in the share sheet.
             </Text>
             {action('Export backup', 'Preparing backup…', 'export')}
           </View>
-          <View style={styles.section}>
+          <View style={[styles.section, { borderColor: colors.border }]}>
             <Text style={[styles.body, { color: colors.muted }]}>
               Restore a backup from Files on a clean installation before adding data.
             </Text>
@@ -146,7 +146,7 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
 const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 24, gap: 20 },
   title: { fontSize: 30, fontWeight: '700' },
-  section: { gap: 8 },
+  section: { gap: 8, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12 },
   body: { fontSize: 16, lineHeight: 23 },
   action: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 8 },

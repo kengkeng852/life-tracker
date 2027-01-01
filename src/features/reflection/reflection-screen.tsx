@@ -223,7 +223,7 @@ export function ReflectionScreen() {
                   accessibilityState={{ checked, disabled: busy || moodChangePending }} disabled={busy || moodChangePending}
                   onPress={() => void save({ kind: 'mood', mood: option })}
                   style={({ pressed }) => [styles.mood, {
-                    borderColor: colors.border, backgroundColor: pressed || checked ? colors.currentDay : colors.surface,
+                    borderColor: colors.border, backgroundColor: pressed || checked ? colors.currentDay : colors.background,
                   }]}>
                   <Text style={[styles.moodLabel, { color: colors.text, fontWeight: checked ? '700' : '500' }]}>{moodLabels[option]}</Text>
                   {checked && <Text accessible={false} aria-hidden style={{ color: colors.text }}>✓</Text>}
@@ -274,8 +274,8 @@ const styles = StyleSheet.create({
   section: { fontSize: 20, fontWeight: '700', marginBottom: 8 },
   moods: { borderTopWidth: StyleSheet.hairlineWidth, marginBottom: 8 },
   mood: {
-    minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8,
+    minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 4, paddingVertical: 8,
   },
   moodLabel: { fontSize: 16, flexShrink: 1 },
   status: { gap: 8 },
