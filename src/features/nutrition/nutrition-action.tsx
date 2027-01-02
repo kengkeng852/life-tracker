@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
 
+import { actionFeedback, controls, typography } from '../../theme/foundations';
 import { palettes } from '../../theme/palette';
 
 export function Action({ label, onPress, primary = false, disabled, colors, variant = 'button', accessibilityLabel, busy = false }: {
@@ -13,20 +14,22 @@ export function Action({ label, onPress, primary = false, disabled, colors, vari
   busy?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ busy, disabled }} disabled={disabled} onPress={onPress}
-    style={[
+    style={({ pressed }) => [
       nutritionActionStyle,
       variant === 'quiet' && styles.quiet,
       primary && styles.primary,
-      { backgroundColor: primary ? colors.text : 'transparent', borderColor: colors.border, opacity: disabled ? 0.5 : 1 },
+      { backgroundColor: primary ? colors.text : 'transparent', borderColor: colors.border },
+      actionFeedback(pressed, disabled),
     ]}>
-    <Text style={{ color: primary ? colors.background : colors.text, fontWeight: primary ? '600' : '500', textAlign: 'center' }}>{label}</Text>
+    <Text style={[styles.label, primary && typography.primary, { color: primary ? colors.background : colors.text }]}>{label}</Text>
   </Pressable>;
 }
 
 const styles = StyleSheet.create({
-  action: { minHeight: 44, flexShrink: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12, borderWidth: 1, borderRadius: 10 },
-  quiet: { minWidth: 44, paddingHorizontal: 6, borderWidth: 0 },
-  primary: { minHeight: 52, borderWidth: 0 },
+  action: { ...controls.target, flexShrink: 1, alignItems: 'center', paddingHorizontal: 12, borderWidth: 1, borderRadius: 10 },
+  label: { fontWeight: '500', textAlign: 'center' },
+  quiet: { paddingHorizontal: 6, borderWidth: 0 },
+  primary: { ...controls.primary, borderWidth: 0 },
 });
 
 export const nutritionActionStyle = styles.action;

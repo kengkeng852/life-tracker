@@ -1,3 +1,4 @@
+import { controls, layout, typography } from '../../theme/foundations';
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -110,14 +111,14 @@ const styles = StyleSheet.create({
   backdrop: { backgroundColor: 'rgba(0, 0, 0, 0.44)' },
   drawer: { maxWidth: maxDrawerWidth },
   safeArea: { flex: 1 },
-  content: { paddingHorizontal: 20, paddingBottom: 20 },
+  content: { paddingHorizontal: layout.pageInset, paddingBottom: 20 },
   titleRow: {
     flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
-    columnGap: 8, paddingHorizontal: 20, paddingTop: 6, paddingBottom: 34,
+    columnGap: 8, paddingHorizontal: layout.pageInset, paddingTop: 6, paddingBottom: 34,
   },
-  title: { fontSize: 30, fontWeight: '700', flexShrink: 1 },
+  title: { ...typography.title, flexShrink: 1 },
   close: {
-    minHeight: 44, minWidth: 44, maxWidth: '100%', justifyContent: 'center',
+    ...controls.target, maxWidth: '100%',
     alignItems: 'center', borderRadius: 8, paddingHorizontal: 6, marginLeft: 'auto',
   },
   actionLabel: { fontSize: 17 },
@@ -129,5 +130,5 @@ const styles = StyleSheet.create({
   secondaryDestination: { minHeight: 48 },
   secondaryLabel: { fontSize: 16 },
   chevron: { fontSize: 20, textAlign: 'center', minWidth: 16 },
-  returnAction: { minHeight: 44, justifyContent: 'center', marginTop: 40, borderRadius: 8, paddingHorizontal: 4, paddingVertical: 8 },
+  returnAction: { ...controls.target, marginTop: 40, borderRadius: 8, paddingHorizontal: 4, paddingVertical: 8 },
 });

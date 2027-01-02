@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
+import { layout, typography } from '../../theme/foundations';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { localAppointments } from '../../storage/local-appointments';
@@ -132,8 +133,8 @@ export default function PlannerScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 12, paddingBottom: 24 },
-  title: { fontSize: 30, fontWeight: '700', flexShrink: 1 },
+  content: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: layout.pageInset, paddingTop: 12, paddingBottom: 24 },
+  title: { ...typography.title, flexShrink: 1 },
   bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 4 },
   caption: { fontSize: 15, fontWeight: '600', flexShrink: 1 },
   schedule: { paddingTop: 14, borderBottomWidth: StyleSheet.hairlineWidth },

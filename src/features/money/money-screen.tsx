@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Pressable, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
+import { typography } from '../../theme/foundations';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { PlannerMonth } from '../planner/planner-calendar';
 import { useToday } from '../../dates/use-today';
@@ -689,7 +690,7 @@ const styles = StyleSheet.create({
   metrics: { flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', columnGap: 20, rowGap: 6 },
   chart: { flexDirection: 'row', alignItems: 'flex-end', marginVertical: 14 },
   column: { flex: 1, alignItems: 'center', gap: 6 },
-  title: { fontSize: 30, fontWeight: '700' },
+  title: typography.title,
   monthPicker: { minHeight: 44, alignSelf: 'center', alignItems: 'center', flexDirection: 'row', gap: 9, borderRadius: 22, paddingHorizontal: 18 },
   monthGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12, marginVertical: 24 },
   bar: { borderRadius: 4, height: 5 },

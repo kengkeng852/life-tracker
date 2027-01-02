@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
 
+import { actionFeedback, controls, layout, typography } from '../../theme/foundations';
 import type { palettes } from '../../theme/palette';
 
 export type NotesColors = typeof palettes.ink;
@@ -40,11 +41,11 @@ export function NotesButton({ children, colors, label, onPress, primary, muted, 
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled}
     onPress={onPress} style={({ pressed }) => [
       styles.button, primary && styles.primary,
-      primary && { backgroundColor: disabled ? colors.muted : colors.text },
-      !disabled && pressed && { opacity: 0.65 },
+      primary && { backgroundColor: colors.text },
+      actionFeedback(pressed, disabled),
     ]}>
-    <Text style={[styles.buttonText, (primary || !muted) && styles.bold, {
-      color: primary ? colors.background : muted || disabled ? colors.muted : colors.text,
+    <Text style={[styles.buttonText, primary ? typography.primary : !muted && styles.bold, {
+      color: primary ? colors.background : muted ? colors.muted : colors.text,
     }]}>{children}</Text>
   </Pressable>;
 }
@@ -86,21 +87,21 @@ export function NotesMessage({ colors, children, alert }: { colors: NotesColors;
 }
 
 export const notesStyles = StyleSheet.create({
-  content: { paddingHorizontal: 20, paddingBottom: 16, width: '100%', maxWidth: 640, alignSelf: 'center' },
+  content: { paddingHorizontal: layout.pageInset, paddingBottom: 16, width: '100%', maxWidth: 640, alignSelf: 'center' },
   line: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', columnGap: 10 },
   rule: { minHeight: 62, borderBottomWidth: StyleSheet.hairlineWidth },
 });
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  footer: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 8, paddingBottom: 24 },
+  footer: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: layout.pageInset, paddingTop: 8, paddingBottom: 24 },
   titleBlock: { marginBottom: 26 },
-  title: { fontSize: 30, fontWeight: '700', marginTop: 10 },
+  title: { ...typography.title, marginTop: 10 },
   left: { flexShrink: 1, paddingVertical: 8, fontSize: 15 },
-  button: { minHeight: 44, minWidth: 44, maxWidth: '100%', flexShrink: 1, justifyContent: 'center', paddingVertical: 6 },
+  button: { ...controls.target, maxWidth: '100%', flexShrink: 1, paddingVertical: 6 },
   buttonText: { fontSize: 16, textAlign: 'center' },
   bold: { fontWeight: '700' },
-  primary: { minHeight: 54, borderRadius: 14, alignItems: 'center', paddingHorizontal: 12 },
+  primary: { ...controls.primary, paddingHorizontal: 12 },
   rowText: { flexShrink: 1, fontSize: 16, paddingVertical: 8 },
   rowValue: { flexShrink: 1, fontSize: 16, paddingVertical: 8, textAlign: 'right' },
   heading: { fontSize: 20, fontWeight: '700', marginTop: 14, marginBottom: 18 },

@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
+import { layout, typography } from '../../theme/foundations';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { configuredNutritionPresets, localNutrition } from '../../storage/local-nutrition';
@@ -701,8 +702,8 @@ export function NutritionScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  screen: { flexGrow: 1, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 22, gap: 8 },
-  title: { fontSize: 30, fontWeight: '700', flexShrink: 1, marginBottom: 10 },
+  screen: { flexGrow: 1, paddingHorizontal: layout.pageInset, paddingTop: 12, paddingBottom: 22, gap: 8 },
+  title: { ...typography.title, flexShrink: 1, marginBottom: 10 },
   heading: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   spacer: { flexGrow: 1 },
   receipt: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12 },
@@ -718,5 +719,5 @@ const styles = StyleSheet.create({
   field: { gap: 5 },
   input: { minHeight: 44, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10 },
   toggle: { minHeight: 44, maxWidth: '100%', paddingHorizontal: 8, justifyContent: 'center' },
-  targetFooter: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 22 },
+  targetFooter: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: layout.pageInset, paddingTop: 12, paddingBottom: 22 },
 });

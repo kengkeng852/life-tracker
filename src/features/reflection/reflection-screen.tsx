@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
+import { controls, layout, typography } from '../../theme/foundations';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { localReflection } from '../../storage/local-reflection';
@@ -23,11 +24,11 @@ function ReflectionAction({ label, onPress, colors, disabled = false, primary = 
 }) {
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-      style={({ pressed }) => [styles.action, {
+      style={({ pressed }) => [styles.action, primary && controls.primary, {
         borderColor: colors.border, backgroundColor: primary ? colors.text : pressed ? colors.currentDay : colors.surface,
         opacity: disabled || (primary && pressed) ? 0.65 : 1,
       }]}>
-      <Text style={[styles.actionLabel, { color: primary ? colors.surface : colors.text }]}>{label}</Text>
+      <Text style={[styles.actionLabel, primary && typography.primary, { color: primary ? colors.surface : colors.text }]}>{label}</Text>
     </Pressable>
   );
 }
@@ -261,13 +262,13 @@ export function ReflectionScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 24 },
-  title: { fontSize: 30, fontWeight: '700', marginBottom: 20 },
+  content: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: layout.pageInset, paddingTop: 16, paddingBottom: 24 },
+  title: { ...typography.title, marginBottom: 20 },
   date: { fontSize: 17, fontWeight: '600', marginBottom: 8 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   dateActions: { marginBottom: 24 },
   action: {
-    minHeight: 44, minWidth: 44, alignSelf: 'flex-start', justifyContent: 'center',
+    ...controls.target, alignSelf: 'flex-start',
     borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8,
   },
   actionLabel: { fontSize: 15, fontWeight: '600' },

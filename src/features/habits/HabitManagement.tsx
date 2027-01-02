@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
+import { controls, layout, typography } from '../../theme/foundations';
 import { allWeekdays, type CheckIns, countHabitCheckIns, type Habit, habitScheduleFor, habitScheduleMask, localDateKey, weekFor } from './checkIns';
 import { type HabitDraft, type HabitLifecycleChange, habitNameLimit } from './habitChanges';
 import { formatQuantityAmount, parseQuantityAmount, quantityUnitLimit, type QuantityEntries } from './quantity';
@@ -284,7 +285,7 @@ function Action({ label, accessibilityLabel, colors, primary = false, centered =
         pressed && styles.pressed,
       ]}>
       <Text style={[
-        styles.actionLabel,
+        styles.actionLabel, primary && typography.primary,
         { color: disabled ? colors.muted : primary ? colors.background : colors.text },
       ]}>{label}</Text>
     </Pressable>
@@ -293,12 +294,12 @@ function Action({ label, accessibilityLabel, colors, primary = false, centered =
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 2, paddingBottom: 24, gap: 14 },
+  content: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: layout.pageInset, paddingTop: 2, paddingBottom: 24, gap: 14 },
   editorContent: { flexGrow: 1, paddingTop: 12 },
   editorFooter: { marginTop: 'auto', paddingTop: 24 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 14 },
   masthead: { minHeight: 44 },
-  title: { fontSize: 30, fontWeight: '700', marginBottom: 16 },
+  title: { ...typography.title, marginBottom: 16 },
   heading: { fontSize: 17, fontWeight: '700', marginTop: 16 },
   body: { fontSize: 16 },
   caption: { fontSize: 15, flexShrink: 1 },
@@ -306,11 +307,11 @@ const styles = StyleSheet.create({
   habitRow: { minHeight: 75, paddingVertical: 6 },
   habitName: { fontSize: 18, fontWeight: '600', marginBottom: 4 },
   name: { flexGrow: 1, flexShrink: 1, flexBasis: '55%' },
-  target: { minHeight: 44, minWidth: 44, maxWidth: '100%', justifyContent: 'center' },
+  target: { ...controls.target, maxWidth: '100%' },
   centered: { alignItems: 'center' },
-  primary: { minHeight: 52, alignItems: 'center', borderRadius: 13, paddingHorizontal: 18, paddingVertical: 7 },
+  primary: { ...controls.primary, paddingHorizontal: 18, paddingVertical: 7 },
   actionLabel: { fontSize: 16, fontWeight: '600' },
-  pressed: { opacity: 0.65 },
+  pressed: controls.pressed,
   divider: { borderTopWidth: StyleSheet.hairlineWidth },
   endDivider: { borderBottomWidth: StyleSheet.hairlineWidth },
   input: { minHeight: 58, paddingHorizontal: 16, paddingVertical: 8, fontSize: 18, borderRadius: 12 },
