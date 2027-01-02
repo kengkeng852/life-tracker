@@ -2,13 +2,14 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { BackHandler, SectionList, StyleSheet, Text, TextInput, useColorScheme, useWindowDimensions, View } from 'react-native';
 
+import { DayPicker } from '../../dates/day-picker';
 import { localDateKey } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { localNotes } from '../../storage/local-notes';
 import { palettes } from '../../theme/palette';
 import { useSyncEdit } from '../backup/restore-context';
 import { emptyNoteError, normalizeFolderName, NoteFolderError, noteParts, type Note, type NoteFolder } from './note';
-import { captureSections, noteDateFields, noteDateFromFields, noteDateLabel, noteDayHeading, noteTime, shortNoteDate, type NoteDateFields } from './note-history';
+import { captureSections, noteDateLabel, noteDayHeading, noteTime, shortNoteDate } from './note-history';
 import { NoteFrame, NotesButton, NotesField, NotesHeading, NotesMessage, NotesPage, NotesRow, notesStyles, NotesTitle, type NotesColors } from './notes-ui';
 
 type Library = { notes: Note[]; folders: NoteFolder[] };
@@ -26,7 +27,7 @@ type Draft = {
 };
 type DraftIssue = { kind: 'retry'; message: string; id?: string } | { kind: 'stale' };
 type FolderChoice = { kind: 'draftFolder'; draft: Draft; folderId: FolderId } | { kind: 'move'; detail: Detail; folderId: FolderId };
-type Page = { kind: LibraryPage | 'folders' } | { kind: 'date'; from: LibraryPage; fields: NoteDateFields }
+type Page = { kind: LibraryPage | 'folders' } | { kind: 'date'; from: LibraryPage; dateKey: string | null }
   | { kind: 'read' | 'delete'; detail: Detail } | { kind: 'edit'; draft: Draft } | { kind: 'discard'; draft: Draft; issue?: DraftIssue }
   | FolderChoice | { kind: 'folderForm'; from: FolderChoice | { kind: 'folders' }; name: string };
 
@@ -335,7 +336,7 @@ export function NotesScreen() {
   }
 
   function openDate(from: LibraryPage) {
-    go({ kind: 'date', from, fields: noteDateFields(date) });
+    go({ kind: 'date', from, dateKey: date });
   }
 
   function clearFilters(to: LibraryPage) {
@@ -397,7 +398,8 @@ export function NotesScreen() {
         <NotesField colors={colors} label="Search" value={query} onChangeText={setQuery}
           placeholder="Find text or date" autoCapitalize="none" autoCorrect={false} returnKeyType="search" />
         <NotesRow colors={colors} label="Date" value={date ? noteDateLabel(date, shortNoteDate) : 'Any date'}
-          accessibilityLabel="Filter by date" onPress={() => openDate('search')} />
+          accessibilityLabel="Filter by date" hint={date ? noteDateLabel(date, { ...shortNoteDate, year: 'numeric' }) : 'Any date'}
+          onPress={() => openDate('search')} />
         {filter !== undefined && <NotesMessage colors={colors}>{folderName(folders, filter)}</NotesMessage>}
         <NotesHeading colors={colors} live>{empty ? 'No matches' : `${results.length} ${results.length === 1 ? 'result' : 'results'}`}</NotesHeading>
         {empty && <NotesMessage colors={colors}>Try another word or remove the date.</NotesMessage>}
@@ -407,31 +409,21 @@ export function NotesScreen() {
   }
 
   if (page.kind === 'date') {
-    const selectedDate = noteDateFromFields(page.fields);
+    const { dateKey: selectedDate, from } = page;
     const matches = selectedDate ? matchingText.filter((note) => note.dateKey === selectedDate) : [];
     function apply(open?: Note) {
-      if (selectedDate === undefined || page.kind !== 'date') {
-        setError('Enter a valid day, month and four-digit year.');
-        return;
-      }
       setDate(selectedDate);
-      if (open) openNote(open, page.from);
-      else go({ kind: page.from });
+      if (open) openNote(open, from);
+      else go({ kind: from });
     }
     return <NotesResults key="date" colors={colors} results={matches}
       action={<NotesButton colors={colors} primary onPress={() => apply()}>Show results</NotesButton>}
       header={<>
         <NotesTitle colors={colors} title="Filter by date" back={backButton} right={
-          <NotesButton colors={colors} onPress={() => { setPage({ ...page, fields: noteDateFields(null) }); setError(''); }}>Clear</NotesButton>
+          <NotesButton colors={colors} onPress={() => setPage({ ...page, dateKey: null })}>Clear</NotesButton>
         } />
-        {([
-          { label: 'Day', key: 'day', placeholder: '1–31', keyboardType: 'number-pad' },
-          { label: 'Month', key: 'month', placeholder: 'Name or 1–12', keyboardType: 'default' },
-          { label: 'Year', key: 'year', placeholder: 'YYYY', keyboardType: 'number-pad' },
-        ] as const).map(({ label, key, placeholder, keyboardType }) => <NotesField key={key} colors={colors} label={label}
-          value={page.fields[key]} placeholder={placeholder} keyboardType={keyboardType} autoCorrect={false}
-          onChangeText={(value) => { setPage({ ...page, fields: { ...page.fields, [key]: value } }); setError(''); }} />)}
-        {errorMessage}
+        <DayPicker key={selectedDate === null ? 'any' : 'date'} colors={colors} dateKey={selectedDate ?? todayKey}
+          empty={selectedDate === null} onChange={(dateKey) => setPage({ ...page, dateKey })} />
         {selectedDate && <NotesHeading colors={colors} live>
           {`${matches.length} matching ${matches.length === 1 ? 'note' : 'notes'}`}
         </NotesHeading>}

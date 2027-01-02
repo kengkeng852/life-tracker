@@ -3,8 +3,8 @@ import { useCallback, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Pressable, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
 import { typography } from '../../theme/foundations';
+import { DayPickerField } from '../../dates/day-picker';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
-import { PlannerMonth } from '../planner/planner-calendar';
 import { useToday } from '../../dates/use-today';
 import { localMoney } from '../../storage/local-money';
 import { palettes } from '../../theme/palette';
@@ -46,25 +46,15 @@ export function MoneyScreen() {
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [report, setReport] = useState<string | null>(null);
   const [pickerYear, setPickerYear] = useState<number | null>(null);
-  const date = report ?? selectedDate ?? today;
-  const period = 'Month';
   const [batch, setBatch] = useState<{ start: string; end: string } | null>(null);
-  const range = moneyPeriod(date, period);
-  const { earlier, later } = range;
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [transactionsOpen, setTransactionsOpen] = useState(false);
-  const { start, end } = transactionsOpen && batch ? batch : range;
-  const [dateDraft, setDateDraft] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [limitDraft, setLimitDraft] = useState<LimitDraft | null>(null);
   const [budgetResult, setBudgetResult] = useState<{ key: string; budget: MonthlyBudget | null }>();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [rows, setRows] = useState<Transaction[]>([]);
-  const months = monthWindow(range.start);
-  const queryStart = report || transactionsOpen ? start : months[0];
-  const entries = rows.filter(row => row.dateKey >= start && row.dateKey <= end);
-  const showingReport = Boolean(report);
   const [loadedKey, setLoadedKey] = useState('');
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState(false);
@@ -77,6 +67,15 @@ export function MoneyScreen() {
   const [undoUnavailable, setUndoUnavailable] = useState(false);
   const [undoRetry, setUndoRetry] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const date = report ?? selectedDate ?? today;
+  const period = 'Month';
+  const range = moneyPeriod(date, period);
+  const { earlier, later } = range;
+  const { start, end } = transactionsOpen && batch ? batch : range;
+  const months = monthWindow(range.start);
+  const queryStart = report || transactionsOpen ? start : months[0];
+  const entries = rows.filter(row => row.dateKey >= start && row.dateKey <= end);
+  const showingReport = Boolean(report);
   const revision = useStorageRevision('money');
   useSyncEdit('money', draft !== null || limitDraft !== null || saving || importing);
   const key = `${queryStart}/${start}/${end}/${refresh}/${revision}`;
@@ -132,6 +131,19 @@ export function MoneyScreen() {
     if (nextDate === null) return;
     const next = moneyPeriod(nextDate, period);
     selectDate(today >= next.start && today <= next.end ? today : nextDate);
+  }
+
+  function openMonthPicker() {
+    setPickerYear(Number(date.slice(0, 4)));
+  }
+
+  function closeMonthPicker() {
+    setPickerYear(null);
+  }
+
+  function chooseMonth(nextDate: string) {
+    movePeriod(nextDate);
+    closeMonthPicker();
   }
 
   function openTransaction(category = '') {
@@ -291,10 +303,6 @@ export function MoneyScreen() {
     }
   }
 
-  const closeDate = useCallback(() => {
-    setError('');
-    setDateDraft(null);
-  }, []);
   const cancelDeletion = useCallback(() => {
     if (inFlight.current) return;
     setError('');
@@ -307,7 +315,6 @@ export function MoneyScreen() {
       if (confirmDelete) cancelDeletion();
       else if (draft) cancelEditor();
       else if (limitDraft) cancelMonthlyLimit();
-      else if (dateDraft !== null) closeDate();
       else if (receipt) closeReceipt();
       else if (importReceipt) setImportReceipt(null);
       else if (selectedCategory !== null) setSelectedCategory(null);
@@ -319,8 +326,8 @@ export function MoneyScreen() {
       return true;
     });
     return () => subscription.remove();
-  }, [importing, confirmDelete, draft, limitDraft, dateDraft, receipt, importReceipt, selectedCategory, categoriesOpen, transactionsOpen,
-    report, pickerYear, cancelDeletion, cancelEditor, cancelMonthlyLimit, closeDate, closeReceipt]));
+  }, [importing, confirmDelete, draft, limitDraft, receipt, importReceipt, selectedCategory, categoriesOpen, transactionsOpen,
+    report, pickerYear, cancelDeletion, cancelEditor, cancelMonthlyLimit, closeReceipt]));
 
   const { income, spent, net, spendingByCategory } = summarizeMoney(entries);
   const periodLabel = moneyPeriodLabel(start, end, transactionsOpen && batch ? 'Week' : period);
@@ -416,8 +423,7 @@ export function MoneyScreen() {
       {!draft.original && nameField()}
       <MoneyField colors={colors} label="Category" value={draft.category} placeholder="Required"
         onChangeText={(value) => change('category', value)} editable={editable} maxLength={moneyCategoryLimit} />
-      <MoneyField colors={colors} label="Date" accessibilityLabel="Date (YYYY-MM-DD)" value={draft.dateKey}
-        onChangeText={(value) => change('dateKey', value)} editable={editable} maxLength={10} />
+      <DayPickerField colors={colors} dateKey={draft.dateKey} disabled={!editable} onChange={(dateKey) => change('dateKey', dateKey)} />
       {draft.original && editable && <MoneyRow colors={colors} label={`Remove ${draft.kind}`} value="›" onPress={() => {
         setError('');
         setConfirmDelete(true);
@@ -433,23 +439,6 @@ export function MoneyScreen() {
     <MoneyField colors={colors} label="Monthly limit (THB)" value={limitDraft.amount} keyboardType="decimal-pad" maxLength={16}
       editable={!saving} onChangeText={(amount) => { if (!inFlight.current) setLimitDraft({ ...limitDraft, amount }); }} />
     {limitDraft.hasLimit && <MoneyButton colors={colors} disabled={saving} onPress={() => void saveMonthlyLimit(limitDraft, true)}>Clear monthly limit</MoneyButton>}
-  </MoneyPage>;
-
-  if (dateDraft !== null) return <MoneyPage key="date-picker" colors={colors} action={<MoneyButton colors={colors} primary onPress={() => {
-    const next = dateDraft.trim();
-    if (!parseLocalDate(next)) {
-      setError('Enter a date in YYYY-MM-DD format.');
-      return;
-    }
-    selectDate(next);
-    closeDate();
-  }}>Show date</MoneyButton>}>
-    <MoneyTitle colors={colors} title="Choose date" back={closeDate} right={<MoneyButton colors={colors} onPress={closeDate}>Cancel</MoneyButton>} />
-    <PlannerMonth colors={colors} date={parseLocalDate(date)!} showWeek={false}
-      onSelect={day => { selectDate(localDateKey(day)); closeDate(); }} />
-    {currentError}
-    <MoneyField colors={colors} label="Date (YYYY-MM-DD)" value={dateDraft} onChangeText={setDateDraft} maxLength={10} />
-    <MoneyRow colors={colors} label="Today" value={moneyDateLabel(today, shortDate)} onPress={() => { selectDate(today); closeDate(); }} />
   </MoneyPage>;
 
   const categories = <View accessibilityLabel="Spending by category">
@@ -488,6 +477,30 @@ export function MoneyScreen() {
       : <MoneyNotice colors={colors}>No transactions this period.</MoneyNotice>)}
   </MoneyPage>;
 
+  if (pickerYear !== null) return <MoneyPage key="months" colors={colors}>
+    <MoneyTitle colors={colors} title="Choose month" back={closeMonthPicker}
+      right={<MoneyButton colors={colors} onPress={closeMonthPicker}>Cancel</MoneyButton>} />
+    <View style={moneyStyles.line}>
+      <MoneyButton colors={colors} label="Previous year" disabled={pickerYear <= 1} onPress={() => setPickerYear(pickerYear - 1)}>‹</MoneyButton>
+      <MoneyHeading colors={colors}>{String(pickerYear)}</MoneyHeading>
+      <MoneyButton colors={colors} label="Next year" disabled={pickerYear >= 9999} onPress={() => setPickerYear(pickerYear + 1)}>›</MoneyButton>
+    </View>
+    <View style={styles.monthGrid}>
+      {Array.from({ length: 12 }, (_, index) => {
+        const id = String(pickerYear).padStart(4, '0') + '-' + String(index + 1).padStart(2, '0');
+        const first = id + '-01';
+        return <View key={id} style={{ width: compactReport ? '48%' : '32%' }}>
+          <MoneyButton colors={colors} selected={month === id} primary={month === id}
+            label={moneyDateLabel(first, { month: 'long', year: 'numeric' })}
+            onPress={() => chooseMonth(first)}>
+            {moneyDateLabel(first, { month: 'short' })}
+          </MoneyButton>
+        </View>;
+      })}
+    </View>
+    <MoneyButton colors={colors} onPress={() => chooseMonth(today)}>This month</MoneyButton>
+  </MoneyPage>;
+
   if (!report) return <MoneyPage key={month} colors={colors}
     action={<MoneyButton colors={colors} primary onPress={() => openTransaction()}>Add transaction</MoneyButton>}>
     <View style={moneyStyles.line}>
@@ -495,7 +508,7 @@ export function MoneyScreen() {
       <OverviewButton colors={colors} open={() => setReport(today)} />
     </View>
     <MonthHeader colors={colors} date={date} earlier={earlier} later={later}
-      move={movePeriod} choose={() => setDateDraft(date)} />
+      move={movePeriod} choose={openMonthPicker} />
     {loadState ?? <>
       <View accessibilityLabel="Period totals" style={[styles.summary, { borderColor: colors.border }]}>
         <Text style={{ color: colors.muted }}>Monthly spending</Text>
@@ -517,34 +530,11 @@ export function MoneyScreen() {
     </>}
   </MoneyPage>;
 
-  if (pickerYear !== null) return <MoneyPage key="months" colors={colors}>
-    <MoneyTitle colors={colors} title="Choose month" back={() => setPickerYear(null)} />
-    <View style={moneyStyles.line}>
-      <MoneyButton colors={colors} label="Previous year" disabled={pickerYear <= 1} onPress={() => setPickerYear(pickerYear - 1)}>‹</MoneyButton>
-      <MoneyHeading colors={colors}>{String(pickerYear)}</MoneyHeading>
-      <MoneyButton colors={colors} label="Next year" disabled={pickerYear >= 9999} onPress={() => setPickerYear(pickerYear + 1)}>›</MoneyButton>
-    </View>
-    <View style={styles.monthGrid}>
-      {Array.from({ length: 12 }, (_, index) => {
-        const id = String(pickerYear).padStart(4, '0') + '-' + String(index + 1).padStart(2, '0');
-        const first = id + '-01';
-        return <View key={id} style={{ width: compactReport ? '48%' : '32%' }}>
-          <MoneyButton colors={colors} selected={month === id} primary={month === id}
-            label={moneyDateLabel(first, { month: 'long', year: 'numeric' })}
-            onPress={() => { setReport(today.startsWith(id) ? today : first); setPickerYear(null); }}>
-            {moneyDateLabel(first, { month: 'short' })}
-          </MoneyButton>
-        </View>;
-      })}
-    </View>
-    <MoneyButton colors={colors} onPress={() => { setReport(today); setPickerYear(null); }}>This month</MoneyButton>
-  </MoneyPage>;
-
   return <MoneyPage key="report" colors={colors}>
     <MoneyTitle colors={colors} title="Overview" back={() => setReport(null)} />
     <Pressable accessibilityRole="button" accessibilityLabel="Choose month" accessibilityValue={{ text: periodLabel }}
       style={[styles.monthPicker, { backgroundColor: colors.currentDay }]}
-      onPress={() => setPickerYear(Number(date.slice(0, 4)))}>
+      onPress={openMonthPicker}>
       <Text style={{ color: colors.text, fontWeight: '600' }}>{periodLabel}</Text>
       <Text style={{ color: colors.muted }}>⌄</Text>
     </Pressable>
@@ -578,7 +568,7 @@ function MonthHeader({ colors, date, earlier, later, move, choose }: {
   });
   return <View {...swipe.panHandlers} style={moneyStyles.line}>
     <MoneyButton colors={colors} label="Earlier" disabled={!earlier} onPress={() => move(earlier)}>‹</MoneyButton>
-    <Pressable style={styles.dateCenter} accessibilityRole="button" accessibilityLabel="Choose date"
+    <Pressable style={styles.dateCenter} accessibilityRole="button" accessibilityLabel="Choose month"
       accessibilityValue={{ text: moneyDateLabel(date, { month: 'long', year: 'numeric' }) }} onPress={choose}>
       <Text style={{ color: colors.text, fontSize: 18, fontWeight: '600' }}>
         {moneyDateLabel(date, { month: 'long', year: 'numeric' })}

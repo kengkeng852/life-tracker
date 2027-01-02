@@ -827,21 +827,34 @@ test('returns to the intact recipe with the refreshed pantry when canceling an u
   expect([...mockMealRows.values()][0].nutrients).toEqual([190, 6.5, 34, 3.5]);
 });
 
-test('validates separate Nutrition date fields and opens a leap day with its original log', async () => {
+async function chooseDayParts(press: (name: string) => Promise<unknown>, choices: { Year?: string; Month?: string; Day?: string }) {
+  for (const [part, option] of Object.entries(choices)) {
+    await press(part);
+    await press(option);
+  }
+}
+
+test('opens a leap day in Nutrition and keeps the original day when backing out of a year change', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
   mockMealRows.set('leap', { id: 'leap', dateKey: '2024-02-29', name: 'Late lunch', nutrients: [430, 21, 50, 16] });
   await renderRouter('./src/app', { initialUrl: '/nutrition' });
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Year'), '2025');
-  await fireEvent.changeText(screen.getByLabelText('Month'), '2');
-  await fireEvent.changeText(screen.getByLabelText('Day'), '29');
-  await press('View day');
-  expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid month, year and day.');
+  await chooseDayParts(press, { Year: '2025', Month: 'February' });
+  await press('Day');
+  expect(screen.queryByRole('button', { name: '29' })).toBeNull();
+  await press('28');
   expect(mockMealRows.size).toBe(1);
-  await fireEvent.changeText(screen.getByLabelText('Year'), '2024');
+  await chooseDayParts(press, { Year: '2024', Day: '29' });
   expect(screen.getByText(new Date(2024, 1, 29).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }))).toBeOnTheScreen();
   await press('View day');
+  expect(await screen.findByRole('button', { name: 'Meal details, Late lunch' })).toBeOnTheScreen();
+  expect(localNutrition.listMeals).toHaveBeenLastCalledWith('2024-02-29');
+  await press('2024-02-29');
+  await chooseDayParts(press, { Year: '2025' });
+  expect(screen.getByRole('button', { name: 'Day' })).toHaveAccessibilityValue({ text: '28' });
+  await press('‹ Back');
   expect(await screen.findByRole('button', { name: 'Meal details, Late lunch' })).toBeOnTheScreen();
   expect(localNutrition.listMeals).toHaveBeenLastCalledWith('2024-02-29');
 });
@@ -933,9 +946,7 @@ test('jumps across a month boundary, edits Nutrition targets and returns to Toda
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Year'), '2026');
-  await fireEvent.changeText(screen.getByLabelText('Month'), '12');
-  await fireEvent.changeText(screen.getByLabelText('Day'), '31');
+  await chooseDayParts(press, { Year: '2026', Month: 'December', Day: '31' });
   await press('View day');
   expect(await screen.findByText('Dinner')).toBeOnTheScreen();
   expect(screen.getByText('200 kcal from protein')).toBeOnTheScreen();
@@ -976,9 +987,7 @@ test('shows a lifting plan alongside one manual target and moves the plan throug
   expect(await screen.findByText('Daily energy')).toBeOnTheScreen();
   expect(screen.queryByText('Lifting planned in Habits')).toBeNull();
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Year'), '2026');
-  await fireEvent.changeText(screen.getByLabelText('Month'), '12');
-  await fireEvent.changeText(screen.getByLabelText('Day'), '31');
+  await chooseDayParts(press, { Year: '2026', Month: 'December', Day: '31' });
   await press('View day');
   expect(await screen.findByText('Lifting planned in Habits')).toBeOnTheScreen();
   expect(screen.getByRole('radio', { name: 'Rest' })).toBeChecked();
@@ -1369,9 +1378,7 @@ test('finds a favorite, corrects a past meal and confirms removal without changi
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Today');
-  await fireEvent.changeText(screen.getByLabelText('Year'), '2026');
-  await fireEvent.changeText(screen.getByLabelText('Month'), '12');
-  await fireEvent.changeText(screen.getByLabelText('Day'), '31');
+  await chooseDayParts(press, { Year: '2026', Month: 'December', Day: '31' });
   await press('View day');
   await press('Meal details, Krapao');
   await press('Edit meal');
@@ -1553,12 +1560,16 @@ test('shows monthly Money spending and the largest category across year boundari
   await press('Later');
   expect(screen.getByText('February 2027')).toBeOnTheScreen();
   expect(await screen.findByText('No transactions')).toBeOnTheScreen();
-  await press('Choose date');
-  await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-02-29');
-  await press('Show date');
-  expect(screen.getByRole('alert')).toHaveTextContent('Enter a date in YYYY-MM-DD format.');
-  await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-01-05');
-  await press('Show date');
+  await press('Choose month');
+  expect(screen.queryByRole('button', { name: 'Date' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'February 2027', selected: true })).toBeOnTheScreen();
+  await press('Previous year');
+  await press('Cancel');
+  expect(screen.getByText('February 2027')).toBeOnTheScreen();
+  await press('Choose month');
+  await press('Previous year');
+  await press('December 2026');
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿5.00')).toBeOnTheScreen();
   await press('Overview');
   expect(screen.getByText('January 2027')).toBeOnTheScreen();
   expect(await within(screen.getByLabelText('Period totals')).findByText('฿117.55')).toBeOnTheScreen();
@@ -1607,7 +1618,9 @@ test.each(appThemes)('reconciles the Money monthly budget through edits and mont
   expect(await screen.findByText('฿10.05 remaining')).toBeOnTheScreen();
   await press('Transactions');
   await press(/^Edit expense, Travel/);
-  await change('Date (YYYY-MM-DD)', '2027-02-01');
+  await press('Date');
+  await chooseDayParts(press, { Month: 'February', Day: '1' });
+  await press('Use date');
   await press('Save correction');
   await press('Done');
   await press('Back');
@@ -1715,7 +1728,9 @@ test.each(appThemes)('reviews a multi-date Money batch, corrects unreadable fiel
   expect(field('Slip 2 Expense name')).toHaveDisplayValue('Example recipient');
   await fireEvent.changeText(field('Slip 2 Expense name'), 'Manual entry');
   await fireEvent.changeText(field('Slip 2 Amount (THB)'), '13');
-  await fireEvent.changeText(field('Slip 2 Date (YYYY-MM-DD)'), '2027-01-05');
+  await press('Slip 2 Date');
+  await chooseDayParts(press, { Day: '5' });
+  await press('Use date');
   await press('Choose category');
   await press('Travel');
   await press('Use selected category');
@@ -1751,7 +1766,8 @@ test.each(appThemes)('reviews a multi-date Money batch, corrects unreadable fiel
   expect(mockMoneyEntries.size).toBe(2);
 });
 
-test('records Money income separately and updates net without adding spending', async () => {
+test('records Money income on a selected date and updates net without adding spending', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
   await renderMoneyTestApp();
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
@@ -1762,7 +1778,11 @@ test('records Money income separately and updates net without adding spending', 
   expect(screen.getByRole('header', { name: 'New transaction' })).toBeOnTheScreen();
   await fireEvent.changeText(screen.getByLabelText('Amount (THB)'), '100.75');
   await fireEvent.changeText(screen.getByLabelText('Category'), 'Salary');
+  await press('Date');
+  await chooseDayParts(press, { Day: '12' });
+  await press('Use date');
   await press('Save income');
+  expect([...mockMoneyEntries.values()]).toEqual([expect.objectContaining({ dateKey: '2027-01-12', kind: 'income' })]);
   expect(await screen.findByText('Net ฿100.75')).toBeOnTheScreen();
   expect(within(screen.getByLabelText('Period totals')).getByText('฿0.00')).toBeOnTheScreen();
 
@@ -1824,9 +1844,21 @@ test('can skip stalled local Money slip recognition, review manually, and save a
   await press('Enter custom category');
   await fireEvent.changeText(screen.getByLabelText('Custom category'), 'Train');
   await press('Use selected category');
+  await press('Slip 1 Date');
+  await chooseDayParts(press, { Day: '5' });
+  await fireEvent(screen.getByTestId('day-picker-sheet'), 'requestClose');
+  expect(screen.getByRole('button', { name: 'Slip 1 Date' })).toHaveAccessibilityValue({ text: '4 Jan 2027' });
+  expect(screen.getByLabelText('Slip 1 Expense name')).toHaveDisplayValue('Train ticket');
+  expect(screen.getByLabelText('Slip 1 Amount (THB)')).toHaveDisplayValue('12.50');
+  expect(screen.getByText('Train')).toBeOnTheScreen();
+  await press('Slip 1 Date');
+  await chooseDayParts(press, { Day: '6' });
+  await press('Use date');
   await press('Save expense');
   expect(await screen.findByText('1 expense added')).toBeOnTheScreen();
-  expect([...mockMoneyEntries.values()]).toEqual([expect.objectContaining({ name: 'Train ticket', category: 'Train', satang: 1250 })]);
+  expect([...mockMoneyEntries.values()]).toEqual([expect.objectContaining({
+    name: 'Train ticket', category: 'Train', satang: 1250, dateKey: '2027-01-06',
+  })]);
 });
 
 test('shows scan failure for a Money photo, keeps review after canceling Photos and accepts a clear replacement', async () => {
@@ -1930,7 +1962,7 @@ test('monthly spending bars switch across years and exclude income and other mon
   expect(await screen.findByLabelText('Expenses ฿55.00')).toBeOnTheScreen();
 });
 
-test('Money calendar selects a date and Overview preserves the monthly list', async () => {
+test('Money month picker keeps the list independent of Overview and defaults current entries to today', async () => {
   jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
   mockMoneyEntries.set('sale', { id: 'sale', dateKey: '2027-01-03', category: 'Food', satang: 12000, kind: 'expense' });
   await renderMoneyTestApp();
@@ -1940,19 +1972,27 @@ test('Money calendar selects a date and Overview preserves the monthly list', as
   expect(await screen.findByText('Monthly spending')).toBeOnTheScreen();
   expect(screen.queryByText('Monthly budget · 2027-01')).toBeNull();
   expect(screen.getByText('Day net −฿120.00')).toBeOnTheScreen();
-  await press('Choose date');
-  await press(plannerDateLabel('2027-01-03'));
-  expect(await screen.findByText('Food')).toBeOnTheScreen();
+  await press('Choose month');
+  await press('Previous year');
+  await press('December 2026');
+  await press('Choose month');
+  await press('Next year');
+  await press('Back');
+  expect(screen.getByText('December 2026')).toBeOnTheScreen();
   await press('Overview');
   expect(await screen.findByText('Daily spending')).toBeOnTheScreen();
   expect(screen.getByLabelText('Expenses ฿120.00')).toBeOnTheScreen();
   expect(screen.getByText('฿120.00 · 100%')).toBeOnTheScreen();
   await press('Choose month');
   await press('February 2027');
+  expect(screen.getByText('February 2027')).toBeOnTheScreen();
   await press('Back');
+  expect(screen.getByText('December 2026')).toBeOnTheScreen();
+  await press('Choose month');
+  await press('This month');
   expect(await screen.findByText('3 January 2027')).toBeOnTheScreen();
   await press('Add transaction');
-  expect(screen.getByLabelText('Date (YYYY-MM-DD)')).toHaveDisplayValue('2027-01-03');
+  expect(screen.getByRole('button', { name: 'Date' })).toHaveAccessibilityValue({ text: '4 Jan 2027' });
 });
 
 test('reconciles Money spending and opens only the selected category expenses for the period', async () => {
@@ -2029,14 +2069,24 @@ test('edits, moves and confirms deletion of Money transactions while preserving 
 
   await press('Transactions');
   await press('Edit expense, Travel, ฿80, 2027-01-05');
-  await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-02-11');
+  await press('Date');
+  await chooseDayParts(press, { Month: 'February' });
+  await user.press(within(screen.getByTestId('day-picker-sheet')).getByRole('button', { name: 'Cancel' }));
+  expect(screen.getByRole('button', { name: 'Date' })).toHaveAccessibilityValue({ text: '5 Jan 2027' });
+  expect(screen.getByLabelText('Category')).toHaveDisplayValue('Travel');
+  expect(screen.getByLabelText('Amount (THB)')).toHaveDisplayValue('80.00');
+  await press('Date');
+  await chooseDayParts(press, { Month: 'February', Day: '11' });
+  await press('Use date');
   jest.mocked(localMoney.correct).mockImplementationOnce(async (_original, entry) => {
     mockMoneyEntries.set(entry.id, entry);
     throw new Error('Lost write acknowledgement');
   });
   await press('Save correction');
   expect(screen.getByRole('alert')).toHaveTextContent(/Could not confirm this expense was saved/);
-  expect(screen.getByDisplayValue('2027-02-11')).toBeOnTheScreen();
+  const dateField = screen.getByRole('button', { name: 'Date' });
+  expect(dateField).toHaveAccessibilityValue({ text: '11 Feb 2027' });
+  expect(dateField).toBeDisabled();
   await press('Retry save');
   await press('Done');
   await press('Back');
@@ -2705,6 +2755,7 @@ test('creates optional folders and filters assigned and unfiled notes independen
 });
 
 test('combines live text, date and folder filters, moves a note and safely undoes one confirmed deletion', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
   const target: Note = { id: 'target-note', text: 'Target thought\nMore detail', dateKey: '2026-12-29', createdAt: 1798563600000, folderId: null };
   mockNoteRows.set(target.id, target);
   mockNoteRows.set('same-date', { ...target, id: 'same-date', text: 'Same date' });
@@ -2724,18 +2775,25 @@ test('combines live text, date and folder filters, moves a note and safely undoe
   expect(screen.getByRole('button', { name: 'Open Target thought' })).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Open Same date' })).toBeNull();
   await press('Filter by date');
-  await user.type(screen.getByLabelText('Day'), '31');
-  await user.type(screen.getByLabelText('Month'), 'November');
-  await user.type(screen.getByLabelText('Year'), '2026');
-  await press('Show results');
-  expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid day, month and four-digit year.');
-  await press('Clear');
-  await user.type(screen.getByLabelText('Day'), '29');
-  await user.type(screen.getByLabelText('Month'), 'December');
-  await user.type(screen.getByLabelText('Year'), '2026');
+  await chooseDayParts(press, { Year: '2026', Month: 'November' });
+  await press('Day');
+  expect(screen.queryByRole('button', { name: '31' })).toBeNull();
+  await press('30');
+  expect(screen.getByRole('header', { name: '0 matching notes' })).toBeOnTheScreen();
+  await press('Back');
+  expect(screen.getByLabelText('Search')).toHaveDisplayValue('MORE DETAIL');
+  expect(screen.getByText('Any date')).toBeOnTheScreen();
+  await press('Filter by date');
+  await chooseDayParts(press, { Year: '2026', Month: 'December', Day: '29' });
   expect(screen.getByRole('header', { name: '1 matching note' })).toBeOnTheScreen();
   await press('Show results');
   expect(screen.getByLabelText('Search')).toHaveDisplayValue('MORE DETAIL');
+  await press('Filter by date');
+  await press('Clear');
+  expect(screen.queryByRole('header', { name: /matching note/ })).toBeNull();
+  await press('Show results');
+  expect(screen.getByLabelText('Search')).toHaveDisplayValue('MORE DETAIL');
+  expect(screen.getByText('Any date')).toBeOnTheScreen();
   await press('Show note');
   expect(screen.getByText('More detail')).toBeOnTheScreen();
   await press('Move note');
@@ -2811,6 +2869,7 @@ test.each([true, false])('reconciles cancellation of an unconfirmed delete (comm
 });
 
 test('virtualizes Notes search and date matches while counting every matching record', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
   const count = 200;
   for (let index = 0; index < count; index += 1) {
     const note: Note = {
@@ -2828,9 +2887,7 @@ test('virtualizes Notes search and date matches while counting every matching re
   expect(screen.getByRole('button', { name: 'Open Indexed note 199' })).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Open Indexed note 0' })).toBeNull();
   await press('Filter by date');
-  await fireEvent.changeText(screen.getByLabelText('Day'), '1');
-  await fireEvent.changeText(screen.getByLabelText('Month'), 'January');
-  await fireEvent.changeText(screen.getByLabelText('Year'), '2027');
+  await chooseDayParts(press, { Year: '2027', Month: 'January', Day: '1' });
   expect(screen.getByRole('header', { name: '200 matching notes' })).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Show results' })).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Open Indexed note 199' })).toBeOnTheScreen();
