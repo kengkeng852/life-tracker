@@ -3,7 +3,7 @@ import { BottomTabBar } from 'expo-router/js-tabs';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, type ColorValue, Modal, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, AppState, type ColorValue, Modal, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RestoreContext } from '../features/backup/restore-context';
@@ -37,7 +37,19 @@ export default function RootLayout() {
   const [moreOpen, setMoreOpen] = useState(false);
   const [reviewRequest, setReviewRequest] = useState<WeekReviewRequest | null>(null);
   const pathname = usePathname();
-  const notesActive = pathname === '/notes';
+  const moreActive = ['/notes', '/reflection', '/backup'].includes(pathname);
+  const [reduceMotion, setReduceMotion] = useState(true);
+  useEffect(() => {
+    let pending = true;
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', enabled => {
+      pending = false;
+      setReduceMotion(enabled);
+    });
+    void AccessibilityInfo.isReduceMotionEnabled().then(enabled => {
+      if (pending) setReduceMotion(enabled);
+    }).catch(() => {});
+    return () => { pending = false; subscription.remove(); };
+  }, []);
   const moreSwipe = useMemo(() => createMoreSwipeResponder(pathname, () => setMoreOpen(true)), [pathname]);
 
   useEffect(() => {
@@ -106,18 +118,20 @@ export default function RootLayout() {
                 <View style={styles.mainTabs}>
                   <BottomTabBar {...props} insets={{ ...props.insets, left: 0, right: 0 }} />
                 </View>
-                <Pressable accessibilityRole="button" accessibilityState={{ expanded: moreOpen, selected: notesActive || undefined }}
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: moreOpen, selected: moreActive || undefined }}
                   onPress={() => setMoreOpen(true)} style={({ pressed }) => [styles.moreTab, {
                     paddingBottom: props.insets.bottom,
                     backgroundColor: pressed ? colors.currentDay : colors.background,
                   }]}>
                   <View pointerEvents="none" style={[styles.moreOutline,
                     { borderColor: colors.muted, bottom: props.insets.bottom + 4 }]} />
-                  <TabCaption label="More" color={notesActive ? colors.text : colors.muted} focused={notesActive} />
+                  <TabCaption label="More" color={moreActive ? colors.text : colors.muted} focused={moreActive} />
                 </Pressable>
               </View>
             )} screenOptions={{
               headerShown: false,
+              animation: 'fade',
+              transitionSpec: reduceMotion ? { animation: 'timing', config: { duration: 0 } } : undefined,
               tabBarActiveTintColor: colors.text,
               tabBarInactiveTintColor: colors.muted,
               tabBarStyle: [styles.nativeTabBar, { backgroundColor: colors.background }],

@@ -73,7 +73,7 @@ function CalendarWeek({ first, date, colors, onSelect, month }: DatePickerProps 
   );
 }
 
-export function PlannerMonth({ date, colors, onSelect }: DatePickerProps) {
+export function PlannerMonth({ date, colors, onSelect, showWeek = true }: DatePickerProps & { showWeek?: boolean }) {
   const [month, setMonth] = useState(() => monthStart(date));
   const first = startOfWeek(month);
   const nextMonth = monthStart(month, 1);
@@ -96,12 +96,12 @@ export function PlannerMonth({ date, colors, onSelect }: DatePickerProps) {
       </View>
       {weeks.map((week) => <CalendarWeek key={localDateKey(week)} date={date} first={week} month={month}
         colors={colors} onSelect={onSelect} />)}
-      <Text style={[styles.hint, { color: colors.muted }]}>
+      {showWeek && <Text style={[styles.hint, { color: colors.muted }]}>
         {weekStart.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
         {' – '}
         {weekEnd.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
         {' · Selected week'}
-      </Text>
+      </Text>}
     </View>
   );
 }
