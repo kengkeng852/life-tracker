@@ -24,12 +24,12 @@ export function OverviewButton({ colors, open }: { colors: MoneyColors; open: ()
       <Path d="M10 3a9 9 0 1 0 11 11H10Z M14 2v8h8a9 9 0 0 0-8-8Z"
         fill="none" stroke={colors.text} strokeWidth={1.7} strokeLinejoin="round" />
     </Svg>
-    <Text style={{ color: colors.text, fontWeight: '600' }}>Overview</Text>
+    <Text style={{ color: colors.text, fontWeight: '600', flexShrink: 1 }}>Overview</Text>
   </Pressable>;
 }
 
-export function MonthBars({ months, rows, colors, select }: {
-  months: string[]; rows: Transaction[]; colors: MoneyColors; select: (date: string) => void;
+export function MonthBars({ months, rows, colors, compact, select }: {
+  months: string[]; rows: Transaction[]; colors: MoneyColors; compact: boolean; select: (date: string) => void;
 }) {
   const totals = new Map<string, number>();
   for (const entry of rows) {
@@ -39,13 +39,13 @@ export function MonthBars({ months, rows, colors, select }: {
   const max = Math.max(0, ...totals.values());
   if (!max) return null;
   const accent = colors.background === '#ffffff' ? '#ac4540' : '#f08b80';
-  return <View style={styles.bars}>
+  return <View style={[styles.bars, compact && styles.compactBars]}>
     {months.map((day, i) => {
       const active = i === months.length - 1;
       const amount = totals.get(day.slice(0, 7)) ?? 0;
       return <Pressable key={day} accessibilityRole="button" accessibilityState={{ selected: active }}
         accessibilityLabel={moneyDateLabel(day, { month: 'long', year: 'numeric' }) + ', spent ' + formatBaht(amount)}
-        style={styles.month} onPress={() => { if (!active) select(day); }}>
+        style={[styles.month, compact ? styles.compactMonth : styles.regularMonth]} onPress={() => { if (!active) select(day); }}>
         <View style={[styles.track, { borderColor: colors.border }]}>
           <View style={{ height: amount ? Math.max(4, 61 * amount / max) : 2, width: 12, borderRadius: 4,
             backgroundColor: amount ? accent : colors.border, opacity: active ? 1 : 0.66 }} />
@@ -53,6 +53,7 @@ export function MonthBars({ months, rows, colors, select }: {
         <Text style={{ color: active ? colors.text : colors.muted, fontSize: 12, fontWeight: active ? '700' : '400' }}>
           {moneyDateLabel(day, { month: 'short' })}
         </Text>
+        <Text style={{ color: active ? colors.text : colors.muted, fontSize: 11 }}>{day.slice(0, 4)}</Text>
       </Pressable>;
     })}
   </View>;
@@ -90,9 +91,12 @@ export function CategoryRing({ categories, spent, colors }: {
 }
 
 const styles = StyleSheet.create({
-  button: { minHeight: 44, paddingHorizontal: 14, borderRadius: 24, flexDirection: 'row', alignItems: 'center', gap: 7 },
+  button: { minHeight: 44, maxWidth: '100%', flexShrink: 1, paddingHorizontal: 14, borderRadius: 24, flexDirection: 'row', alignItems: 'center', gap: 7 },
   bars: { flexDirection: 'row', marginBottom: 16 },
-  month: { flex: 1, alignItems: 'center', gap: 5 },
+  compactBars: { flexWrap: 'wrap', rowGap: 12 },
+  month: { alignItems: 'center', gap: 3 },
+  regularMonth: { flex: 1 },
+  compactMonth: { width: '33.333%' },
   track: { height: 68, width: '100%', alignItems: 'center', justifyContent: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth },
   ring: { alignSelf: 'center', marginVertical: 12, alignItems: 'center', justifyContent: 'center' },
   center: { position: 'absolute', width: 116, alignItems: 'center', gap: 4 },

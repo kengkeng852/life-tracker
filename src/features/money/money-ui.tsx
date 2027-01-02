@@ -43,26 +43,28 @@ export function MoneyTitle({ colors, title, back, right }: {
   </View>;
 }
 
-export function MoneyButton({ children, colors, label, onPress, primary, disabled, selected, muted }: {
-  children: string; colors: MoneyColors; label?: string; onPress: () => void; primary?: boolean; disabled?: boolean; selected?: boolean; muted?: boolean;
+export function MoneyButton({ children, colors, label, onPress, primary, outlined, disabled, selected, muted }: {
+  children: string; colors: MoneyColors; label?: string; onPress: () => void; primary?: boolean; outlined?: boolean;
+  disabled?: boolean; selected?: boolean; muted?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, selected }}
     disabled={disabled} onPress={onPress} style={({ pressed }) => [
       styles.button, primary && styles.primary, primary && { backgroundColor: colors.text },
+      outlined && [styles.outlined, { borderColor: colors.muted }],
       actionFeedback(pressed, disabled),
     ]}>
-    <Text style={[primary && typography.primary, { color: primary ? colors.background : muted ? colors.muted : colors.text }]}>
+    <Text style={[(primary || outlined) && typography.primary, { color: primary ? colors.background : muted ? colors.muted : colors.text }]}>
       {children}
     </Text>
   </Pressable>;
 }
 
-export function MoneyRow({ colors, label, value, onPress, accessibilityLabel, selected }: {
-  colors: MoneyColors; label: string; value?: string; onPress?: () => void; accessibilityLabel?: string; selected?: boolean;
+export function MoneyRow({ colors, label, value, valueColor, onPress, accessibilityLabel, selected }: {
+  colors: MoneyColors; label: string; value?: string; valueColor?: string; onPress?: () => void; accessibilityLabel?: string; selected?: boolean;
 }) {
   const content = <>
     <Text style={[styles.rowLabel, { color: colors.text }]}>{label}</Text>
-    {value !== undefined && <Text style={[styles.rowValue, { color: colors.text }]}>{value}</Text>}
+    {value !== undefined && <Text style={[styles.rowValue, { color: valueColor ?? colors.text }]}>{value}</Text>}
   </>;
   const style = [styles.line, styles.rule, { borderColor: colors.border }];
   return onPress
@@ -102,6 +104,7 @@ const styles = StyleSheet.create({
   heading: { fontSize: 20, fontWeight: '700', flexShrink: 1, maxWidth: '100%', marginTop: 10, marginBottom: 9 },
   button: { ...controls.target, maxWidth: '100%', flexShrink: 1, alignItems: 'center', paddingHorizontal: 3, paddingVertical: 5 },
   primary: { ...controls.primary, paddingHorizontal: 12 },
+  outlined: { paddingHorizontal: 12, borderWidth: 1, borderRadius: 24 },
   rowLabel: { flexShrink: 1, paddingVertical: 8 },
   rowValue: { flexShrink: 1, textAlign: 'right', paddingVertical: 8 },
   rule: { minHeight: 54, borderBottomWidth: StyleSheet.hairlineWidth },

@@ -2034,7 +2034,9 @@ test.each(appThemes)('reviews a multi-date Money batch, corrects unreadable fiel
   expect(mockMoneyEntries.size).toBe(0);
 
   await press('Choose category');
+  expect(screen.getByRole('button', { name: 'Use selected category' })).toBeDisabled();
   await press('Food');
+  expect(screen.getByRole('button', { name: 'Food' })).toBeSelected();
   await press('Use selected category');
   await press('Next slip');
   expect(screen.getByRole('header', { name: 'Missing details' })).toBeOnTheScreen();
@@ -2048,6 +2050,11 @@ test.each(appThemes)('reviews a multi-date Money batch, corrects unreadable fiel
   await press('Travel');
   await press('Use selected category');
   await press('Review expenses');
+  expect(screen.getByText('2 slips · ฿100.00')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Edit slip 2, Manual entry, ฿13.00, Travel, 5 Jan' })).toBeOnTheScreen();
+  await press('Cancel import');
+  expect(screen.getByRole('header', { name: 'Discard slip review?' })).toBeOnTheScreen();
+  await press('Keep editing');
   expect(screen.getByText('2 slips · ฿100.00')).toBeOnTheScreen();
   expect(mockMoneyEntries.size).toBe(0);
   jest.mocked(localMoney.recordSlipExpenses).mockImplementationOnce(async (entries) => {
@@ -2077,6 +2084,96 @@ test.each(appThemes)('reviews a multi-date Money batch, corrects unreadable fiel
   expect(screen.queryByRole('button', { name: /^Save \d/ })).toBeNull();
   await press('Cancel import');
   expect(mockMoneyEntries.size).toBe(2);
+});
+
+test('protects reviewed Money slip fields from Cancel and Android Back until confirmed discard', async () => {
+  jest.replaceProperty(ReactNative.Platform, 'OS', 'android');
+  const back = jest.spyOn(ReactNative.BackHandler, 'addEventListener');
+  const record = jest.mocked(localMoney.recordSlipExpenses).mockClear();
+  mockMoneyPhotoDigest();
+  jest.mocked(launchImageLibraryAsync).mockResolvedValueOnce({ canceled: false, assets: [moneyPhotoFixture('file:///review.png', 31)] });
+  jest.mocked(createSlipReader).mockResolvedValueOnce(jest.fn(async () => 'Paid to: Example vendor\nAmount: 41.50 THB'));
+  await renderMoneyTestApp();
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  const hardwareBack = () => act(() => {
+    expect(back.mock.lastCall?.[1]({ type: 'hardwareBackPress', timeStamp: 0 })).toBe(true);
+  });
+  await press('Money');
+  await press('Import slips');
+  await press('Open Photos');
+  await fireEvent.changeText(await screen.findByLabelText('Slip 1 Expense name'), 'Edited vendor');
+  await press('Choose category');
+  await press('Enter custom category');
+  await fireEvent.changeText(screen.getByLabelText('Custom category'), 'Stationery');
+  await press('Cancel import');
+  expect(screen.getByRole('header', { name: 'Discard slip review?' })).toBeOnTheScreen();
+  await hardwareBack();
+  expect(screen.getByLabelText('Custom category')).toHaveDisplayValue('Stationery');
+  await press('Use selected category');
+  await hardwareBack();
+  expect(screen.getByRole('header', { name: 'Discard slip review?' })).toBeOnTheScreen();
+  await press('Keep editing');
+  expect(screen.getByLabelText('Slip 1 Expense name')).toHaveDisplayValue('Edited vendor');
+  expect(screen.getByRole('button', { name: 'Choose category, Stationery' })).toBeOnTheScreen();
+  await press('Remove slip 1');
+  expect(screen.getByRole('header', { name: 'Discard slip review?' })).toBeOnTheScreen();
+  await press('Keep editing');
+  await press('Cancel import');
+  await press('Discard');
+  expect(screen.getByRole('header', { name: 'Money' })).toBeOnTheScreen();
+  expect(record).not.toHaveBeenCalled();
+  expect(mockMoneyEntries.size).toBe(0);
+});
+
+test('locks Money slip cancellation during the write and opens stored transactions after an uncertain acknowledgement', async () => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  jest.replaceProperty(ReactNative.Platform, 'OS', 'android');
+  const back = jest.spyOn(ReactNative.BackHandler, 'addEventListener');
+  const record = jest.mocked(localMoney.recordSlipExpenses).mockClear();
+  let finishWrite!: () => void;
+  const acknowledged = new Promise<void>((resolve) => { finishWrite = resolve; });
+  record.mockImplementationOnce(async (entries) => {
+    entries.forEach(entry => mockMoneyEntries.set(entry.id, entry));
+    await acknowledged;
+    throw new Error('Lost write acknowledgement');
+  });
+  mockMoneyPhotoDigest();
+  jest.mocked(launchImageLibraryAsync).mockResolvedValueOnce({ canceled: false, assets: [moneyPhotoFixture('file:///save.png', 32)] });
+  jest.mocked(createSlipReader).mockResolvedValueOnce(jest.fn(async () => 'Paid to: Example vendor\nAmount: 41.50 THB'));
+  await renderMoneyTestApp();
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  const hardwareBack = () => act(() => {
+    expect(back.mock.lastCall?.[1]({ type: 'hardwareBackPress', timeStamp: 0 })).toBe(true);
+  });
+  await press('Money');
+  await press('Import slips');
+  await press('Open Photos');
+  await press('Choose category');
+  await press('Shopping');
+  await press('Use selected category');
+  await press('Slip 1 Date');
+  await chooseDayParts(press, { Month: 'February' });
+  await press('Use date');
+  await press('Save expense');
+  expect(screen.getByRole('button', { name: 'Cancel import' })).toBeDisabled();
+  await hardwareBack();
+  expect(screen.getByRole('header', { name: 'Review slip' })).toBeOnTheScreen();
+  await act(() => { finishWrite(); });
+  await hardwareBack();
+  expect(screen.getByRole('header', { name: 'Check imported transactions?' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
+  await press('Keep editing');
+  expect(screen.getByRole('button', { name: 'Retry import' })).toBeEnabled();
+  expect(screen.getByLabelText('Slip 1 Expense name')).toBeDisabled();
+  await press('Cancel import');
+  await press('View transactions');
+  expect(await screen.findByRole('button', { name: 'Edit expense, Example vendor, Shopping, ฿41.5, 2027-02-04' })).toBeOnTheScreen();
+  expect(record).toHaveBeenCalledTimes(1);
+  expect(mockMoneyEntries.size).toBe(1);
+  await press('Back');
+  expect(screen.getByText('January 2027')).toBeOnTheScreen();
 });
 
 test('records Money income on a selected date and updates net without adding spending', async () => {
@@ -2126,7 +2223,11 @@ test('reviews pasted slip text if the native reader is unavailable without savin
   await press('Money');
   await press('Import slips');
   await press('Open Photos');
-  await fireEvent.changeText(await screen.findByLabelText('Slip text'), 'จำนวน:\n389.30 บาท\nบันทึกช่วยจำ: อาหาร');
+  const copiedText = 'จำนวน:\n389.30 บาท\nบันทึกช่วยจำ: อาหาร';
+  await fireEvent.changeText(await screen.findByLabelText('Slip text'), copiedText);
+  await press('Cancel import');
+  await press('Keep editing');
+  expect(screen.getByLabelText('Slip text')).toHaveDisplayValue(copiedText);
   await press('Use pasted text');
   expect(screen.getByLabelText('Slip 1 Expense name')).toHaveDisplayValue('อาหาร');
   expect(screen.getByLabelText('Slip 1 Amount (THB)')).toHaveDisplayValue('389.30');
@@ -2252,27 +2353,48 @@ test('undoes an acknowledged Money correction and rejects undo after a newer edi
   expect(mockMoneyEntries.get(original.id)).toEqual(newer);
 });
 
-test('monthly spending bars switch across years and exclude income and other months', async () => {
+test.each(appThemes)('monthly spending bars and signed Money groups stay readable at large text in $name', async ({ scheme, palette }) => {
   jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
   mockMoneyEntries.set('old', { id: 'old', dateKey: '2026-12-31', category: 'Travel', satang: 5500, kind: 'expense' });
   mockMoneyEntries.set('food', { id: 'food', dateKey: '2027-01-01', category: 'Food', satang: 15000, kind: 'expense' });
   mockMoneyEntries.set('pay', { id: 'pay', dateKey: '2027-01-02', category: 'Salary', satang: 90000, kind: 'income' });
-  await renderMoneyTestApp();
+  await renderMoneyTestApp(320, 2);
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Money');
   expect(await screen.findByText('Net ฿750.00')).toBeOnTheScreen();
+  expect(screen.getAllByRole('header', { name: /January 2027/ })).toEqual([
+    screen.getByRole('header', { name: '2 January 2027' }), screen.getByRole('header', { name: '1 January 2027' }),
+  ]);
+  expect(screen.getByText('Day net +฿900.00')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Day net positive ฿900.00')).toBeOnTheScreen();
   expect(screen.getByText('Day net −฿150.00')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Day net negative ฿150.00')).toBeOnTheScreen();
+  expect(screen.getByText('+฿900.00')).toBeOnTheScreen();
+  expect(screen.getByText('−฿150.00')).toBeOnTheScreen();
+  expect(screen.getByText('Dec')).toHaveStyle({ color: palette.muted });
+  expect(screen.getByText('Jan')).toHaveStyle({ color: palette.text });
+  expect(screen.getByText('2027')).toBeOnTheScreen();
   expect(screen.queryByText('Travel')).toBeNull();
   await press('December 2026, spent ฿55');
   expect(await screen.findByText('Travel')).toBeOnTheScreen();
   expect(screen.queryByText('Food')).toBeNull();
   await press('Overview');
   expect(await screen.findByLabelText('Expenses ฿150.00')).toBeOnTheScreen();
+  expect(screen.getByText('1 Jan', { includeHiddenElements: true })).toHaveStyle({ color: palette.muted });
+  expect(screen.getByText('31 Jan', { includeHiddenElements: true })).toBeOnTheScreen();
+  for (const [day, date, amount] of [['01', '1 Jan', '฿150'], ['11', '11 Jan', '฿0'], ['21', '21 Jan', '฿0'], ['31', '31 Jan', '฿0']]) {
+    const bar = within(screen.getByLabelText(`${date}, ${amount}`));
+    expect(bar.getByTestId(`money-spending-tick-2027-01-${day}`)).toHaveStyle({ backgroundColor: palette.muted });
+  }
+  expect(within(screen.getByLabelText('2 Jan, ฿0')).queryByTestId(/^money-spending-tick/)).toBeNull();
   await press('Choose month');
   await press('Previous year');
   await press('December 2026');
   expect(await screen.findByLabelText('Expenses ฿55.00')).toBeOnTheScreen();
+  await press('Back');
+  expect(screen.getByText('December 2026')).toBeOnTheScreen();
 });
 
 test('Money month picker keeps the list independent of Overview and defaults current entries to today', async () => {

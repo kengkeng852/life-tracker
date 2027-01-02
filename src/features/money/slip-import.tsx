@@ -4,27 +4,26 @@ import { BackHandler, Image, StyleSheet, TextInput, View } from 'react-native';
 
 import { DayPickerField } from '../../dates/day-picker';
 import { localMoney } from '../../storage/local-money';
-import { MoneyButton, MoneyField, MoneyHeading, MoneyNotice, MoneyPage, MoneyRow, MoneyTitle, moneyDateLabel, type MoneyColors } from './money-ui';
-import { reviewSlip, slipExpense, type SlipReview } from './slip';
+import { MoneyButton, MoneyField, MoneyHeading, MoneyNotice, MoneyPage, MoneyRow, MoneyTitle, moneyDateLabel, moneyStyles, type MoneyColors } from './money-ui';
+import { reviewSlip, slipExpense } from './slip';
 import { selectSlipPhotos, type ReviewedPhoto, type ScanControl, type ScanProgress } from './slip-photos';
 import { formatBaht, moneyCategoryLimit, moneyNameLimit, normalizeMoneyCategory, type Transaction } from './transaction';
 
-type PhotoDraft = ReviewedPhoto & { dateKey: string; manual: boolean };
+type PhotoDraft = ReviewedPhoto & { dateKey: string; manual: boolean; pastedText?: string; pasteFailed?: boolean };
+const shortDate = { day: 'numeric', month: 'short' } as const;
 
-function PastedSlip({ colors, id, apply }: { colors: MoneyColors; id: string; apply: (review: SlipReview) => void }) {
-  const [text, setText] = useState('');
-  const [failed, setFailed] = useState(false);
+function PastedSlip({ colors, photo, update }: { colors: MoneyColors; photo: PhotoDraft; update: (fields: Partial<PhotoDraft>) => void }) {
+  const text = photo.pastedText ?? '';
   return <>
     <MoneyNotice colors={colors}>In Photos, copy the text on this slip. Paste it here to fill in the name and amount.</MoneyNotice>
     <TextInput accessibilityLabel="Slip text" multiline autoCorrect={false} maxLength={4096} value={text}
       placeholder="Paste slip text" placeholderTextColor={colors.muted}
       style={[styles.paste, { color: colors.text, borderColor: colors.border }]}
-      onChangeText={value => { setText(value); setFailed(false); }} />
-    {failed && <MoneyNotice colors={colors} alert>No name or amount found. Check the text or enter manually.</MoneyNotice>}
+      onChangeText={value => update({ pastedText: value, pasteFailed: false })} />
+    {photo.pasteFailed && <MoneyNotice colors={colors} alert>No name or amount found. Check the text or enter manually.</MoneyNotice>}
     <MoneyButton colors={colors} disabled={!text.trim()} onPress={() => {
-      const review = reviewSlip(id, text);
-      if (review.name || review.amount) apply(review);
-      else setFailed(true);
+      const review = reviewSlip(photo.id, text);
+      update(review.name || review.amount ? { ...review, manual: true } : { pasteFailed: true });
     }}>Use pasted text</MoneyButton>
   </>;
 }
@@ -35,9 +34,9 @@ function duplicateMessage(count: number) {
   return `${count} duplicate ${count === 1 ? 'photo' : 'photos'} skipped.`;
 }
 
-export function SlipImport({ initialDate, colors, categories, onClose, onManual, onSave }: {
-  initialDate: string; colors: MoneyColors; categories: string[]; onClose: (refresh: boolean) => void;
-  onManual: () => void; onSave: (receipt: ImportReceipt) => void;
+export function SlipImport({ initialDate, colors, categories, onClose, onManual, onReviewTransactions, onSave }: {
+  initialDate: string; colors: MoneyColors; categories: string[]; onClose: () => void;
+  onManual: () => void; onReviewTransactions: (entries: readonly Transaction[]) => void; onSave: (receipt: ImportReceipt) => void;
 }) {
   const [stage, setStage] = useState<Stage>('choose');
   const [multiple, setMultiple] = useState(false);
@@ -53,6 +52,7 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
   const [showPhoto, setShowPhoto] = useState(false);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [retry, setRetry] = useState(false);
+  const [exitPrompt, setExitPrompt] = useState<'exit' | 'remove' | null>(null);
   const scan = useRef<ScanControl | null>(null);
   const writing = useRef(false);
   const pending = useRef<Transaction[] | null>(null);
@@ -114,23 +114,39 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
     setManualRequested(true);
   }
 
-  const close = useCallback(() => {
+  const requestClose = useCallback(() => {
     if (writing.current) return;
     cancelScan();
-    onClose(pending.current !== null);
-  }, [cancelScan, onClose]);
+    if (photos.length > 0) setExitPrompt('exit');
+    else onClose();
+  }, [cancelScan, onClose, photos.length]);
+
+  function confirmExit() {
+    if (writing.current) return;
+    if (pending.current) {
+      onReviewTransactions(pending.current);
+    } else if (exitPrompt === 'remove') {
+      setPhotos([]);
+      setShowPhoto(false);
+      setError('');
+      setExitPrompt(null);
+      setStage('choose');
+    } else {
+      onClose();
+    }
+  }
 
   const back = useCallback(() => {
     if (writing.current) return;
+    if (exitPrompt) { setExitPrompt(null); return; }
     if (scan.current) { cancelScan(); return; }
-    if (pending.current || stage === 'choose') { close(); return; }
+    if (pending.current || stage === 'choose' || (stage === 'review' && index === 0)) { requestClose(); return; }
     setError('');
     setShowPhoto(false);
     if (stage === 'category') setStage('review');
     else if (stage === 'confirm') setStage('review');
-    else if (index > 0) setIndex(index - 1);
-    else setStage('choose');
-  }, [stage, index, close, cancelScan]);
+    else setIndex(index - 1);
+  }, [stage, index, exitPrompt, requestClose, cancelScan]);
 
   useFocusEffect(useCallback(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; });
@@ -185,7 +201,7 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
     } catch (failure) {
       if (pending.current) {
         setRetry(true);
-        setError('Could not confirm the import. Retry this batch or cancel to review your transactions.');
+        setError('Could not confirm the import. Retry this batch or cancel to check your transactions.');
       } else {
         setError(failure instanceof RangeError ? failure.message : 'Could not prepare the import. Try again.');
       }
@@ -221,12 +237,12 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
 
   function removePhoto() {
     if (scan.current || writing.current || pending.current) return;
+    if (photos.length === 1) { setExitPrompt('remove'); return; }
     const remaining = photos.filter(({ id }) => id !== current.id);
     setPhotos(remaining);
     setIndex(Math.max(0, Math.min(index, remaining.length - 1)));
     setShowPhoto(false);
     setError('');
-    if (!remaining.length) setStage('choose');
   }
 
   function previewCategory() {
@@ -247,11 +263,22 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
     setError('');
   }
 
-  const cancel = <MoneyButton colors={colors} label="Cancel import" disabled={saving} onPress={close}>Cancel</MoneyButton>;
+  const cancel = <MoneyButton colors={colors} label="Cancel import" disabled={saving} onPress={requestClose}>Cancel</MoneyButton>;
   const feedback = <>
     {error !== '' && <MoneyNotice colors={colors} alert>{error}</MoneyNotice>}
     {notice !== '' && <MoneyNotice colors={colors}>{notice}</MoneyNotice>}
   </>;
+
+  if (exitPrompt) {
+    const keepEditing = () => setExitPrompt(null);
+    return <MoneyPage key="confirm-import-exit" colors={colors}
+      action={<MoneyButton colors={colors} primary onPress={keepEditing}>Keep editing</MoneyButton>}>
+      <MoneyTitle colors={colors} title={retry ? 'Check imported transactions?' : 'Discard slip review?'} back={keepEditing} />
+      <MoneyNotice colors={colors}>{retry ? 'Some expenses may already be saved. Check the transactions for the dates in this batch.'
+        : 'The slip details you reviewed or entered will be lost.'}</MoneyNotice>
+      <MoneyButton colors={colors} onPress={confirmExit}>{retry ? 'View transactions' : 'Discard'}</MoneyButton>
+    </MoneyPage>;
+  }
 
   if (progress) {
     const { completed, total, phase } = progress;
@@ -275,17 +302,18 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
     <MoneyRow colors={colors} selected={multiple} label="Multiple photos" value={multiple ? '●' : '›'} onPress={() => setMultiple(true)} />
     <MoneyNotice colors={colors}>Review each entry before saving.</MoneyNotice>
     {feedback}
-    {photos.length > 0 && <MoneyRow colors={colors} label="Resume review" value="›" onPress={() => setStage('review')} />}
     {!busy && <MoneyRow colors={colors} label="Enter expense manually" value="›" onPress={onManual} />}
   </MoneyPage>;
 
   if (stage === 'category') {
     const choices = [...new Set(['Food', 'Travel', 'Shopping', 'Other', ...categories, ...(current.category ? [current.category] : [])])];
-    return <MoneyPage key="choose-category" colors={colors} action={<MoneyButton colors={colors} primary onPress={applyCategory}>Use selected category</MoneyButton>}>
-      <MoneyTitle colors={colors} title="Select category" back={back} />
+    return <MoneyPage key="choose-category" colors={colors} action={<MoneyButton colors={colors} primary
+      disabled={!categoryChoice.trim()} onPress={applyCategory}>Use selected category</MoneyButton>}>
+      <MoneyTitle colors={colors} title="Select category" back={back} right={cancel} />
+      <MoneyNotice colors={colors}>Choose a category for this expense.</MoneyNotice>
       {feedback}
       {choices.map((category) => <MoneyRow key={category} colors={colors} label={category}
-        selected={!customCategory && categoryChoice === category} value={!customCategory && categoryChoice === category ? '●' : '○'}
+        selected={!customCategory && categoryChoice === category} value={!customCategory && categoryChoice === category ? 'Selected' : '○'}
         onPress={() => { setCategoryChoice(category); setCustomCategory(false); }} />)}
       {customCategory ? <MoneyField colors={colors} label="Custom category" value={categoryChoice} maxLength={moneyCategoryLimit} onChangeText={setCategoryChoice} />
         : <MoneyRow colors={colors} label="Enter custom category" value="›" onPress={() => { setCategoryChoice(''); setCustomCategory(true); }} />}
@@ -297,15 +325,17 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
     return <MoneyPage key="batch-review" colors={colors} action={<MoneyButton colors={colors} primary disabled={busy} onPress={() => void save()}>
       {retry ? 'Retry import' : `Save ${entries.length} expenses`}
     </MoneyButton>}>
-      <MoneyTitle colors={colors} title="Review expenses" back={back} right={retry ? cancel
-        : <MoneyButton colors={colors} disabled={busy} onPress={() => { setIndex(0); setStage('review'); }}>Edit</MoneyButton>} />
+      <MoneyTitle colors={colors} title="Review expenses" back={back} right={<View style={moneyStyles.controls}>
+        {!retry && <MoneyButton colors={colors} disabled={busy} onPress={() => { setIndex(0); setStage('review'); }}>Edit</MoneyButton>}
+        {cancel}
+      </View>} />
       <MoneyHeading colors={colors}>{`${entries.length} slips · ${formatBaht(entries.reduce((sum, entry) => sum + entry.satang, 0), true)}`}</MoneyHeading>
       {feedback}
       {entries.map((entry, position) => <View key={entry.id}>
         <MoneyRow colors={colors} label={entry.name ?? entry.category} value={formatBaht(entry.satang, true)}
-          accessibilityLabel={`Edit slip ${position + 1}, ${entry.name}`}
+          accessibilityLabel={`Edit slip ${position + 1}, ${entry.name}, ${formatBaht(entry.satang, true)}, ${entry.category}, ${moneyDateLabel(entry.dateKey, shortDate)}`}
           onPress={busy || retry ? undefined : () => { setIndex(position); setStage('review'); }} />
-        <MoneyNotice colors={colors}>{`${entry.category} · ${moneyDateLabel(entry.dateKey, { day: 'numeric', month: 'short' })}`}</MoneyNotice>
+        <MoneyNotice colors={colors}>{`${entry.category} · ${moneyDateLabel(entry.dateKey, shortDate)}`}</MoneyNotice>
       </View>)}
     </MoneyPage>;
   }
@@ -315,7 +345,7 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
     <MoneyTitle colors={colors} title="Scan failed" back={back} right={cancel} />
     <MoneyHeading colors={colors}>Couldn’t read this slip</MoneyHeading>
     <MoneyNotice colors={colors}>Automatic scanning needs a Kengy build with text recognition. Expo Go can use copied text.</MoneyNotice>
-    <PastedSlip key={current.id} colors={colors} id={current.id} apply={review => updatePhoto({ ...review, manual: true })} />
+    <PastedSlip colors={colors} photo={current} update={updatePhoto} />
     <MoneyRow colors={colors} label="Choose another photo" value="›" onPress={busy ? undefined : () => void choosePhotos(true)} />
     {feedback}
   </MoneyPage>;
@@ -340,7 +370,8 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
       value={current.name} editable={!locked} maxLength={moneyNameLimit} placeholder="Required" onChangeText={(name) => updatePhoto({ name })} />
     <MoneyField colors={colors} label="Amount" accessibilityLabel={`${suffix} Amount (THB)`} value={current.amount}
       ref={amountInput} editable={!locked} maxLength={16} placeholder="Required" keyboardType="decimal-pad" onChangeText={(amount) => updatePhoto({ amount })} />
-    <MoneyRow colors={colors} label="Category" value={current.category || 'Choose'} accessibilityLabel="Choose category" onPress={locked ? undefined : previewCategory} />
+    <MoneyRow colors={colors} label="Category" value={current.category || 'Required'}
+      accessibilityLabel={current.category ? `Choose category, ${current.category}` : 'Choose category'} onPress={locked ? undefined : previewCategory} />
     <DayPickerField colors={colors} accessibilityLabel={`${suffix} Date`} dateKey={current.dateKey}
       disabled={locked} onChange={(dateKey) => updatePhoto({ dateKey })} />
     {missing && <MoneyNotice colors={colors}>{current.amount ? 'Enter an expense name to continue.' : 'Enter the paid amount to continue.'}</MoneyNotice>}
