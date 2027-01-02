@@ -30,27 +30,40 @@ export function ThaiFoodPicker({ colors, onReview, forRecipe, onRecipe }: {
   forRecipe?: boolean;
 }) {
   const [query, setQuery] = useState('');
-  const [limit, setLimit] = useState(16);
-  const [recipeLimit, setRecipeLimit] = useState(5);
   const [food, setFood] = useState<CatalogFood | null>(null);
+
+  if (food) return <ThaiFoodPortion food={food} colors={colors} forRecipe={forRecipe}
+    onReview={onReview} onBack={() => setFood(null)} />;
+
+  return <>
+    <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Thai foods</Text>
+    <Text style={{ color: colors.muted }}>Search foods and ingredients by Thai or English name.</Text>
+    <TextInput accessibilityLabel="Find Thai food" placeholder="Search in Thai or English" placeholderTextColor={colors.muted}
+      value={query} onChangeText={setQuery} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+    <ThaiFoodResults key={query} query={query} colors={colors} onChoose={setFood} onRecipe={onRecipe} />
+  </>;
+}
+
+export function ThaiFoodPortion({ food, colors, onReview, onBack, forRecipe, backLabel = 'Back to Thai foods' }: {
+  food: CatalogFood;
+  colors: Colors;
+  onReview: (meal: CatalogMeal, food: CatalogFood) => void;
+  onBack: () => void;
+  forRecipe?: boolean;
+  backLabel?: string;
+}) {
   const [grams, setGrams] = useState('');
   const [error, setError] = useState('');
 
-  function chooseFood(next: CatalogFood) {
-    setFood(next);
-    setGrams('');
-    setError('');
-  }
-
-  function reviewPortion(selected: CatalogFood) {
+  function reviewPortion() {
     try {
-      onReview(catalogMeal(selected, readDecimal(grams)), selected);
+      onReview(catalogMeal(food, readDecimal(grams)), food);
     } catch (failure) {
       if (failure instanceof RangeError) setError(failure.message);
     }
   }
 
-  if (food) return <>
+  return <>
     <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Choose a portion</Text>
     <Text style={{ color: colors.text }}>{food.name} · {food.thaiName}</Text>
     <Text style={{ color: colors.muted }}>USDA estimates can vary from your recipe or serving.</Text>
@@ -61,36 +74,41 @@ export function ThaiFoodPicker({ colors, onReview, forRecipe, onRecipe }: {
     <TextInput accessibilityLabel="Portion (g)" value={grams} keyboardType="decimal-pad"
       onChangeText={(value) => { setGrams(value); setError(''); }} style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
     {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>}
-    <Action colors={colors} disabled={false} label={forRecipe ? 'Add to recipe' : 'Review totals'} primary onPress={() => reviewPortion(food)} />
-    <Action colors={colors} disabled={false} label="Back to Thai foods" onPress={() => setFood(null)} />
+    <Action colors={colors} disabled={false} label={forRecipe ? 'Add to recipe' : 'Review totals'} primary onPress={reviewPortion} />
+    <Action colors={colors} disabled={false} label={backLabel} onPress={onBack} />
   </>;
+}
 
+export function ThaiFoodResults({ query, colors, onChoose, onRecipe, disabled = false }: {
+  query: string;
+  colors: Colors;
+  onChoose: (food: CatalogFood) => void;
+  onRecipe?: (name: string, parts: RecipePart[]) => void;
+  disabled?: boolean;
+}) {
+  const [limit, setLimit] = useState(16);
+  const [recipeLimit, setRecipeLimit] = useState(5);
   const results = findThaiFoods(query);
   const dishes = onRecipe ? findThaiRecipes(query) : [];
   return <>
-    <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Thai foods</Text>
-    <Text style={{ color: colors.muted }}>Search foods and ingredients by Thai or English name.</Text>
-    <TextInput accessibilityLabel="Find Thai food" placeholder="Search in Thai or English" placeholderTextColor={colors.muted}
-      value={query} onChangeText={value => { setQuery(value); setLimit(16); setRecipeLimit(5); }}
-      style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
     {dishes.length > 0 && <>
       <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Thai recipes · estimates</Text>
       {dishes.slice(0, recipeLimit).map(dish => <Pressable key={dish.thaiName} accessibilityRole="button"
-        accessibilityLabel={`${dish.thaiName}, ${dish.name}`} style={[styles.result, { borderColor: colors.border }]}
+        accessibilityLabel={`${dish.thaiName}, ${dish.name}`} disabled={disabled} style={[styles.result, { borderColor: colors.border }]}
         onPress={() => onRecipe?.(dish.thaiName, recipeParts(dish))}>
         <Text style={{ color: colors.text }}>{dish.thaiName}</Text>
         <Text style={{ color: colors.muted }}>{dish.name}</Text>
       </Pressable>)}
-      {dishes.length > recipeLimit && <Action colors={colors} disabled={false} label="More recipes" onPress={() => setRecipeLimit(n => n + 12)} />}
+      {dishes.length > recipeLimit && <Action colors={colors} disabled={disabled} label="More recipes" onPress={() => setRecipeLimit(n => n + 12)} />}
     </>}
     {results.length === 0 && dishes.length === 0 && <Text style={{ color: colors.muted }}>No matching Thai foods.</Text>}
     {results.length > 0 && <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>USDA foods · {results.length}</Text>}
     {results.slice(0, limit).map((item) => <Pressable key={item.fdcId} accessibilityRole="button" accessibilityLabel={`${item.name}, ${item.thaiName}`}
-      onPress={() => chooseFood(item)} style={[styles.result, { borderColor: colors.border }]}>
+      disabled={disabled} onPress={() => onChoose(item)} style={[styles.result, { borderColor: colors.border }]}>
       <Text style={{ color: colors.text }}>{item.name}</Text>
       <Text style={{ color: colors.muted }}>{item.thaiName}</Text>
     </Pressable>)}
-    {results.length > limit && <Action colors={colors} disabled={false} label="More foods" onPress={() => setLimit(n => n + 20)} />}
+    {results.length > limit && <Action colors={colors} disabled={disabled} label="More foods" onPress={() => setLimit(n => n + 20)} />}
   </>;
 }
 
