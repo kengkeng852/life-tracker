@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
 import { layout, typography } from '../../theme/foundations';
+import { DayPicker } from '../../dates/day-picker';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { configuredNutritionPresets, localNutrition } from '../../storage/local-nutrition';
@@ -28,7 +29,6 @@ type CreateDestination =
 type PendingCreate = CreateDestination & { id: string; write: () => Promise<void> };
 type DatedMode = { dateKey: string; mode: NutritionMode };
 type LoggedMeal = { dateKey: string; entry: MealEntry };
-const dateFields = ['Year', 'Month', 'Day'] as const;
 const editorTitles: Record<Editor, string> = {
   catalogIngredient: 'Search ingredients',
   weight: 'Adjust weight',
@@ -39,12 +39,6 @@ const editorTitles: Record<Editor, string> = {
 
 function displayDate(key: string, weekday: 'short' | 'long' = 'short') {
   return parseLocalDate(key)?.toLocaleDateString(undefined, { weekday, day: 'numeric', month: 'long' });
-}
-
-function dateFromDraft(draft: string[]) {
-  const [year, month, day] = draft.map((value) => value.trim());
-  if (!/^\d{4}$/.test(year) || !/^\d{1,2}$/.test(month) || !/^\d{1,2}$/.test(day)) return '';
-  return [year, month.padStart(2, '0'), day.padStart(2, '0')].join('-');
 }
 
 function draftFor(targets: NutritionTargets) {
@@ -103,7 +97,7 @@ export function NutritionScreen() {
   const [ingredientPickerOpen, setIngredientPickerOpen] = useState(false);
   const [ingredientId, setIngredientId] = useState('');
   const [grams, setGrams] = useState('');
-  const [dateDraft, setDateDraft] = useState(() => dateKey.split('-'));
+  const [dateDraft, setDateDraft] = useState(dateKey);
   const [targetDraft, setTargetDraft] = useState(() => draftFor(defaultTargets));
   const [reviewingPresets, setReviewingPresets] = useState<'local' | 'estimate' | null>(null);
   const [error, setError] = useState<string | { dateKey: string; message: string }>('');
@@ -394,7 +388,6 @@ export function NutritionScreen() {
   const reviewedSource = originalMeal?.source ? sourceAfterEdit(originalMeal, name, readMealAmounts(amounts, originalMeal)) : undefined;
   const visibleError = typeof error === 'string' ? error : error.dateKey === dateKey ? error.message : '';
   const eaten = sumNutrients(meals.map((meal) => meal.nutrients));
-  const candidateDate = dateFromDraft(dateDraft);
   const correctionEnergy = readMealAmounts(amounts, entry)[0] * readDecimal(servings);
   const fieldBorder = { borderColor: colors.border };
   const primaryProps = { ...actionProps, primary: true };
@@ -406,7 +399,7 @@ export function NutritionScreen() {
     {editor === null ? <View style={styles.heading}>
       <Action {...actionProps} variant="quiet" label="‹" accessibilityLabel="Previous day" onPress={() => moveDay(-1)} />
       <Action {...actionProps} variant="quiet" label={displayDate(dateKey) ?? dateKey} accessibilityLabel={dateKey === todayKey ? 'Today' : dateKey} onPress={() => {
-        setDateDraft(dateKey.split('-'));
+        setDateDraft(dateKey);
         setError('');
         setEditor('date');
       }} />
@@ -480,19 +473,12 @@ export function NutritionScreen() {
       <Action {...primaryProps} disabled={dayWritesDisabled} label="Add food" onPress={startLog} />
     </>}
     {editor === 'date' && <>
-      {[1, 0, 2].map((index) => <View key={dateFields[index]} style={[styles.row, fieldBorder]}>
-        <Text style={{ color: colors.text }}>{dateFields[index]}</Text>
-        <TextInput accessibilityLabel={dateFields[index]} value={dateDraft[index]} keyboardType="number-pad" maxLength={index === 0 ? 4 : 2}
-          onChangeText={(value) => {
-            setDateDraft((draft) => draft.map((field, position) => position === index ? value : field));
-            setError('');
-          }} style={rowInput} />
-      </View>)}
+      <DayPicker colors={colors} dateKey={dateDraft} disabled={editingLocked} onChange={setDateDraft} />
       <Text accessibilityLiveRegion="polite" style={[styles.headingText, { color: colors.text }]}>
-        {displayDate(candidateDate, 'long') ?? 'Choose a valid date'}
+        {displayDate(dateDraft, 'long')}
       </Text>
       <View style={styles.spacer} />
-      <Action {...primaryProps} label="View day" onPress={() => viewDate(candidateDate)} />
+      <Action {...primaryProps} label="View day" onPress={() => viewDate(dateDraft)} />
     </>}
     {editor === 'targets' && <>
       {reviewingPresets && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>

@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState, type ComponentRef } from 'react';
 import { BackHandler, Image, StyleSheet, TextInput, View } from 'react-native';
 
+import { DayPickerField } from '../../dates/day-picker';
 import { localMoney } from '../../storage/local-money';
 import { MoneyButton, MoneyField, MoneyHeading, MoneyNotice, MoneyPage, MoneyRow, MoneyTitle, moneyDateLabel, type MoneyColors } from './money-ui';
 import { reviewSlip, slipExpense, type SlipReview } from './slip';
@@ -340,8 +341,8 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
     <MoneyField colors={colors} label="Amount" accessibilityLabel={`${suffix} Amount (THB)`} value={current.amount}
       ref={amountInput} editable={!locked} maxLength={16} placeholder="Required" keyboardType="decimal-pad" onChangeText={(amount) => updatePhoto({ amount })} />
     <MoneyRow colors={colors} label="Category" value={current.category || 'Choose'} accessibilityLabel="Choose category" onPress={locked ? undefined : previewCategory} />
-    <MoneyField colors={colors} label="Date" accessibilityLabel={`${suffix} Date (YYYY-MM-DD)`} value={current.dateKey}
-      editable={!locked} maxLength={10} onChangeText={(dateKey) => updatePhoto({ dateKey })} />
+    <DayPickerField colors={colors} accessibilityLabel={`${suffix} Date`} dateKey={current.dateKey}
+      disabled={locked} onChange={(dateKey) => updatePhoto({ dateKey })} />
     {missing && <MoneyNotice colors={colors}>{current.amount ? 'Enter an expense name to continue.' : 'Enter the paid amount to continue.'}</MoneyNotice>}
     <MoneyButton colors={colors} onPress={() => setShowPhoto(!showPhoto)}>{showPhoto ? 'Hide slip photo' : 'Show slip photo'}</MoneyButton>
     {showPhoto && <Image accessible accessibilityLabel={`${suffix} photo`} source={{ uri: current.uri }} resizeMode="contain" style={styles.image} />}

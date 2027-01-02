@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Pressable, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
 import { typography } from '../../theme/foundations';
+import { DayPickerField } from '../../dates/day-picker';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { localMoney } from '../../storage/local-money';
@@ -422,8 +423,7 @@ export function MoneyScreen() {
       {!draft.original && nameField()}
       <MoneyField colors={colors} label="Category" value={draft.category} placeholder="Required"
         onChangeText={(value) => change('category', value)} editable={editable} maxLength={moneyCategoryLimit} />
-      <MoneyField colors={colors} label="Date" accessibilityLabel="Date (YYYY-MM-DD)" value={draft.dateKey}
-        onChangeText={(value) => change('dateKey', value)} editable={editable} maxLength={10} />
+      <DayPickerField colors={colors} dateKey={draft.dateKey} disabled={!editable} onChange={(dateKey) => change('dateKey', dateKey)} />
       {draft.original && editable && <MoneyRow colors={colors} label={`Remove ${draft.kind}`} value="›" onPress={() => {
         setError('');
         setConfirmDelete(true);

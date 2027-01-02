@@ -6,7 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
 const { createNoteStorage } = require('../../storage/note-storage.ts');
-const { captureDateLabel, captureSections, noteDateFields, noteDateFromFields } = require('./note-history.ts');
+const { captureDateLabel, captureSections } = require('./note-history.ts');
 
 function noteDatabase(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kengy-notes-'));
@@ -179,11 +179,14 @@ test('undo preserves capture identity, falls back to unfiled and never overwrite
   assert.deepEqual(await notes.list(), [newer]);
 });
 
-test('validates day, month and year as a calendar date rather than rolling overflow into another month', () => {
-  assert.equal(noteDateFromFields(noteDateFields(null)), null);
-  assert.equal(noteDateFromFields({ day: '2', month: '', year: '2026' }), undefined);
-  assert.equal(noteDateFromFields({ day: '31', month: 'Nov', year: '2026' }), undefined);
-  assert.equal(noteDateFromFields({ day: '29', month: '02', year: '2027' }), undefined);
-  assert.equal(noteDateFromFields({ day: '29', month: ' February ', year: '2028' }), '2028-02-29');
-  assert.equal(noteDateFromFields(noteDateFields('2026-12-24')), '2026-12-24');
+test('validates and stores local capture dates without rolling into another month', async (t) => {
+  const { open } = noteDatabase(t);
+  const notes = createNoteStorage(open);
+  const capture = { id: 'capture', text: 'Saved on this day', folderId: null, createdAt: 1798563600000 };
+  for (const dateKey of ['', '2026--02', '2026-11-31', '2027-02-29']) {
+    await assert.rejects(notes.create({ ...capture, dateKey }), /Invalid capture date/);
+  }
+  await notes.create({ ...capture, dateKey: '2028-02-29' });
+  await notes.create({ ...capture, id: 'earlier', dateKey: '2026-12-24' });
+  assert.deepEqual((await notes.list()).map((note) => note.dateKey), ['2028-02-29', '2026-12-24']);
 });
