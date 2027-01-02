@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 
+import { layout, typography } from '../../theme/foundations';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import { useToday } from '../../dates/use-today';
 import { configuredNutritionPresets, localNutrition } from '../../storage/local-nutrition';
@@ -20,7 +21,7 @@ import { defaultTargets, nutritionModeLabels, nutritionModes, type DayTarget, ty
 import { FoodSourceNote, ThaiFoodPicker } from './thai-food-picker';
 import { type CatalogMeal } from './thai-foods';
 
-type Editor = 'favorites' | 'catalog' | 'known' | 'ingredient' | 'recipe' | 'targets' | 'estimate' | 'date' | 'details' | 'edit' | 'delete';
+type Editor = 'favorites' | 'catalog' | 'catalogIngredient' | 'known' | 'ingredient' | 'recipe' | 'weight' | 'targets' | 'estimate' | 'date' | 'details' | 'edit' | 'delete';
 type CreateDestination =
   | { subject: 'meal'; dateKey: string; meal: Meal; next: null }
   | { subject: 'ingredient'; next: 'favorites' | 'recipe' };
@@ -29,6 +30,8 @@ type DatedMode = { dateKey: string; mode: NutritionMode };
 type LoggedMeal = { dateKey: string; entry: MealEntry };
 const dateFields = ['Year', 'Month', 'Day'] as const;
 const editorTitles: Record<Editor, string> = {
+  catalogIngredient: 'Search ingredients',
+  weight: 'Adjust weight',
   favorites: 'Add food', catalog: 'Browse Thai foods', known: 'Known totals', ingredient: 'New ingredient',
   recipe: 'Weigh ingredients', targets: 'Daily targets', estimate: 'Estimate maintenance', date: 'Jump to date',
   details: 'Meal details', edit: 'Edit entry', delete: 'Remove entry?',
@@ -95,6 +98,8 @@ export function NutritionScreen() {
   const [servings, setServings] = useState('1');
   const [removeFrom, setRemoveFrom] = useState<'details' | 'edit'>('details');
   const [parts, setParts] = useState<RecipePart[]>([]);
+  const [weightIndex, setWeightIndex] = useState(0);
+  const [weightDraft, setWeightDraft] = useState('');
   const [ingredientPickerOpen, setIngredientPickerOpen] = useState(false);
   const [ingredientId, setIngredientId] = useState('');
   const [grams, setGrams] = useState('');
@@ -247,9 +252,9 @@ export function NutritionScreen() {
     setEditor('known');
   }
 
-  function startRecipe() {
-    setRecipeName('');
-    setParts([]);
+  function startRecipe(title = '', ingredients: RecipePart[] = []) {
+    setRecipeName(title);
+    setParts(ingredients);
     setIngredientPickerOpen(false);
     setGrams('');
     setIngredientId('');
@@ -365,6 +370,7 @@ export function NutritionScreen() {
     }
     if (editor === 'ingredient') setEditor(ingredientReturn);
     else if (editor === 'catalog') setEditor('favorites');
+    else if (editor === 'catalogIngredient' || editor === 'weight') setEditor('recipe');
     else if (editor === 'estimate') setEditor('targets');
     else if (editor === 'edit') setEditor('details');
     else if (editor === 'delete') setEditor(removeFrom);
@@ -524,7 +530,7 @@ export function NutritionScreen() {
       </Pressable>)}
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>New entry</Text>
       <Action {...actionProps} label="Enter known totals" onPress={() => openFoodForm('known')} />
-      <Action {...actionProps} label="Build from ingredients" onPress={startRecipe} />
+      <Action {...actionProps} label="Build from ingredients" onPress={() => startRecipe()} />
       <Action {...actionProps} label="Browse Thai foods" onPress={() => { setError(''); setEditor('catalog'); }} />
       <Text accessibilityRole="header" style={[styles.headingText, { color: colors.text }]}>Ingredients</Text>
       {ingredients.map((item) => <Text key={item.id} style={{ color: colors.text }}>
@@ -532,7 +538,12 @@ export function NutritionScreen() {
       </Text>)}
       <Action {...actionProps} label="Create ingredient" onPress={() => openFoodForm('ingredient')} />
     </>}
-    {editor === 'catalog' && <ThaiFoodPicker colors={colors} onReview={reviewCatalogMeal} />}
+    {editor === 'catalog' && <ThaiFoodPicker colors={colors} onReview={reviewCatalogMeal} onRecipe={startRecipe} />}
+    {editor === 'catalogIngredient' && <ThaiFoodPicker colors={colors} forRecipe onReview={(meal, food) => {
+      const part = { name: food.name, referenceGrams: 100, nutrients: food.nutrients, grams: meal.source.grams };
+      setParts((current) => [...current, part]);
+      setEditor('recipe');
+    }} />}
     {entry && editor === 'details' && <>
       <View style={[styles.row, fieldBorder]}>
         <Text style={[styles.shrink, { color: colors.text }]}>{entry.name}</Text>
@@ -558,13 +569,36 @@ export function NutritionScreen() {
       <View style={styles.spacer} />
       <Action {...primaryProps} label="Confirm remove" onPress={() => removeEntry(entry, captureDate, 'Could not remove meal. Try again.')} />
     </>}
+    {editor === 'weight' && <>
+      <Text style={{ color: colors.text }}>{parts[weightIndex].name} · grams</Text>
+      <TextInput accessibilityLabel="Ingredient grams" value={weightDraft} keyboardType="decimal-pad"
+        selectTextOnFocus onChangeText={value => { setWeightDraft(value); setError(''); }}
+        style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
+      <Action {...primaryProps} label="Update weight" onPress={() => {
+        const weight = readDecimal(weightDraft);
+        try {
+          weighIngredient(parts[weightIndex], weight);
+          setParts(parts.map((part, i) => i === weightIndex ? { ...part, grams: weight } : part));
+          setError('');
+          setEditor('recipe');
+        } catch (failure) {
+          if (failure instanceof RangeError) setError(failure.message);
+          else throw failure;
+        }
+      }} />
+    </>}
     {editor === 'recipe' && <>
       <View style={[styles.row, fieldBorder]}>
         <Text style={{ color: colors.text }}>Recipe name</Text>
         <TextInput accessibilityLabel="Recipe name" value={recipeName} onChangeText={setRecipeName} maxLength={64} editable={!editingLocked} style={rowInput} />
       </View>
+      {parts.length > 0 && <Text style={{ color: colors.muted }}>Estimate for the entire recipe. Tap an ingredient to adjust its weight.</Text>}
       {parts.map((part, index) => <View key={index} style={[styles.row, fieldBorder]}>
-        <Text style={[styles.shrink, { color: colors.text }]}>{part.name} · {formatNutrient(part.grams)} g</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Adjust ${part.name}, ${part.grams} g`}
+          disabled={editingLocked} style={[styles.shrink, { minHeight: 44, justifyContent: 'center' }]}
+          onPress={() => { setWeightIndex(index); setWeightDraft(String(part.grams)); setError(''); setEditor('weight'); }}>
+          <Text style={{ color: colors.text }}>{part.name} · {formatNutrient(part.grams)} g</Text>
+        </Pressable>
         <Text style={[styles.rowValue, { color: colors.muted }]}>{formatNutrient(weighIngredient(part, part.grams)[0])} kcal</Text>
         <Action {...actionProps} variant="quiet" accessibilityLabel={`Remove ${part.name}`} label="×"
           onPress={() => setParts((items) => items.filter((_, position) => position !== index))} />
@@ -590,12 +624,18 @@ export function NutritionScreen() {
         </View>
         <Action {...actionProps} disabled={editingLocked || !chosenIngredient} label="Add to recipe" onPress={addRecipePart} />
       </> : <Action {...actionProps} label="Add ingredient" onPress={() => setIngredientPickerOpen(true)} />}
+      {!ingredientPickerOpen && <Action {...actionProps} label="Search ingredients" onPress={() => {
+        setError('');
+        setEditor('catalogIngredient');
+      }} />}
       <Action {...actionProps} variant="quiet" label="Create ingredient" onPress={() => openFoodForm('ingredient', 'recipe')} />
       <Text style={[styles.headingText, { color: colors.text }]}>Total {formatNutrient(recipeTotals[0])} kcal</Text>
       <Text style={{ color: colors.muted }}>
         {formatNutrient(recipeTotals[1])} g protein · {formatNutrient(recipeTotals[2])} g carbs · {formatNutrient(recipeTotals[3])} g fat
       </Text>
       <View style={styles.spacer} />
+      <Action {...actionProps} disabled={editingLocked || parts.length === 0} label="Log once"
+        onPress={() => { void log({ name: recipeName, nutrients: recipeTotals, parts }, false); }} />
       <Action {...primaryProps} disabled={editingLocked || parts.length === 0} label="Save favorite and log"
         onPress={() => { void log({ name: recipeName, nutrients: recipeTotals, parts }, true); }} />
     </>}
@@ -662,8 +702,8 @@ export function NutritionScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  screen: { flexGrow: 1, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 22, gap: 8 },
-  title: { fontSize: 30, fontWeight: '700', flexShrink: 1, marginBottom: 10 },
+  screen: { flexGrow: 1, paddingHorizontal: layout.pageInset, paddingTop: 12, paddingBottom: 22, gap: 8 },
+  title: { ...typography.title, flexShrink: 1, marginBottom: 10 },
   heading: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   spacer: { flexGrow: 1 },
   receipt: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12 },
@@ -679,5 +719,5 @@ const styles = StyleSheet.create({
   field: { gap: 5 },
   input: { minHeight: 44, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10 },
   toggle: { minHeight: 44, maxWidth: '100%', paddingHorizontal: 8, justifyContent: 'center' },
-  targetFooter: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 22 },
+  targetFooter: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: layout.pageInset, paddingTop: 12, paddingBottom: 22 },
 });

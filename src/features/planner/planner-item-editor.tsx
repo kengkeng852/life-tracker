@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { typography } from '../../theme/foundations';
 import { localDateKey, parseLocalDate } from '../../dates/local-date';
 import { localAppointments } from '../../storage/local-appointments';
 import { localTasks } from '../../storage/local-tasks';
@@ -392,7 +393,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: 20, paddingBottom: 32, gap: 10 },
   bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  title: { fontSize: 30, fontWeight: '700', marginBottom: 12 },
+  title: { ...typography.title, marginBottom: 12 },
   subtitle: { fontSize: 18, fontWeight: '600', marginTop: 12 },
   field: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', minHeight: 54, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   multiField: { borderBottomWidth: StyleSheet.hairlineWidth, gap: 6 },

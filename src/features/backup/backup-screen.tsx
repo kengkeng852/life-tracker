@@ -4,6 +4,7 @@ import { isAvailableAsync, shareAsync } from 'expo-sharing';
 import { useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from 'react-native';
 
+import { controls, layout, typography } from '../../theme/foundations';
 import { InvalidBackupError, RestoreRequiresCleanInstallationError } from '../../storage/backup';
 import { exportLocalBackup, restoreLocalBackup } from '../../storage/local-backup';
 import { checkCloudConnection, hasCloudConfig } from '../../storage/cloud-connection';
@@ -144,11 +145,11 @@ export function BackupScreen({ onRestored }: { onRestored: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  content: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 24, gap: 20 },
-  title: { fontSize: 30, fontWeight: '700' },
+  content: { width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: layout.pageInset, paddingTop: 16, paddingBottom: 24, gap: 20 },
+  title: typography.title,
   section: { gap: 8, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12 },
   body: { fontSize: 16, lineHeight: 23 },
-  action: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', borderRadius: 8,
+  action: { ...controls.target, alignSelf: 'flex-start', borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 8 },
   actionLabel: { fontSize: 16, fontWeight: '600' },
 });

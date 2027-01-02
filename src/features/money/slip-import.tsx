@@ -4,11 +4,29 @@ import { BackHandler, Image, StyleSheet, TextInput, View } from 'react-native';
 
 import { localMoney } from '../../storage/local-money';
 import { MoneyButton, MoneyField, MoneyHeading, MoneyNotice, MoneyPage, MoneyRow, MoneyTitle, moneyDateLabel, type MoneyColors } from './money-ui';
-import { slipExpense } from './slip';
+import { reviewSlip, slipExpense, type SlipReview } from './slip';
 import { selectSlipPhotos, type ReviewedPhoto, type ScanControl, type ScanProgress } from './slip-photos';
 import { formatBaht, moneyCategoryLimit, moneyNameLimit, normalizeMoneyCategory, type Transaction } from './transaction';
 
 type PhotoDraft = ReviewedPhoto & { dateKey: string; manual: boolean };
+
+function PastedSlip({ colors, id, apply }: { colors: MoneyColors; id: string; apply: (review: SlipReview) => void }) {
+  const [text, setText] = useState('');
+  const [failed, setFailed] = useState(false);
+  return <>
+    <MoneyNotice colors={colors}>In Photos, copy the text on this slip. Paste it here to fill in the name and amount.</MoneyNotice>
+    <TextInput accessibilityLabel="Slip text" multiline autoCorrect={false} maxLength={4096} value={text}
+      placeholder="Paste slip text" placeholderTextColor={colors.muted}
+      style={[styles.paste, { color: colors.text, borderColor: colors.border }]}
+      onChangeText={value => { setText(value); setFailed(false); }} />
+    {failed && <MoneyNotice colors={colors} alert>No name or amount found. Check the text or enter manually.</MoneyNotice>}
+    <MoneyButton colors={colors} disabled={!text.trim()} onPress={() => {
+      const review = reviewSlip(id, text);
+      if (review.name || review.amount) apply(review);
+      else setFailed(true);
+    }}>Use pasted text</MoneyButton>
+  </>;
+}
 type Stage = 'choose' | 'review' | 'category' | 'confirm';
 export type ImportReceipt = { dateKey: string; entries: Transaction[]; heading: string; notice: string };
 
@@ -295,7 +313,8 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
     action={<MoneyButton colors={colors} primary disabled={busy} onPress={() => updatePhoto({ manual: true })}>Enter manually</MoneyButton>}>
     <MoneyTitle colors={colors} title="Scan failed" back={back} right={cancel} />
     <MoneyHeading colors={colors}>Couldn’t read this slip</MoneyHeading>
-    <MoneyNotice colors={colors}>Choose a clearer photo or type the details.</MoneyNotice>
+    <MoneyNotice colors={colors}>Automatic scanning needs a Kengy build with text recognition. Expo Go can use copied text.</MoneyNotice>
+    <PastedSlip key={current.id} colors={colors} id={current.id} apply={review => updatePhoto({ ...review, manual: true })} />
     <MoneyRow colors={colors} label="Choose another photo" value="›" onPress={busy ? undefined : () => void choosePhotos(true)} />
     {feedback}
   </MoneyPage>;
@@ -331,5 +350,6 @@ export function SlipImport({ initialDate, colors, categories, onClose, onManual,
 }
 
 const styles = StyleSheet.create({
+  paste: { minHeight: 88, maxHeight: 160, borderWidth: 1, borderRadius: 10, padding: 12, fontSize: 16 },
   image: { height: 220, width: '100%' },
 });

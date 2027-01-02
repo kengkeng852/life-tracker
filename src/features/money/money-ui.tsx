@@ -1,6 +1,7 @@
 import type { ComponentRef, ReactNode, Ref } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
 
+import { actionFeedback, controls, layout, typography } from '../../theme/foundations';
 import { parseLocalDate } from '../../dates/local-date';
 import type { palettes } from '../../theme/palette';
 import type { Period } from './money-period';
@@ -46,8 +47,11 @@ export function MoneyButton({ children, colors, label, onPress, primary, disable
   children: string; colors: MoneyColors; label?: string; onPress: () => void; primary?: boolean; disabled?: boolean; selected?: boolean; muted?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, selected }}
-    disabled={disabled} onPress={onPress} style={[styles.button, primary && styles.primary, primary && { backgroundColor: disabled ? colors.muted : colors.text }]}>
-    <Text style={[primary && styles.primaryText, { color: primary ? colors.background : muted || disabled ? colors.muted : colors.text }]}>
+    disabled={disabled} onPress={onPress} style={({ pressed }) => [
+      styles.button, primary && styles.primary, primary && { backgroundColor: colors.text },
+      actionFeedback(pressed, disabled),
+    ]}>
+    <Text style={[primary && typography.primary, { color: primary ? colors.background : muted ? colors.muted : colors.text }]}>
       {children}
     </Text>
   </Pressable>;
@@ -91,14 +95,13 @@ export const moneyStyles = StyleSheet.create({
 const styles = StyleSheet.create({
   ...moneyStyles,
   page: { flex: 1 },
-  scroll: { paddingTop: 8, paddingHorizontal: 20, paddingBottom: 16 },
-  footer: { paddingHorizontal: 20, paddingTop: 6, paddingBottom: 16 },
+  scroll: { paddingTop: 8, paddingHorizontal: layout.pageInset, paddingBottom: 16 },
+  footer: { paddingHorizontal: layout.pageInset, paddingTop: 6, paddingBottom: 16 },
   titleBlock: { marginBottom: 19 },
-  title: { fontSize: 30, fontWeight: '700', marginTop: 1 },
+  title: { ...typography.title, marginTop: 1 },
   heading: { fontSize: 20, fontWeight: '700', flexShrink: 1, maxWidth: '100%', marginTop: 10, marginBottom: 9 },
-  button: { minHeight: 44, minWidth: 44, maxWidth: '100%', flexShrink: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 3, paddingVertical: 5 },
-  primary: { minHeight: 52, paddingHorizontal: 12, borderRadius: 12 },
-  primaryText: { fontWeight: '700', textAlign: 'center' },
+  button: { ...controls.target, maxWidth: '100%', flexShrink: 1, alignItems: 'center', paddingHorizontal: 3, paddingVertical: 5 },
+  primary: { ...controls.primary, paddingHorizontal: 12 },
   rowLabel: { flexShrink: 1, paddingVertical: 8 },
   rowValue: { flexShrink: 1, textAlign: 'right', paddingVertical: 8 },
   rule: { minHeight: 54, borderBottomWidth: StyleSheet.hairlineWidth },

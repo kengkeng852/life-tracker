@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { BackHandler, Platform, Pressable, ScrollView, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 
+import { actionFeedback, controls, layout, typography } from '../../theme/foundations';
 import { useToday } from '../../dates/use-today';
 import { localNutrition } from '../../storage/local-nutrition';
 import { localCheckIns } from '../../storage/localCheckIns';
@@ -21,7 +22,7 @@ import { localHabitReminders } from './local-habit-reminders';
 import { formatQuantityAmount, formatQuantityProgress, isQuantityAmount } from './quantity';
 import type { WeekReviewRequest } from './week-review-context';
 
-const horizontalPadding = 20;
+const horizontalPadding = layout.pageInset;
 type Day = ReturnType<typeof weekFor>[number];
 
 function formatWeekRange(first: Date, last: Date, today: Date, month: 'short' | 'long') {
@@ -351,7 +352,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
 
   function monthButton() {
     return <Pressable accessibilityRole="button" accessibilityLabel="Month overview"
-      onPress={() => setShowMonth(true)} style={styles.action}>
+      onPress={() => setShowMonth(true)} style={({ pressed }) => [styles.action, pressed && controls.pressed]}>
       <Text style={[styles.titleLink, { color: colors.text }]}>Month</Text>
     </Pressable>;
   }
@@ -365,7 +366,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
 
   function arrow(direction: -1 | 1, unit: 'week' | 'day') {
     return <Pressable accessibilityRole="button" accessibilityLabel={`${direction < 0 ? 'Previous' : 'Next'} ${unit}`}
-      style={[styles.action, styles.weekArrow]} onPress={() => {
+      style={({ pressed }) => [styles.action, styles.weekArrow, pressed && controls.pressed]} onPress={() => {
         if (unit === 'day') moveDay(direction);
         else setOffset((value) => value + direction);
       }}>
@@ -381,14 +382,14 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
 
   function openReviewButton(label: string) {
     return <Pressable accessibilityRole="button" accessibilityLabel="Review week"
-      onPress={() => setShowReview(true)} style={[styles.action, styles.centeredAction]}>
+      onPress={() => setShowReview(true)} style={({ pressed }) => [styles.action, styles.centeredAction, pressed && controls.pressed]}>
       <Text style={[styles.titleLink, styles.sectionAction, { color: colors.text }]}>{label}</Text>
     </Pressable>;
   }
 
   function manageButton(full: boolean) {
     return <Pressable accessibilityRole="button" accessibilityLabel="Manage habits" disabled={storage.phase !== 'ready'}
-      onPress={() => setManagement({ kind: 'list' })} style={[styles.action, full && styles.centeredAction]}>
+      onPress={() => setManagement({ kind: 'list' })} style={({ pressed }) => [styles.action, full && styles.centeredAction, pressed && controls.pressed]}>
       <Text style={[styles.titleLink, full && styles.sectionAction,
         { color: storage.phase === 'ready' ? colors.text : colors.muted }]}>{full ? 'Manage habits' : 'Manage'}</Text>
     </Pressable>;
@@ -440,7 +441,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
         </View>
       ) : <View key={day.key}>{renderCheckIn(day, habit, checkIns, 'history')}</View>)}
       {manageButton(true)}
-      <Pressable accessibilityRole="button" style={[styles.action, styles.centeredAction]} disabled={storage.phase !== 'ready'}
+      <Pressable accessibilityRole="button" style={({ pressed }) => [styles.action, styles.centeredAction, pressed && controls.pressed]} disabled={storage.phase !== 'ready'}
         onPress={() => openHabitManagement(habit.id, true)}>
         <Text style={[styles.titleLink, { color: storage.phase === 'ready' ? colors.text : colors.muted }]}>
           {habit.archived ? 'Restore or delete' : 'Edit habit'}
@@ -471,7 +472,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
       <View style={styles.weekBar}>{weekRange(true)}{weekNavigation()}</View>
       <View style={styles.columnRow}>
         <Pressable accessibilityRole="button" accessibilityLabel="Review week"
-          onPress={() => setShowReview(true)} style={[styles.action, { width: dayColumnWidth }]}>
+          onPress={() => setShowReview(true)} style={({ pressed }) => [styles.action, { width: dayColumnWidth }, pressed && controls.pressed]}>
           <Text style={[styles.column, { color: colors.text }]}>Review</Text>
         </Pressable>
         {weekHabits.map(historyButton)}
@@ -515,7 +516,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
         {offset === 0 && <>
           <Text style={[styles.emptyCopy, { color: colors.muted }]}>Choose a habit and the days you’ll do it.</Text>
           <Pressable accessibilityRole="button" disabled={storage.phase !== 'ready'}
-            style={[styles.action, styles.primaryAction, styles.emptyAction, { backgroundColor: colors.text }]}
+            style={({ pressed }) => [styles.action, styles.primaryAction, styles.emptyAction, { backgroundColor: colors.text }, actionFeedback(pressed, storage.phase !== 'ready')]}
             onPress={() => openHabitManagement(null, false)}>
             <Text style={[styles.primaryLabel, { color: colors.background }]}>Add your first habit</Text>
           </Pressable>
@@ -573,7 +574,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
       <View style={styles.masthead}>
         {detail && (
           <Pressable accessibilityRole="button" accessibilityLabel={backLabel}
-            onPress={history ? closeHistory : () => setShowReview(false)} style={[styles.action, styles.backAction]}>
+            onPress={history ? closeHistory : () => setShowReview(false)} style={({ pressed }) => [styles.action, styles.backAction, pressed && controls.pressed]}>
             <Text style={[styles.titleLink, { color: colors.text }]}>‹ Back</Text>
           </Pressable>
         )}
@@ -587,7 +588,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
       )}
       {quantityError && <Text accessibilityRole="alert" style={[styles.week, { color: colors.text }]}>{quantityError}</Text>}
       {!managementWrite && (storage.phase === 'loadError' || storage.phase === 'saveError') && (
-        <Pressable accessibilityRole="button" style={styles.action} onPress={() => void retry()}>
+        <Pressable accessibilityRole="button" style={({ pressed }) => [styles.action, pressed && controls.pressed]} onPress={() => void retry()}>
           <Text style={[styles.link, { color: colors.text }]}>
             {storage.phase === 'loadError' ? 'Retry loading' : 'Retry save'}
           </Text>
@@ -597,7 +598,7 @@ export default function HabitsScreen({ reviewRequest = null }: { reviewRequest?:
         <>
           {empty ? renderEmpty() : showDayList ? renderDay(storage.checkIns) : renderGrid(storage.checkIns)}
           {(offset !== 0 || dayIndex !== null) && (
-            <Pressable accessibilityRole="button" style={[styles.action, styles.centeredAction]} onPress={returnToCurrentWeek}>
+            <Pressable accessibilityRole="button" style={({ pressed }) => [styles.action, styles.centeredAction, pressed && controls.pressed]} onPress={returnToCurrentWeek}>
               <Text style={[styles.titleLink, { color: colors.text }]}>{offset === 0 ? 'Return to today' : 'Return to this week'}</Text>
             </Pressable>
           )}
@@ -633,7 +634,7 @@ const styles = StyleSheet.create({
   },
   masthead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 44 },
   date: { fontSize: 15, flexShrink: 1 },
-  title: { fontSize: 30, fontWeight: '700', marginTop: 16 },
+  title: { ...typography.title, marginTop: 16 },
   titleLink: { fontSize: 15, fontWeight: '600' },
   week: { fontSize: 16, marginTop: 8 },
   weekBar: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, marginBottom: 9, columnGap: 8 },
@@ -647,12 +648,12 @@ const styles = StyleSheet.create({
   weekNavigation: { borderRadius: 24, padding: 2, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', maxWidth: '100%' },
   weekArrow: { alignItems: 'center' },
   arrow: { fontSize: 26, fontWeight: '700' },
-  action: { minHeight: 44, minWidth: 44, maxWidth: '100%', justifyContent: 'center' },
+  action: { ...controls.target, maxWidth: '100%' },
   backAction: { paddingHorizontal: 8 },
   centeredAction: { alignItems: 'center', paddingVertical: 12 },
   sectionAction: { fontSize: 17 },
   link: { fontSize: 15, textDecorationLine: 'underline' },
-  pressed: { opacity: 0.65 },
+  pressed: controls.pressed,
   columnRow: { flexDirection: 'row', alignItems: 'center', minHeight: 44 },
   todayRow: { borderRadius: 16, marginHorizontal: -8, paddingHorizontal: 8 },
   row: { minHeight: 51, flexDirection: 'row', alignItems: 'center', paddingVertical: 3 },
@@ -689,11 +690,11 @@ const styles = StyleSheet.create({
   progress: { fontSize: 14, marginTop: 3 },
   liftingTitle: { fontSize: 18, fontWeight: '700' },
   liftAction: { minWidth: 110, alignItems: 'center' },
-  primaryAction: { borderRadius: 12, alignItems: 'center', paddingHorizontal: 18, paddingVertical: 7 },
-  primaryLabel: { fontSize: 15, fontWeight: '700' },
+  primaryAction: { ...controls.primary, paddingHorizontal: 18, paddingVertical: 7 },
+  primaryLabel: typography.primary,
   empty: { minHeight: 330, justifyContent: 'center', gap: 12, paddingHorizontal: 15 },
   emptyTitle: { fontSize: 25, fontWeight: '700', textAlign: 'center' },
   emptyCopy: { fontSize: 15, textAlign: 'center' },
-  emptyAction: { minHeight: 52, marginTop: 18 },
+  emptyAction: { marginTop: 18 },
   emptyNavigation: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
 });

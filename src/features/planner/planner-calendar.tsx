@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
+import { actionFeedback, controls, typography } from '../../theme/foundations';
 import { localDateKey, parseLocalDate, shiftLocalDay } from '../../dates/local-date';
 import type { palettes } from '../../theme/palette';
 
@@ -30,8 +31,11 @@ export function PlannerAction({ label, value, children, colors, onPress, primary
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityValue={value ? { text: value } : undefined}
       accessibilityState={{ disabled }}
       disabled={disabled} onPress={onPress}
-      style={[styles.action, primary && { ...styles.primary, backgroundColor: disabled ? colors.muted : colors.text }]}>
-      <Text style={[styles.actionText, { color: primary ? colors.background : colors.text }]}>{children}</Text>
+      style={({ pressed }) => [
+        styles.action, primary && styles.primary, primary && { backgroundColor: colors.text },
+        actionFeedback(pressed, disabled),
+      ]}>
+      <Text style={[styles.actionText, primary && typography.primary, { color: primary ? colors.background : colors.text }]}>{children}</Text>
     </Pressable>
   );
 }
@@ -73,7 +77,7 @@ function CalendarWeek({ first, date, colors, onSelect, month }: DatePickerProps 
   );
 }
 
-export function PlannerMonth({ date, colors, onSelect }: DatePickerProps) {
+export function PlannerMonth({ date, colors, onSelect, showWeek = true }: DatePickerProps & { showWeek?: boolean }) {
   const [month, setMonth] = useState(() => monthStart(date));
   const first = startOfWeek(month);
   const nextMonth = monthStart(month, 1);
@@ -96,21 +100,21 @@ export function PlannerMonth({ date, colors, onSelect }: DatePickerProps) {
       </View>
       {weeks.map((week) => <CalendarWeek key={localDateKey(week)} date={date} first={week} month={month}
         colors={colors} onSelect={onSelect} />)}
-      <Text style={[styles.hint, { color: colors.muted }]}>
+      {showWeek && <Text style={[styles.hint, { color: colors.muted }]}>
         {weekStart.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
         {' – '}
         {weekEnd.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
         {' · Selected week'}
-      </Text>
+      </Text>}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' },
-  heading: { flexShrink: 1, fontSize: 30, fontWeight: '700' },
-  action: { minHeight: 44, minWidth: 44, paddingHorizontal: 8, paddingVertical: 7, alignItems: 'center', justifyContent: 'center' },
-  primary: { minHeight: 52, borderRadius: 13, paddingHorizontal: 16 },
+  heading: { flexShrink: 1, ...typography.title },
+  action: { ...controls.target, paddingHorizontal: 8, paddingVertical: 7, alignItems: 'center' },
+  primary: { ...controls.primary, paddingHorizontal: 16 },
   actionText: { fontSize: 15, fontWeight: '600', textAlign: 'center' },
   week: { borderBottomWidth: StyleSheet.hairlineWidth, paddingBottom: 5 },
   weekStrip: { flexDirection: 'row' },
