@@ -1408,7 +1408,7 @@ async function renderMoneyTestApp(width = 390, fontScale = 1) {
   await renderRouter('./src/app');
 }
 
-test.each(appThemes)('highlights only the current Money period in $name', async ({ scheme, palette }) => {
+test.each(appThemes)('opens the current month directly without a range selector in $name', async ({ scheme }) => {
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
   await renderMoneyTestApp(320, 1.4);
   const user = userEvent.setup();
@@ -1417,15 +1417,12 @@ test.each(appThemes)('highlights only the current Money period in $name', async 
   expect(screen.queryByRole('button', { name: 'Week' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Month' })).toBeNull();
   await user.press(button('Overview'));
-  for (const period of ['Month', 'Week']) {
-    if (period !== 'Month') await user.press(button(period));
-    expect(button(period)).toBeSelected();
-    expect(button(period)).toHaveStyle({ backgroundColor: palette.text });
-    expect(within(button(period)).getByText(period)).toHaveStyle({ color: palette.background });
-    for (const other of ['Week', 'Month'].filter(name => name !== period)) {
-      expect(button(other)).not.toBeSelected();
-    }
-  }
+  expect(screen.queryByRole('button', { name: 'Week' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Choose date' })).toBeNull();
+  expect(await screen.findByLabelText('Expenses ฿0.00')).toBeOnTheScreen();
+  await user.press(button('Choose month'));
+  await user.press(button('This month'));
+  expect(screen.getByRole('header', { name: 'Overview' })).toBeOnTheScreen();
 });
 
 test.each(appThemes)('highlights the selected transaction type in $name', async ({ scheme, palette }) => {
@@ -1538,7 +1535,7 @@ test('keeps the Money draft editable when allocating an ID fails before writing'
   expect(mockMoneyEntries.size).toBe(1);
 });
 
-test('shows Money spending and the largest category for the selected day, week, and month', async () => {
+test('shows monthly Money spending and the largest category across year boundaries', async () => {
   jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
   mockMoneyEntries.set('sunday', { id: 'sunday', dateKey: '2027-01-03', category: 'Food', satang: 8705, kind: 'expense' });
   mockMoneyEntries.set('monday', { id: 'monday', dateKey: '2027-01-04', category: 'Travel', satang: 2000, kind: 'expense' });
@@ -1549,16 +1546,8 @@ test('shows Money spending and the largest category for the selected day, week, 
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
   await press('Overview');
-  await press('Week');
-  expect(screen.getByRole('button', { name: 'Week' })).toBeSelected();
-  expect(await within(screen.getByLabelText('Period totals')).findByText('฿30.50')).toBeOnTheScreen();
-  expect(within(screen.getByLabelText('Spending by category')).getAllByRole('button')[0]).toBe(screen.getByRole('button', { name: 'Travel, ฿20' }));
-  await press('Earlier');
-  expect(screen.getByText('28 December 2026–3 January 2027')).toBeOnTheScreen();
-  expect(await within(screen.getByLabelText('Period totals')).findByText('฿92.05')).toBeOnTheScreen();
-  expect(screen.getByRole('button', { name: 'Food, ฿92.05' })).toBeOnTheScreen();
-  expect(screen.queryByText('Travel')).toBeNull();
-  await press('Later');
+  expect(await screen.findByLabelText('Expenses ฿117.55')).toBeOnTheScreen();
+  expect(within(screen.getByLabelText('Spending by category')).getAllByRole('button')[0]).toBe(screen.getByRole('button', { name: 'Food, ฿97.55' }));
   await press('Back');
   expect(await within(screen.getByLabelText('Period totals')).findByText('฿117.55')).toBeOnTheScreen();
   await press('Later');
@@ -1571,10 +1560,11 @@ test('shows Money spending and the largest category for the selected day, week, 
   await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-01-05');
   await press('Show date');
   await press('Overview');
-  await press('Month');
   expect(screen.getByText('January 2027')).toBeOnTheScreen();
   expect(await within(screen.getByLabelText('Period totals')).findByText('฿117.55')).toBeOnTheScreen();
-  await press('Earlier');
+  await press('Choose month');
+  await press('Previous year');
+  await press('December 2026');
   expect(screen.getByText('December 2026')).toBeOnTheScreen();
   expect(await within(screen.getByLabelText('Period totals')).findByText('฿5.00')).toBeOnTheScreen();
 });
@@ -1590,8 +1580,7 @@ test.each(appThemes)('reconciles the Money monthly budget through edits and mont
   const change = (label: string, value: string) => fireEvent.changeText(screen.getByLabelText(label), value);
   await press('Money');
   await press('Overview');
-  await press('Week');
-  expect(await within(screen.getByLabelText('Period totals')).findByText('฿0.00')).toBeOnTheScreen();
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿30.00')).toBeOnTheScreen();
   expect(await screen.findByText('Monthly budget · 2027-01')).toHaveStyle({ color: palette.text });
   await press('Set monthly limit');
   await change('Monthly limit (THB)', '0');
@@ -1644,8 +1633,8 @@ test.each(appThemes)('reconciles the Money monthly budget through edits and mont
   await press('Clear monthly limit');
   expect(await screen.findByText('No monthly limit set')).toBeOnTheScreen();
 
-  await press('Month');
-  await press('Earlier');
+  await press('Choose month');
+  await press('January 2027');
   expect(await screen.findByText('฿70.05 remaining')).toBeOnTheScreen();
   expect(within(screen.getByLabelText('Period totals')).getByText('฿30.00')).toBeOnTheScreen();
   expect(mockMonthlyLimits).toEqual(new Map([['2027-01', 10005]]));
@@ -1934,8 +1923,11 @@ test('monthly spending bars switch across years and exclude income and other mon
   expect(await screen.findByText('Travel')).toBeOnTheScreen();
   expect(screen.queryByText('Food')).toBeNull();
   await press('Overview');
+  expect(await screen.findByLabelText('Expenses ฿150.00')).toBeOnTheScreen();
+  await press('Choose month');
+  await press('Previous year');
+  await press('December 2026');
   expect(await screen.findByLabelText('Expenses ฿55.00')).toBeOnTheScreen();
-  expect(screen.getByRole('button', { name: 'Month' })).toBeSelected();
 });
 
 test('Money calendar selects a date and Overview preserves the monthly list', async () => {
@@ -1955,8 +1947,8 @@ test('Money calendar selects a date and Overview preserves the monthly list', as
   expect(await screen.findByText('Daily spending')).toBeOnTheScreen();
   expect(screen.getByLabelText('Expenses ฿120.00')).toBeOnTheScreen();
   expect(screen.getByText('฿120.00 · 100%')).toBeOnTheScreen();
-  await press('Month');
-  await press('Earlier');
+  await press('Choose month');
+  await press('February 2027');
   await press('Back');
   expect(await screen.findByText('3 January 2027')).toBeOnTheScreen();
   await press('Add transaction');
@@ -1970,7 +1962,7 @@ test('reconciles Money spending and opens only the selected category expenses fo
     { id: 'food-1', dateKey: '2027-01-10', kind: 'expense', category: 'Food', satang: 12000 },
     { id: 'food-2', dateKey: '2027-01-04', kind: 'expense', category: 'Food', satang: 8000 },
     { id: 'food-income', dateKey: '2027-01-08', kind: 'income', category: 'Food', satang: 100000 },
-    { id: 'next-week', dateKey: '2027-01-11', kind: 'expense', category: 'Food', satang: 9900 },
+    { id: 'next-month', dateKey: '2027-02-11', kind: 'expense', category: 'Food', satang: 9900 },
   ];
   for (const entry of entries) mockMoneyEntries.set(entry.id, entry);
   await renderMoneyTestApp();
@@ -1978,8 +1970,6 @@ test('reconciles Money spending and opens only the selected category expenses fo
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
   await press('Overview');
-  await press('Week');
-  await press('Earlier');
 
   expect(await screen.findByText('Net ฿750.00')).toBeOnTheScreen();
   expect(within(screen.getByLabelText('Period totals')).getByText('฿1,000.00')).toBeOnTheScreen();
@@ -1992,13 +1982,13 @@ test('reconciles Money spending and opens only the selected category expenses fo
 
   const details = within(screen.getByLabelText('Food transactions'));
   expect(details.getByRole('header', { name: 'Food' })).toBeOnTheScreen();
-  expect(details.getByText('4–10 January 2027')).toBeOnTheScreen();
+  expect(details.getByText('January 2027')).toBeOnTheScreen();
   expect(details.getByText('฿200.00 spent')).toBeOnTheScreen();
   expect(details.getByRole('button', { name: 'Edit expense, Food, ฿120, 2027-01-10' })).toBeOnTheScreen();
   expect(details.getByRole('button', { name: 'Edit expense, Food, ฿80, 2027-01-04' })).toBeOnTheScreen();
   expect(details.queryByText('Travel')).toBeNull();
   expect(details.queryByRole('button', { name: /Edit income/ })).toBeNull();
-  expect(details.queryByRole('button', { name: /2027-01-11/ })).toBeNull();
+  expect(details.queryByRole('button', { name: /2027-02-11/ })).toBeNull();
 
   await press('Add expense');
   expect(screen.getByLabelText('Category')).toHaveDisplayValue('Food');
@@ -2006,8 +1996,7 @@ test('reconciles Money spending and opens only the selected category expenses fo
 
   await press('Back');
   expect(screen.queryByLabelText('Food transactions')).toBeNull();
-  expect(screen.getByRole('button', { name: 'Week' })).toBeSelected();
-  expect(screen.getByText('4–10 January 2027')).toBeOnTheScreen();
+  expect(screen.getByText('January 2027')).toBeOnTheScreen();
   expect(screen.getByText('Net ฿750.00')).toBeOnTheScreen();
 });
 
@@ -2025,7 +2014,6 @@ test('edits, moves and confirms deletion of Money transactions while preserving 
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Money');
   await press('Overview');
-  await press('Week');
   expect(await screen.findByText('Net ฿750.00')).toBeOnTheScreen();
   await press('Food, ฿200');
   await user.press(within(screen.getByLabelText('Food transactions')).getByRole('button', { name: 'Edit expense, Food, ฿80, 2027-01-05' }));
@@ -2041,22 +2029,23 @@ test('edits, moves and confirms deletion of Money transactions while preserving 
 
   await press('Transactions');
   await press('Edit expense, Travel, ฿80, 2027-01-05');
-  await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-01-11');
+  await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-02-11');
   jest.mocked(localMoney.correct).mockImplementationOnce(async (_original, entry) => {
     mockMoneyEntries.set(entry.id, entry);
     throw new Error('Lost write acknowledgement');
   });
   await press('Save correction');
   expect(screen.getByRole('alert')).toHaveTextContent(/Could not confirm this expense was saved/);
-  expect(screen.getByDisplayValue('2027-01-11')).toBeOnTheScreen();
+  expect(screen.getByDisplayValue('2027-02-11')).toBeOnTheScreen();
   await press('Retry save');
   await press('Done');
   await press('Back');
   expect(await screen.findByText('Net −฿80.00')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Travel, ฿80' })).toBeOnTheScreen();
   expect(mockMoneyEntries.size).toBe(4);
-  expect(mockMoneyEntries.get('food-2')).toMatchObject({ id: 'food-2', category: 'Travel', dateKey: '2027-01-11' });
-  await press('Earlier');
+  expect(mockMoneyEntries.get('food-2')).toMatchObject({ id: 'food-2', category: 'Travel', dateKey: '2027-02-11' });
+  await press('Choose month');
+  await press('January 2027');
   expect(await screen.findByText('Net ฿830.00')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Travel, ฿50' })).toBeOnTheScreen();
 
@@ -2085,7 +2074,8 @@ test('edits, moves and confirms deletion of Money transactions while preserving 
   expect(await screen.findByText('Net ฿780.00')).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Travel, ฿50' })).toBeNull();
   expect([...mockMoneyEntries.keys()]).toEqual(['food-1', 'food-2', 'salary']);
-  await press('Later');
+  await press('Choose month');
+  await press('February 2027');
   expect(await screen.findByText('Net −฿80.00')).toBeOnTheScreen();
 });
 

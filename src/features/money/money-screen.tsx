@@ -9,7 +9,7 @@ import { localMoney } from '../../storage/local-money';
 import { palettes } from '../../theme/palette';
 import { useStorageRevision, useSyncEdit } from '../backup/restore-context';
 import { CategoryRing, categoryColor, MonthBars, monthWindow, OverviewButton } from './money-charts';
-import { moneyPeriod, summarizeMoney, type MonthlyBudget, type Period } from './money-period';
+import { moneyPeriod, summarizeMoney, type MonthlyBudget } from './money-period';
 import { MoneyButton, MoneyField, MoneyHeading, MoneyNotice, MoneyPage, MoneyRow, MoneyTitle, moneyDateLabel, moneyPeriodLabel, moneyStyles, type MoneyColors } from './money-ui';
 import { SlipImport, type ImportReceipt } from './slip-import';
 import { formatBaht, moneyCategoryLimit, moneyNameLimit, parseBaht, validateTransaction, type Transaction, type TransactionKind } from './transaction';
@@ -43,9 +43,10 @@ export function MoneyScreen() {
   const compactReport = fontScale > 1.3 || (width > 0 && width < 348);
   const today = localDateKey(useToday());
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [report, setReport] = useState<{ date: string; period: 'Week' | 'Month' } | null>(null);
-  const date = report?.date ?? selectedDate ?? today;
-  const period: Period = report?.period ?? 'Month';
+  const [report, setReport] = useState<string | null>(null);
+  const [pickerYear, setPickerYear] = useState<number | null>(null);
+  const date = report ?? selectedDate ?? today;
+  const period = 'Month';
   const [batch, setBatch] = useState<{ start: string; end: string } | null>(null);
   const range = moneyPeriod(date, period);
   const { earlier, later } = range;
@@ -120,7 +121,7 @@ export function MoneyScreen() {
 
   function selectDate(nextDate: string) {
     if (report) {
-      setReport({ ...report, date: nextDate });
+      setReport(nextDate);
       return;
     }
     setSelectedDate(nextDate === today ? null : nextDate);
@@ -311,13 +312,14 @@ export function MoneyScreen() {
       else if (selectedCategory !== null) setSelectedCategory(null);
       else if (categoriesOpen) setCategoriesOpen(false);
       else if (transactionsOpen) setTransactionsOpen(false);
+      else if (pickerYear !== null) setPickerYear(null);
       else if (report) setReport(null);
       else return false;
       return true;
     });
     return () => subscription.remove();
   }, [importing, confirmDelete, draft, limitDraft, dateDraft, receipt, importReceipt, selectedCategory, categoriesOpen, transactionsOpen,
-    report, cancelDeletion, cancelEditor, cancelMonthlyLimit, closeDate, closeReceipt]));
+    report, pickerYear, cancelDeletion, cancelEditor, cancelMonthlyLimit, closeDate, closeReceipt]));
 
   const { income, spent, net, spendingByCategory } = summarizeMoney(entries);
   const periodLabel = moneyPeriodLabel(start, end, transactionsOpen && batch ? 'Week' : period);
@@ -489,7 +491,7 @@ export function MoneyScreen() {
     action={<MoneyButton colors={colors} primary onPress={() => openTransaction()}>Add transaction</MoneyButton>}>
     <View style={moneyStyles.line}>
       <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Money</Text>
-      <OverviewButton colors={colors} open={() => setReport({ date, period: 'Month' })} />
+      <OverviewButton colors={colors} open={() => setReport(today)} />
     </View>
     <MonthHeader colors={colors} date={date} earlier={earlier} later={later}
       move={movePeriod} choose={() => setDateDraft(date)} />
@@ -514,24 +516,40 @@ export function MoneyScreen() {
     </>}
   </MoneyPage>;
 
-  return <MoneyPage key="report" colors={colors}>
-    <MoneyTitle colors={colors} title="Overview" back={() => setReport(null)}
-      right={<MoneyButton colors={colors} onPress={() => setDateDraft(date)}>Choose date</MoneyButton>} />
-    <MoneySelector colors={colors} options={['Week', 'Month'] as const} value={report.period}
-      label={option => option} onSelect={option => setReport({ date, period: option })} />
-    <View style={[moneyStyles.line, styles.periodBar, { borderColor: colors.border }]}>
-      <MoneyHeading colors={colors}>{periodLabel}</MoneyHeading>
-      <View style={moneyStyles.controls}>
-        <MoneyButton colors={colors} label="Earlier" disabled={earlier === null} onPress={() => movePeriod(earlier)}>‹</MoneyButton>
-        <MoneyButton colors={colors} label="Later" disabled={later === null} onPress={() => movePeriod(later)}>›</MoneyButton>
-      </View>
+  if (pickerYear !== null) return <MoneyPage key="months" colors={colors}>
+    <MoneyTitle colors={colors} title="Choose month" back={() => setPickerYear(null)} />
+    <View style={moneyStyles.line}>
+      <MoneyButton colors={colors} label="Previous year" disabled={pickerYear <= 1} onPress={() => setPickerYear(pickerYear - 1)}>‹</MoneyButton>
+      <MoneyHeading colors={colors}>{String(pickerYear)}</MoneyHeading>
+      <MoneyButton colors={colors} label="Next year" disabled={pickerYear >= 9999} onPress={() => setPickerYear(pickerYear + 1)}>›</MoneyButton>
     </View>
-    {loadState ?? (entries.length === 0 ? <>
-      <MoneyHeading colors={colors}>No transactions</MoneyHeading>
-      <MoneyNotice colors={colors}>{`No income or expenses for this ${period.toLowerCase()}.`}</MoneyNotice>
-      <MoneyRow colors={colors} label="Choose another date" value="›" onPress={() => setDateDraft(date)} />
-    </> : <>
+    <View style={styles.monthGrid}>
+      {Array.from({ length: 12 }, (_, index) => {
+        const id = String(pickerYear).padStart(4, '0') + '-' + String(index + 1).padStart(2, '0');
+        const first = id + '-01';
+        return <View key={id} style={{ width: compactReport ? '48%' : '32%' }}>
+          <MoneyButton colors={colors} selected={month === id} primary={month === id}
+            label={moneyDateLabel(first, { month: 'long', year: 'numeric' })}
+            onPress={() => { setReport(today.startsWith(id) ? today : first); setPickerYear(null); }}>
+            {moneyDateLabel(first, { month: 'short' })}
+          </MoneyButton>
+        </View>;
+      })}
+    </View>
+    <MoneyButton colors={colors} onPress={() => { setReport(today); setPickerYear(null); }}>This month</MoneyButton>
+  </MoneyPage>;
+
+  return <MoneyPage key="report" colors={colors}>
+    <MoneyTitle colors={colors} title="Overview" back={() => setReport(null)} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Choose month" accessibilityValue={{ text: periodLabel }}
+      style={[styles.monthPicker, { backgroundColor: colors.currentDay }]}
+      onPress={() => setPickerYear(Number(date.slice(0, 4)))}>
+      <Text style={{ color: colors.text, fontWeight: '600' }}>{periodLabel}</Text>
+      <Text style={{ color: colors.muted }}>⌄</Text>
+    </Pressable>
+    {loadState ?? <>
       <CategoryRing categories={spendingByCategory} spent={spent} colors={colors} />
+      {entries.length === 0 ? <MoneyHeading colors={colors}>No transactions</MoneyHeading> : <>
       <View accessibilityLabel="Period totals">
         {!compactReport && <MoneyHeading colors={colors}>{`Net ${formatBaht(net, true)}`}</MoneyHeading>}
         <MoneyRow colors={colors} label="Income" value={formatBaht(income, !compactReport)} />
@@ -541,7 +559,8 @@ export function MoneyScreen() {
       {compactReport ? <MoneyRow colors={colors} label="Categories" value="›" onPress={() => setCategoriesOpen(true)} /> : categories}
       <MoneyRow colors={colors} label="Transactions" value="›" onPress={showTransactions} />
       <SpendingChart entries={entries} start={start} end={end} colors={colors} />
-    </>)}
+      </>}
+    </>}
     {budget}
   </MoneyPage>;
 }
@@ -671,6 +690,7 @@ const styles = StyleSheet.create({
   chart: { flexDirection: 'row', alignItems: 'flex-end', marginVertical: 14 },
   column: { flex: 1, alignItems: 'center', gap: 6 },
   title: { fontSize: 30, fontWeight: '700' },
-  periodBar: { borderBottomWidth: StyleSheet.hairlineWidth },
+  monthPicker: { minHeight: 44, alignSelf: 'center', alignItems: 'center', flexDirection: 'row', gap: 9, borderRadius: 22, paddingHorizontal: 18 },
+  monthGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12, marginVertical: 24 },
   bar: { borderRadius: 4, height: 5 },
 });

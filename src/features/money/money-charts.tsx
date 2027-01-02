@@ -64,12 +64,13 @@ export const categoryColor = (index: number) => hues[index % hues.length];
 export function CategoryRing({ categories, spent, colors }: {
   categories: [string, number][]; spent: number; colors: MoneyColors;
 }) {
-  if (!spent) return null;
+
   const circumference = 2 * Math.PI * 80;
   const offsets = [0];
   for (const [, amount] of categories) offsets.push(offsets[offsets.length - 1] + amount);
   return <View style={styles.ring} accessible accessibilityLabel={'Expenses ' + formatBaht(spent, true)}>
     <Svg width={204} height={204} viewBox="0 0 204 204">
+      {!spent && <Circle cx={102} cy={102} r={80} fill="none" strokeWidth={30} stroke={colors.border} />}
       {categories.map(([category, amount], index) => {
         const arc = circumference * amount / spent;
         const start = circumference * offsets[index] / spent;
