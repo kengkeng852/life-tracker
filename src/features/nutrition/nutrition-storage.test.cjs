@@ -82,6 +82,50 @@ test('reopens a personal ingredient and scales each nutrient against its referen
   assert.deepEqual(await reopened.listMeals('2026-12-31'), []);
 });
 
+test('returns six unique recent meal snapshots ordered by the latest log across dates', async (t) => {
+  const { open } = databaseFixture(t);
+  const storage = createNutritionStorage(open);
+  const meal = { name: 'Rice', nutrients: [150, 2, 29, 1] };
+  const largePortion = { ...meal, nutrients: [300, 4, 58, 2] };
+  await storage.log('rice', '2026-12-31', meal, true);
+  for (let index = 0; index < 5; index++) {
+    await storage.log(`other-${index}`, '2027-01-01', { ...meal, name: `Meal ${index}` }, false);
+  }
+  await storage.log('large', '2027-01-01', largePortion, false);
+  await storage.log('repeat', '2026-12-30', meal, false);
+
+  const reopened = createNutritionStorage(open);
+  const recent = await reopened.listRecentMeals();
+  assert.deepEqual(recent.map(({ id }) => id), ['repeat', 'large', 'other-4', 'other-3', 'other-2', 'other-1']);
+  assert.deepEqual(recent.slice(0, 2), [{ id: 'repeat', ...meal }, { id: 'large', ...largePortion }]);
+  const [loggedRepeat] = await reopened.listMeals('2026-12-30');
+  await reopened.removeLog('repeat', '2026-12-30', loggedRepeat);
+  assert.deepEqual((await reopened.listRecentMeals()).map(({ id }) => id),
+    ['large', 'other-4', 'other-3', 'other-2', 'other-1', 'other-0']);
+  assert.deepEqual(await reopened.listFavorites(), [{ id: 'rice', ...meal }]);
+});
+
+test('deduplicates reordered weighed parts across recent pages while keeping distinct weights', async (t) => {
+  const { open } = databaseFixture(t);
+  const storage = createNutritionStorage(open);
+  const day = '2027-01-01';
+  const bowl = { name: 'Rice bowl', nutrients: [150, 2, 29, 1] };
+  const rice = { name: 'Rice', nutrients: [150, 2, 29, 1], referenceGrams: 100, grams: 100 };
+  const reordered = { name: 'Rice', referenceGrams: 100, nutrients: [150, 2, 29, 1], grams: 100 };
+  await storage.log('older', day, { ...bowl, parts: [rice] }, false);
+  await storage.log('large', day, { ...bowl, parts: [{ ...rice, grams: 200 }] }, false);
+  for (let index = 0; index < 36; index++) {
+    await storage.log(`repeat-${index}`, day, { ...bowl, parts: [index % 2 === 0 ? rice : reordered] }, false);
+  }
+
+  const reopened = createNutritionStorage(open);
+  assert.deepEqual((await reopened.listRecentMeals()).map(({ id, parts }) => [id, parts[0].grams]),
+    [['repeat-35', 100], ['large', 200]]);
+  const logs = await reopened.listMeals(day);
+  assert.deepEqual(Object.keys(logs[0].parts[0]), Object.keys(reordered));
+  assert.deepEqual(Object.keys(logs.at(-1).parts[0]), Object.keys(rice));
+});
+
 test('keeps saved recipes and past logs separate when building a new recipe', async (t) => {
   const { open } = databaseFixture(t);
   const storage = createNutritionStorage(open);

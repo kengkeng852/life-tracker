@@ -141,6 +141,11 @@ jest.mock('../storage/local-nutrition', () => {
     prepareTargets: jest.fn(async () => { prepareTargets(); }),
     listMeals: jest.fn(async (dateKey: string) => [...mockMealRows.values()].filter((row) => row.dateKey === dateKey)),
     listFavorites: jest.fn(async () => [...mockMealFavorites.values()]),
+    listRecentMeals: jest.fn(async () => [...mockMealRows.values()].reverse()
+      .map(({ id, name, nutrients, parts, source }) => ({ id, name, nutrients, parts, source }))
+      .filter((meal, index, rows) => rows.findIndex((other) =>
+        JSON.stringify({ ...other, id: '' }) === JSON.stringify({ ...meal, id: '' })) === index)
+      .slice(0, 6)),
     listIngredients: jest.fn(async () => [...mockIngredients.values()]),
     saveIngredient: jest.fn(async (id: string, ingredient: Ingredient) => { mockIngredients.set(id, { ...ingredient, id }); }),
     readPlanning: jest.fn(async (dateKey: string) => {
@@ -812,6 +817,7 @@ test.each(appThemes)('logs known nutrients and repeats a favorite with one tap i
   expect(screen.getByRole('header', { name: 'Nutrition' })).toHaveStyle({ color: palette.text });
   await screen.findByText('No food logged');
   await press('Add food');
+  await press('Create food');
   await press('Enter known totals');
   await press('Log meal');
   expect(screen.getByRole('alert')).toBeOnTheScreen();
@@ -828,6 +834,162 @@ test.each(appThemes)('logs known nutrients and repeats a favorite with one tap i
   expect([...mockMealRows.values()].map(({ nutrients }) => nutrients)).toEqual([[670.25, 38.3, 80, 22], [670.25, 38.3, 80, 22]]);
 });
 
+test.each(appThemes)('searches favorites and unique recents and repeats the exact meal on the selected day in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2027, 0, 2, 12) });
+  const meal: Meal = { name: 'Rice bowl', nutrients: [400, 25, 50, 10] };
+  mockMealFavorites.set('favorite', { ...meal, id: 'favorite' });
+  mockMealRows.set('first', { ...meal, id: 'first', dateKey: '2026-12-31' });
+  mockMealRows.set('tea', { id: 'tea', name: 'Tea', nutrients: [0, 0, 0, 0], dateKey: '2027-01-01' });
+  mockMealRows.set('repeat', { ...meal, id: 'repeat', dateKey: '2026-12-30' });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+
+  await press('Add food');
+  const search = screen.getByLabelText('Search foods');
+  expect(screen.getByRole('header', { name: 'Favorites' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Recent' })).toBeOnTheScreen();
+  expect(screen.getAllByRole('button', { name: /^Repeat / }).map(({ props }) => props.accessibilityLabel))
+    .toEqual(['Repeat Rice bowl', 'Repeat Tea']);
+  await fireEvent.changeText(search, ' RICE BOWL ');
+  expect(screen.queryByRole('button', { name: 'Repeat Tea' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Add Rice bowl' })).toBeOnTheScreen();
+  await press('Repeat Rice bowl');
+  expect(await screen.findByRole('button', { name: 'Meal details, Rice bowl' })).toBeOnTheScreen();
+  expect(localNutrition.log).toHaveBeenLastCalledWith(expect.any(String), '2027-01-02', meal, false);
+});
+
+test.each(appThemes)('distinguishes recent portions with the same name and energy in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  jest.useFakeTimers({ now: new Date(2027, 0, 2, 12) });
+  const meal: Meal = { name: 'Rice pudding', nutrients: [80, 1, 16, 1],
+    source: { dataset: 'usda-fndds-2021-2023', fdcId: 2708806, grams: 55, edited: true } };
+  mockMealRows.set('small', { ...meal, id: 'small', dateKey: '2026-12-31' });
+  mockMealRows.set('large', { ...meal, source: { ...meal.source!, grams: 110 }, id: 'large', dateKey: '2027-01-01' });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string | RegExp) => user.press(await screen.findByRole('button', { name }));
+
+  await press('Add food');
+  expect(screen.getByRole('button', { name: /Repeat Rice pudding, 110 g source portion · 80 kcal/ }))
+    .toHaveTextContent(/110 g source portion/);
+  expect(screen.getByRole('button', { name: /Repeat Rice pudding, 55 g source portion · 80 kcal/ }))
+    .toHaveTextContent(/55 g source portion/);
+  await press(/Repeat Rice pudding, 55 g source portion/);
+  expect(await screen.findByRole('button', { name: 'Meal details, Rice pudding' })).toBeOnTheScreen();
+  expect(localNutrition.log).toHaveBeenLastCalledWith(expect.any(String), '2027-01-02', meal, false);
+});
+
+test.each(appThemes)('reopens a favorite recipe and protects changes on Back and Cancel in $name', async ({ scheme }) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
+  const recipe: MealEntry = { id: 'porridge', name: 'Porridge', nutrients: [190, 6.5, 34, 3.5],
+    parts: [{ name: 'Oats', grams: 50, referenceGrams: 100, nutrients: [380, 13, 68, 7] }] };
+  mockMealFavorites.set(recipe.id, recipe);
+  mockMealFavorites.set('tea', { id: 'tea', name: 'Tea', nutrients: [0, 0, 0, 0] });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+
+  await press('Add food');
+  await press('My recipes');
+  expect(screen.queryByRole('button', { name: 'Open recipe, Tea' })).toBeNull();
+  await press('Open recipe, Porridge');
+  expect(screen.getByText('Total 190 kcal')).toBeOnTheScreen();
+  await press('‹ Back');
+  expect(screen.getByRole('header', { name: 'My recipes' })).toBeOnTheScreen();
+  await press('Open recipe, Porridge');
+  await press('Adjust Oats, 50 g');
+  await fireEvent.changeText(screen.getByLabelText('Ingredient grams'), '75');
+  await press('Update weight');
+  await fireEvent.changeText(screen.getByLabelText('Recipe name'), 'Extra oats');
+  await press('‹ Back');
+  expect(screen.getByRole('header', { name: 'Discard recipe changes?' })).toBeOnTheScreen();
+  await press('Keep editing');
+  expect(screen.getByLabelText('Recipe name')).toHaveDisplayValue('Extra oats');
+  expect(screen.getByRole('button', { name: 'Adjust Oats, 75 g' })).toBeOnTheScreen();
+  expect(screen.getByText('Total 285 kcal')).toBeOnTheScreen();
+  await press('Cancel');
+  expect(screen.getByRole('header', { name: 'Discard recipe changes?' })).toBeOnTheScreen();
+  await press('Discard');
+  expect(screen.getByRole('header', { name: 'Nutrition' })).toBeOnTheScreen();
+  expect(mockMealRows.size).toBe(0);
+
+  await press('Add food');
+  await press('My recipes');
+  await press('Open recipe, Porridge');
+  expect(screen.getByLabelText('Recipe name')).toHaveDisplayValue('Porridge');
+  expect(screen.getByRole('button', { name: 'Adjust Oats, 50 g' })).toBeOnTheScreen();
+  await press('Log once');
+  expect(await screen.findByRole('button', { name: 'Meal details, Porridge' })).toBeOnTheScreen();
+  expect(mockMealFavorites.get(recipe.id)).toEqual(recipe);
+});
+
+test('builds a recipe from Create food and returns there after discarding changes on Back', async () => {
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Add food');
+  await press('Create food');
+  await press('Build from ingredients');
+  expect(screen.getByRole('header', { name: 'Weigh ingredients' })).toBeOnTheScreen();
+  await fireEvent.changeText(screen.getByLabelText('Recipe name'), 'New recipe');
+  await press('‹ Back');
+  await press('Discard');
+  expect(screen.getByRole('header', { name: 'Create food' })).toBeOnTheScreen();
+  await press('Build from ingredients');
+  expect(screen.getByLabelText('Recipe name')).toHaveDisplayValue('');
+  expect(mockMealRows.size).toBe(0);
+});
+
+test.each(['Retry save', 'Discard'])('locks Android Back while writing and safely handles %s after a possibly committed recipe', async (action) => {
+  jest.replaceProperty(ReactNative.Platform, 'OS', 'android');
+  const back = jest.spyOn(ReactNative.BackHandler, 'addEventListener');
+  const log = jest.mocked(localNutrition.log);
+  const save = log.getMockImplementation()!;
+  log.mockClear();
+  let finishWrite!: () => void;
+  const writeAcknowledgement = new Promise<void>((resolve) => { finishWrite = resolve; });
+  log.mockImplementationOnce(async (...args) => {
+    await save(...args);
+    await writeAcknowledgement;
+    throw new Error('Lost write acknowledgement');
+  });
+  mockMealFavorites.set('porridge', { id: 'porridge', name: 'Porridge', nutrients: [190, 6.5, 34, 3.5],
+    parts: [{ name: 'Oats', grams: 50, referenceGrams: 100, nutrients: [380, 13, 68, 7] }] });
+  await renderRouter('./src/app', { initialUrl: '/nutrition' });
+  const user = userEvent.setup();
+  const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
+  await press('Add food');
+  await press('My recipes');
+  await press('Open recipe, Porridge');
+  await press('Log once');
+  const original = log.mock.lastCall;
+  expect(original).toBeDefined();
+  expect(screen.getByRole('button', { name: '‹ Back' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+  const hardwareBack = back.mock.lastCall?.[1];
+  expect(hardwareBack).toBeDefined();
+  await act(() => { expect(hardwareBack?.({ type: 'hardwareBackPress', timeStamp: 0 })).toBe(true); });
+  expect(screen.getByRole('header', { name: 'Weigh ingredients' })).toBeOnTheScreen();
+  expect(screen.queryByRole('header', { name: 'Discard recipe changes?' })).toBeNull();
+  await act(() => { finishWrite(); });
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm this meal was saved/);
+  expect(screen.getByLabelText('Recipe name')).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Log once' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Save favorite and log' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Retry save' })).toBeEnabled();
+  await press('Cancel');
+  expect(screen.getByText(/The meal may already be logged/)).toBeOnTheScreen();
+  if (action === 'Retry save') await press('Keep editing');
+  await press(action);
+  expect(await screen.findAllByRole('button', { name: 'Meal details, Porridge' })).toHaveLength(1);
+  expect(log).toHaveBeenCalledTimes(action === 'Retry save' ? 2 : 1);
+  expect(log).toHaveBeenLastCalledWith(...original!);
+  expect(mockMealRows.size).toBe(1);
+});
+
 test.each(appThemes)('retries the exact unconfirmed meal and reconciles an unconfirmed one-tap repeat on Cancel in $name', async ({ scheme }) => {
   jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme);
   const log = jest.mocked(localNutrition.log);
@@ -840,6 +1002,7 @@ test.each(appThemes)('retries the exact unconfirmed meal and reconciles an uncon
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Add food');
+  await press('Create food');
   await press('Enter known totals');
   for (const [label, value] of [['Meal name', 'Rice bowl'], ['Energy (kcal)', '400'], ['Protein (g)', '32'], ['Carbs (g)', '40'], ['Fat (g)', '12']]) {
     await fireEvent.changeText(screen.getByLabelText(label), value);
@@ -867,7 +1030,7 @@ test.each(appThemes)('retries the exact unconfirmed meal and reconciles an uncon
   await press('Add Rice bowl');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm this meal was saved\./);
   expect(screen.getByRole('button', { name: 'Add Rice bowl' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Enter known totals' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Create food' })).toBeDisabled();
   await press('Cancel');
   expect(await screen.findAllByRole('button', { name: 'Meal details, Rice bowl' })).toHaveLength(2);
   expect(mockMealFavorites.size).toBe(1);
@@ -887,6 +1050,7 @@ test.each(['Cancel', 'Retry save'])('shows the original Nutrition day when using
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Add food');
+  await press('Create food');
   await press('Enter known totals');
   for (const [label, value] of [['Meal name', 'Late dinner'], ['Energy (kcal)', '400'], ['Protein (g)', '32'], ['Carbs (g)', '40'], ['Fat (g)', '12']]) {
     await fireEvent.changeText(screen.getByLabelText(label), value);
@@ -916,6 +1080,7 @@ test('keeps ingredient validation editable and refreshes an unconfirmed committe
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Add food');
+  await press('Create food');
   await press('Create ingredient');
   await press('Save ingredient');
   expect(await screen.findByRole('alert')).toHaveTextContent(/Enter a meal name/);
@@ -935,7 +1100,7 @@ test('keeps ingredient validation editable and refreshes an unconfirmed committe
   expect(await screen.findByRole('alert')).toHaveTextContent(/Could not confirm this ingredient was saved\./);
   expect(screen.getByLabelText('Reference weight (g)')).toBeDisabled();
   await press('Cancel');
-  expect(await screen.findByRole('header', { name: 'Favorites' })).toBeOnTheScreen();
+  expect(await screen.findByRole('header', { name: 'Create food' })).toBeOnTheScreen();
   expect(await screen.findByText('Rice · 100 g reference')).toBeOnTheScreen();
   expect(mockIngredients.size).toBe(1);
 });
@@ -952,6 +1117,7 @@ test('returns to the intact recipe with the refreshed pantry when canceling an u
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Add food');
+  await press('My recipes');
   await press('Build from ingredients');
   await fireEvent.changeText(screen.getByLabelText('Recipe name'), 'Porridge');
   await press('Add ingredient');
@@ -1041,6 +1207,7 @@ test('creates a private ingredient with nutrient amounts for a positive referenc
   const user = userEvent.setup();
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   await press('Add food');
+  await press('Create food');
   await press('Create ingredient');
   for (const [label, value] of [['Ingredient name', 'Nut butter'], ['Energy (kcal)', '190.5'], ['Protein (g)', '7.25'],
     ['Carbs (g)', '7'], ['Fat (g)', '16'], ['Reference weight (g)', '0']]) {
@@ -1063,6 +1230,7 @@ test('adds weighed ingredients to a recipe and starts the next recipe empty', as
   const press = (name: string) => user.press(screen.getByRole('button', { name }));
   const build = async (name: string) => {
     await press('Add food');
+    await press('My recipes');
     await press('Build from ingredients');
     expect(screen.getByRole('button', { name: 'Save favorite and log' })).toBeDisabled();
     await fireEvent.changeText(screen.getByLabelText('Recipe name'), name);
@@ -1382,10 +1550,9 @@ test.each(appThemes)('searches and reviews Thai foods before saving an editable 
 
   await press('Previous day');
   await press('Add food');
-  await press('Browse Thai foods');
-  await change('Find Thai food', 'ข้าวเหนียวมะม่วง');
+  await change('Search foods', 'ข้าวเหนียวมะม่วง');
   expect(screen.getByText('No matching Thai foods.')).toBeOnTheScreen();
-  await change('Find Thai food', 'ผัดไทยไก่');
+  await change('Search foods', 'ผัดไทยไก่');
   expect(screen.queryByRole('button', { name: /Pad Thai with seafood/ })).toBeNull();
   await press(/Pad Thai with chicken/);
   expect(screen.getByRole('link', { name: 'View USDA FoodData Central source' })).toBeOnTheScreen();
@@ -1402,8 +1569,7 @@ test.each(appThemes)('searches and reviews Thai foods before saving an editable 
   expect(log).not.toHaveBeenCalled();
 
   await press('Add food');
-  await press('Browse Thai foods');
-  await change('Find Thai food', 'Chicken Pad Thai');
+  await change('Search foods', 'Chicken Pad Thai');
   await press(/Pad Thai with chicken/);
   await change('Portion (g)', '50');
   await press('Review totals');
@@ -1547,7 +1713,7 @@ test('finds a favorite, corrects a past meal and confirms removal without changi
   await press('Confirm remove');
   expect(await screen.findByText('No food logged')).toBeOnTheScreen();
   await press('Add food');
-  await fireEvent.changeText(screen.getByLabelText('Find a favorite'), 'krap');
+  await fireEvent.changeText(screen.getByLabelText('Search foods'), 'krap');
   expect(screen.queryByRole('button', { name: 'Add Omelette' })).toBeNull();
   await press('Add Krapao');
   expect(await screen.findByRole('button', { name: 'Meal details, Krapao' })).toBeOnTheScreen();
@@ -3951,8 +4117,7 @@ test('reviews a Thai recipe, changes rice weight and logs once without creating 
   const user = userEvent.setup();
   const press = async (name: string) => user.press(await screen.findByRole('button', { name }));
   await press('Add food');
-  await press('Browse Thai foods');
-  await fireEvent.changeText(screen.getByLabelText('Find Thai food'), 'กระเพราหมู');
+  await fireEvent.changeText(screen.getByLabelText('Search foods'), 'กระเพราหมู');
   await press('ข้าวกะเพราหมูสับ, Pork basil rice');
   await press('Adjust ข้าวสวย, 150 g');
   await fireEvent.changeText(screen.getByLabelText('Ingredient grams'), '0');
@@ -3973,6 +4138,7 @@ test('Thai ingredient search preserves the recipe and scales each portion once',
   const user = userEvent.setup();
   const press = async (name: string | RegExp) => user.press(await screen.findByRole('button', { name }));
   await press('Add food');
+  await press('My recipes');
   await press('Build from ingredients');
   await fireEvent.changeText(screen.getByLabelText('Recipe name'), 'Keng smoothie');
   for (const [query, grams] of [['เนยถั่ว', '50'], ['Frozen strawberries', '100']]) {

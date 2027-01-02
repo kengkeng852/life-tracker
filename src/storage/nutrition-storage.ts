@@ -15,6 +15,14 @@ function readMeals(rows: StoredMeal[]): MealEntry[] {
   return rows.map(({ id, meal }) => ({ ...(JSON.parse(meal) as Meal), id }));
 }
 
+function recentMealKey({ name, nutrients, parts, source }: Meal) {
+  return JSON.stringify([
+    name, nutrients,
+    parts?.map(({ name, nutrients, referenceGrams, grams }) => [name, nutrients, referenceGrams, grams]),
+    source && [source.dataset, source.fdcId, source.grams, source.edited],
+  ]);
+}
+
 type TargetOptions = {
   localPresets?: NutritionTargets | null;
   today?: () => string;
@@ -136,6 +144,28 @@ export function createNutritionStorage(open: () => Promise<PlannerDatabase>, {
     async listFavorites() {
       return readMeals(await (await database()).getAllAsync<StoredMeal>(
         'SELECT id, meal FROM meal_favorites ORDER BY name_key'));
+    },
+    async listRecentMeals() {
+      const db = await database();
+      const recent: MealEntry[] = [];
+      const seen = new Set<string>();
+      const pageSize = 32;
+      let before: number | undefined;
+      do {
+        // Page by insertion order so a backdated log still counts as recent.
+        const rows: (StoredMeal & { rowid: number })[] = before === undefined
+          ? await db.getAllAsync('SELECT rowid, id, meal FROM meal_logs ORDER BY rowid DESC LIMIT ?', pageSize)
+          : await db.getAllAsync('SELECT rowid, id, meal FROM meal_logs WHERE rowid < ? ORDER BY rowid DESC LIMIT ?', before, pageSize);
+        for (const entry of readMeals(rows)) {
+          const key = recentMealKey(entry);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          recent.push(entry);
+          if (recent.length === 6) return recent;
+        }
+        before = rows.length === pageSize ? rows[rows.length - 1].rowid : undefined;
+      } while (before !== undefined);
+      return recent;
     },
     async listIngredients(): Promise<SavedIngredient[]> {
       const rows = await (await database()).getAllAsync<{ id: string; ingredient: string }>(
