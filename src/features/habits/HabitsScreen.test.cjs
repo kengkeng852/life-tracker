@@ -4,6 +4,7 @@ const { setImmediate } = require('node:timers/promises');
 
 const { loadComponent, render } = require('./componentTestHarness.cjs');
 const { presetHabits, setCheckIn, weekFor } = require('./checkIns.ts');
+const { setQuantityEntry } = require('./quantity.ts');
 
 
 function appFixture({ today = new Date(), habits = presetHabits, saved = new Map() } = {}) {
@@ -12,10 +13,14 @@ function appFixture({ today = new Date(), habits = presetHabits, saved = new Map
   let dark = false;
   let fontScale = 1;
   let checkIns = saved;
+  let quantityEntries = new Map();
   const storage = {
-    load: async () => ({ habits, checkIns }),
+    load: async () => ({ habits, checkIns, quantityEntries }),
     async save({ dateKey, habitId, done }) {
       checkIns = setCheckIn(checkIns, dateKey, habitId, done);
+    },
+    async saveQuantity({ dateKey, habitId, entry }) {
+      quantityEntries = setQuantityEntry(quantityEntries, dateKey, habitId, entry);
     },
   };
   const { default: HabitsScreen } = loadComponent(require.resolve('./habits-screen.tsx'), {
@@ -72,7 +77,7 @@ function appFixture({ today = new Date(), habits = presetHabits, saved = new Map
   }
 
   return {
-    screen, control, press, getCheckIns: () => checkIns,
+    screen, control, press, getCheckIns: () => checkIns, getQuantityEntries: () => quantityEntries,
     switchToGraphiteWithLargerText() { dark = true; fontScale = 1.7; },
   };
 }
@@ -197,4 +202,67 @@ test('day arrows cross the Sunday boundary and the empty state opens the first-h
   empty.press('Add your first habit');
   assert.deepEqual(empty.screen().find(node => node.type === 'HabitManagement').props.panel,
     { kind: 'editor', habitId: null, fromHistory: false });
+});
+
+const water = {
+  id: 'water', label: 'Water', archived: false, quantity: { unit: 'L', increment: 1250 },
+  schedule: [{ from: '2011-12-01', weekdayMask: 127, target: 2500 }],
+};
+
+test('quantity detail keeps its civil date through time zone changes before rendering, Add, Undo and Back', async (t) => {
+  const savedTimeZone = process.env.TZ;
+  t.after(() => {
+    if (savedTimeZone === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTimeZone;
+  });
+  process.env.TZ = 'Asia/Bangkok';
+  const today = new Date(2026, 11, 27, 18);
+  const sunday = weekFor(today, 0)[6];
+  const dateLabel = spokenDate(sunday.date);
+  const { screen, press, control, getQuantityEntries } = appFixture({ today, habits: [...presetHabits, water] });
+  screen();
+  await setImmediate();
+  press(`Water, ${dateLabel}, 0 of 2.5 L, Open`);
+  const add = control(`Add 1.25 L, Water, ${dateLabel}`);
+  process.env.TZ = 'Pacific/Honolulu';
+  assert.notEqual(sunday.date.getDate(), 27);
+  control(`Add 1.25 L, Water, ${dateLabel}`);
+  add.props.onPress();
+  await setImmediate();
+  assert.equal(getQuantityEntries().get(sunday.key)?.get(water.id)?.amount, 1250);
+  const undo = control(`Undo last amount, Water, ${dateLabel}`);
+  process.env.TZ = 'Pacific/Kiritimati';
+  assert.equal(today.getDay(), 1);
+  undo.props.onPress();
+  await setImmediate();
+  assert.equal(getQuantityEntries().get(sunday.key)?.get(water.id)?.amount, 0);
+  assert.deepEqual([...getQuantityEntries().keys()], [sunday.key]);
+  press('Back to week');
+  control(`Water, ${dateLabel}, 0 of 2.5 L, Missed`);
+});
+
+test('a quantity date skipped by a new time zone cannot redirect a stale Add to another date', async (t) => {
+  const savedTimeZone = process.env.TZ;
+  t.after(() => {
+    if (savedTimeZone === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTimeZone;
+  });
+  process.env.TZ = 'Asia/Bangkok';
+  const today = new Date(2011, 11, 30, 12);
+  const dateLabel = spokenDate(today);
+  const { screen, press, control, getQuantityEntries } = appFixture({ today, habits: [...presetHabits, water] });
+  screen();
+  await setImmediate();
+  press(`Water, ${dateLabel}, 0 of 2.5 L, Open`);
+  const add = control(`Add 1.25 L, Water, ${dateLabel}`);
+  process.env.TZ = 'Pacific/Apia';
+  assert.equal(new Date(2011, 11, 30, 12).getDate(), 31);
+  add.props.onPress();
+  await setImmediate();
+  assert.equal(getQuantityEntries().size, 0);
+  assert.ok(screen().includes('2011-12-30'));
+  assert.ok(screen().includes('This date is unavailable in the current time zone.'));
+  assert.ok(!screen().includes('+1.25 L'));
+  press('Back to week');
+  assert.ok(!screen().includes('This date is unavailable in the current time zone.'));
 });
