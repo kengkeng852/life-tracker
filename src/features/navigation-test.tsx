@@ -1553,12 +1553,16 @@ test('shows monthly Money spending and the largest category across year boundari
   await press('Later');
   expect(screen.getByText('February 2027')).toBeOnTheScreen();
   expect(await screen.findByText('No transactions')).toBeOnTheScreen();
-  await press('Choose date');
-  await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-02-29');
-  await press('Show date');
-  expect(screen.getByRole('alert')).toHaveTextContent('Enter a date in YYYY-MM-DD format.');
-  await fireEvent.changeText(screen.getByLabelText('Date (YYYY-MM-DD)'), '2027-01-05');
-  await press('Show date');
+  await press('Choose month');
+  expect(screen.queryByLabelText('Date (YYYY-MM-DD)')).toBeNull();
+  expect(screen.getByRole('button', { name: 'February 2027', selected: true })).toBeOnTheScreen();
+  await press('Previous year');
+  await press('Cancel');
+  expect(screen.getByText('February 2027')).toBeOnTheScreen();
+  await press('Choose month');
+  await press('Previous year');
+  await press('December 2026');
+  expect(await within(screen.getByLabelText('Period totals')).findByText('฿5.00')).toBeOnTheScreen();
   await press('Overview');
   expect(screen.getByText('January 2027')).toBeOnTheScreen();
   expect(await within(screen.getByLabelText('Period totals')).findByText('฿117.55')).toBeOnTheScreen();
@@ -1930,7 +1934,7 @@ test('monthly spending bars switch across years and exclude income and other mon
   expect(await screen.findByLabelText('Expenses ฿55.00')).toBeOnTheScreen();
 });
 
-test('Money calendar selects a date and Overview preserves the monthly list', async () => {
+test('Money month picker keeps the list independent of Overview and defaults current entries to today', async () => {
   jest.useFakeTimers({ now: new Date(2027, 0, 4, 12) });
   mockMoneyEntries.set('sale', { id: 'sale', dateKey: '2027-01-03', category: 'Food', satang: 12000, kind: 'expense' });
   await renderMoneyTestApp();
@@ -1940,19 +1944,27 @@ test('Money calendar selects a date and Overview preserves the monthly list', as
   expect(await screen.findByText('Monthly spending')).toBeOnTheScreen();
   expect(screen.queryByText('Monthly budget · 2027-01')).toBeNull();
   expect(screen.getByText('Day net −฿120.00')).toBeOnTheScreen();
-  await press('Choose date');
-  await press(plannerDateLabel('2027-01-03'));
-  expect(await screen.findByText('Food')).toBeOnTheScreen();
+  await press('Choose month');
+  await press('Previous year');
+  await press('December 2026');
+  await press('Choose month');
+  await press('Next year');
+  await press('Back');
+  expect(screen.getByText('December 2026')).toBeOnTheScreen();
   await press('Overview');
   expect(await screen.findByText('Daily spending')).toBeOnTheScreen();
   expect(screen.getByLabelText('Expenses ฿120.00')).toBeOnTheScreen();
   expect(screen.getByText('฿120.00 · 100%')).toBeOnTheScreen();
   await press('Choose month');
   await press('February 2027');
+  expect(screen.getByText('February 2027')).toBeOnTheScreen();
   await press('Back');
+  expect(screen.getByText('December 2026')).toBeOnTheScreen();
+  await press('Choose month');
+  await press('This month');
   expect(await screen.findByText('3 January 2027')).toBeOnTheScreen();
   await press('Add transaction');
-  expect(screen.getByLabelText('Date (YYYY-MM-DD)')).toHaveDisplayValue('2027-01-03');
+  expect(screen.getByLabelText('Date (YYYY-MM-DD)')).toHaveDisplayValue('2027-01-04');
 });
 
 test('reconciles Money spending and opens only the selected category expenses for the period', async () => {
